@@ -53,3 +53,10 @@ Graph generation returns HTTP 503 when the provider/model are unavailable, HTTP 
 Graph repair accepts the current graph, timeline, validation/compiler messages, and an optional prompt. It returns HTTP 503 when the provider is unavailable, HTTP 422 when the proposed full replacement graph still fails validation, and HTTP 200 with the repaired graph and summary when it compiles. The Code panel exposes this action for invalid graphs when graph generation is configured; applying a repair is recorded as one undoable graph change.
 
 Node explanations also return HTTP 503 when no compatible LLM provider is configured and HTTP 422 for unknown or invalid node parameters. The Inspector shows the retrieved source citations alongside the generated explanation. The browser never receives the provider API key.
+# Versioned scene and proposal endpoints
+
+- `POST /api/graphs/ir` takes the regular graph, timeline, and scene payload with optional `projectId` and `sceneId`. It returns `m2m.ir.v1` and its SHA-256 digest. Invalid graphs return structured issues.
+- `POST /api/ir/compile` accepts a scene IR exported by the API. It validates the document against the registry and produces the same Manim source as `/api/graphs/compile`.
+- `POST /api/ai/proposals` takes a graph, timeline, scene, project and scene IDs, `mode` (`generate` or `repair`), and a prompt. Repairs include `issues` from compilation. The result contains a validated `m2m.patch.v1` proposal and a candidate scene for preview.
+- `POST /api/graph-patches/apply` accepts the current editor scene, its identity, and the patch. It returns the validated new draft. A stale or different scene returns HTTP 409.
+- `POST /api/projects/{projectId}/scenes/{sceneId}/revisions` takes `expectedUpdatedAt` from the saved project and `patch` from a reviewed proposal. It atomically updates the saved scene and records a revision. `GET` on the same path lists the latest 30 accepted revisions and their scene snapshots.
