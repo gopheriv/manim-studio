@@ -74,4 +74,15 @@ test('reviews AI proposals before changing the canvas and rejects stale edits', 
   await expect(proposedDot).toBeVisible();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(proposedDot).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Save project' }).click();
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
+  await generate.click();
+  await review.getByRole('button', { name: 'Apply and save revision' }).click();
+  await expect(proposedDot).toBeVisible();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await expect(page.getByText('Reveal a dot after the circle moves.')).toBeVisible();
+  await page.reload();
+  await expect(proposedDot).toBeVisible();
 });

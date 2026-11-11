@@ -349,6 +349,41 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(applied.json()["ir_digest"], preview["ir_digest"])
         self.assertEqual(applied.json()["graph"], preview["graph"])
 
+    def test_approved_saved_scene_proposals_record_revision_lineage(self) -> None:
+        from app.graph_patches import propose_patch
+        from app.schemas import GraphRequest
+
+        created = self.client.post("/api/projects", json={"name": "Revision lesson", "graph": {"nodes": [
+            {"id": "shape", "componentId": "geometry.circle", "parameters": {"radius": 1.0}},
+        ]}})
+        self.assertEqual(created.status_code, 201, created.text)
+        project = created.json()
+        project_id, scene_id = project["id"], project["activeSceneId"]
+        url = f"/api/projects/{project_id}/scenes/{scene_id}/revisions"
+
+        def approval(base_project, radius):
+            base = GraphRequest.model_validate({key: base_project[key] for key in ("graph", "timeline", "scene")})
+            candidate = base.model_copy(deep=True)
+            candidate.graph.nodes[0].parameters["radius"] = radius
+            patch = propose_patch(base, candidate, reason=f"Set radius to {radius}", project_id=project_id, scene_id=scene_id)
+            return {"expectedUpdatedAt": base_project["updatedAt"], "patch": patch.model_dump(mode="json", by_alias=True)}
+
+        initial_approval = approval(project, 2.0)
+        first = self.client.post(url, json=initial_approval)
+        self.assertEqual(first.status_code, 201, first.text)
+        first = first.json()
+        stale = self.client.post(url, json=initial_approval)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        second = self.client.post(url, json=approval(first["project"], 3.0))
+        self.assertEqual(second.status_code, 201, second.text)
+        history = self.client.get(url).json()
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["parent_id"], history[1]["id"])
+        self.assertEqual(history[0]["ir_digest"], second.json()["ir_digest"])
+        self.assertEqual(history[1]["scene"]["graph"]["nodes"][0]["parameters"]["radius"], 2.0)
+        reloaded = self.client.get(f"/api/projects/{project_id}").json()
+        self.assertEqual(reloaded["graph"]["nodes"][0]["parameters"]["radius"], 3.0)
+
     def test_graph_generation_validates_and_merges_provider_additions(self) -> None:
         class FakeProvider:
             def generate(self, prompt, candidates, existing_graph, existing_timeline, retrieval_evidence):
