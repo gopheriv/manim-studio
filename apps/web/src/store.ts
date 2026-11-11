@@ -359,7 +359,7 @@ export const useStudio = create<StudioState>((set, get) => ({
           description: component.description,
           kind: component.kind,
           executionBehavior: component.executionBehavior,
-          parameters: { ...Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])), ...node.parameters },
+          parameters: node.parameters,
           inputs: component.inputs,
           outputs: component.outputs,
         },

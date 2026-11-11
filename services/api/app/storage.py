@@ -198,7 +198,7 @@ def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatc
             ProjectRevisionRecord.project_id == project_id, ProjectRevisionRecord.scene_id == scene_id,
         ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(30))
         return [ScenePatchRevision(id=row.id, parent_id=row.parent_id, base_revision=row.base_revision,
-                                   ir_digest=row.ir_digest, applied_at=row.applied_at,
+                                   ir_digest=row.ir_digest, applied_at=row.applied_at if row.applied_at.tzinfo else row.applied_at.replace(tzinfo=timezone.utc),
                                    patch=row.patch, scene=row.scene_document) for row in rows]
 
 

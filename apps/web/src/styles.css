@@ -293,6 +293,10 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .proposal-review ul { max-height: 96px; overflow: auto; margin: 0 0 10px; padding-left: 20px; overflow-wrap: anywhere; }
 .proposal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .proposal-review img { width: min(28vw, 260px); align-self: start; border: 1px solid #243647; }
+.revision-history { padding: 10px 16px; border-bottom: 1px solid #243647; }
+.revision-history summary { cursor: pointer; }
+.revision-history ul { padding-left: 20px; margin: 7px 0 0; }
+.revision-history time { color: #a4b1bf; margin-left: 8px; }
 .dock-tabs { height: 39px; min-height: 39px; padding: 0 12px; display: flex; justify-content: space-between; align-items: stretch; border-bottom: 1px solid #202c37; background: #111923; }
 .dock-tab-list { display: flex; gap: 17px; align-items: stretch; }
 .dock-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 3px; border: 0; background: transparent; color: #758496; font-size: 9px; }

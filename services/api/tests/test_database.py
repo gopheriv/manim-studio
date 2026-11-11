@@ -25,7 +25,7 @@ class DatabaseMigrationTests(unittest.TestCase):
             engine = create_engine(url)
             try:
                 names = set(inspect(engine).get_table_names())
-                self.assertTrue({"alembic_version", "projects", "render_jobs", "saved_components"}.issubset(names))
+                self.assertTrue({"alembic_version", "projects", "render_jobs", "saved_components", "project_revisions"}.issubset(names))
             finally:
                 engine.dispose()
 

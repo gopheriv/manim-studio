@@ -16,11 +16,12 @@ function describe(change: GraphPatchOperation): string {
   }
 }
 
-export default function ProposalReview({ proposal, stale, applying, onApply, onReject }: {
+export default function ProposalReview({ proposal, stale, applying, onApply, onCommit, onReject }: {
   proposal: GraphProposalReview;
   stale: boolean;
   applying: boolean;
   onApply: () => void;
+  onCommit?: () => void;
   onReject: () => void;
 }) {
   const [frame, setFrame] = useState<Blob | null>(null);
@@ -59,6 +60,7 @@ export default function ProposalReview({ proposal, stale, applying, onApply, onR
       {stale && <p role="status">The scene changed. Request a new proposal to apply edits.</p>}
       <div className="proposal-actions">
         <button className="button button-primary" disabled={stale || applying || !proposal.patch.operations.length} onClick={onApply}>{applying ? 'Applying…' : 'Apply proposal'}</button>
+        {onCommit && <button className="button button-outline" disabled={stale || applying || !proposal.patch.operations.length} onClick={onCommit}>Apply and save revision</button>}
         <button className="button button-outline" disabled={busy || stale} onClick={() => void preview()}>{busy ? 'Rendering candidate…' : 'Preview candidate'}</button>
         <button className="button button-quiet" disabled={applying} onClick={onReject}>Reject proposal</button>
       </div>

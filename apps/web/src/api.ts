@@ -1,4 +1,4 @@
-import type { ComponentDefinition, GraphPatch, GraphPatchResult, GraphProposalReview, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, SearchResult, TimelineEvent, ValidationIssue } from './types';
+import type { CommittedScenePatch, ComponentDefinition, GraphPatch, GraphPatchResult, GraphProposalReview, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, TimelineEvent, ValidationIssue } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
 
@@ -93,4 +93,6 @@ export const api = {
   }),
   proposeGraph: (scene: EditorSceneRequest, mode: 'generate' | 'repair', prompt: string, issues: string[] = []) => request<GraphProposalReview>('/api/ai/proposals', { method: 'POST', body: JSON.stringify({ ...scene, mode, prompt, issues }) }),
   applyGraphPatch: (scene: EditorSceneRequest, patch: GraphPatch) => request<GraphPatchResult>('/api/graph-patches/apply', { method: 'POST', body: JSON.stringify({ ...scene, patch }) }),
+  commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch) => request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt, patch }) }),
+  sceneRevisions: (projectId: string, sceneId: string) => request<ScenePatchRevision[]>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`),
 };

@@ -976,21 +976,28 @@ function StudioWorkspace() {
     }
   }, [assistantQuery, compileIssues, currentSceneId]);
 
-  const applyProposal = useCallback(async () => {
+  const applyProposal = useCallback(async (commit = false) => {
     if (!proposal || applyingProposal) return;
     const state = useStudio.getState();
     const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
     if (!sameSceneRevision(proposal.identity, identity)) return;
+    if (commit && (!state.project || state.dirty)) return;
     setApplyingProposal(true);
     try {
-      const result = await api.applyGraphPatch(proposalScene(state, identity), proposal.review.patch);
+      const saved = commit && state.project
+        ? await api.commitGraphPatch(state.project.id, identity.sceneId, state.project.updatedAt, proposal.review.patch)
+        : null;
+      const result = saved ?? await api.applyGraphPatch(proposalScene(state, identity), proposal.review.patch);
       const current = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
       if (!sameSceneRevision(identity, current)) {
-        setMessage({ kind: 'error', text: 'The scene changed while applying the proposal. Request a new proposal.' });
+        setMessage({ kind: saved ? 'success' : 'error', text: saved
+          ? 'The revision was saved. Your newer edits are still in the editor.'
+          : 'The scene changed while applying the proposal. Request a new proposal.' });
         return;
       }
       useStudio.getState().applyGeneratedGraph(result.graph, result.timeline, result.scene);
-      setMessage({ kind: 'success', text: 'Applied the proposed edits.' });
+      if (saved) markSaved(saved.project);
+      setMessage({ kind: 'success', text: saved ? 'Applied and saved the revision.' : 'Applied the proposed edits.' });
       setProposal(null);
       setDockTab('Timeline');
     } catch (error) {
@@ -998,7 +1005,7 @@ function StudioWorkspace() {
     } finally {
       setApplyingProposal(false);
     }
-  }, [applyingProposal, currentSceneId, proposal]);
+  }, [applyingProposal, currentSceneId, markSaved, proposal]);
 
   const addTimelineEvent = useCallback((nodeId: string) => {
     const end = timeline.reduce((value, event) => Math.max(value, event.start + event.duration), 0);
@@ -1173,11 +1180,14 @@ function StudioWorkspace() {
         </div>
         <div className="dock-content">
           {dockTab === 'Timeline' && <TimelineEditor nodes={nodes} edges={edges} events={timeline} selectedNodeId={selectedNodeId} playheadTime={playheadTime} onPlayheadChange={setPlayheadTime} onChange={setTimeline} onSelect={setSelectedNodeId} onDelete={deleteTimelineEvent} />}
-          {dockTab === 'History' && <RenderHistoryPanel projectId={currentProject?.id ?? null} jobs={renderHistoryQuery.data ?? []} loading={renderHistoryQuery.isLoading} failed={renderHistoryQuery.isError} selectedJobId={job?.id ?? null} onSelect={selectHistoricalJob} onLogs={showHistoricalLogs} />}
+          {dockTab === 'History' && <>
+            {currentProject && <SceneRevisionHistory projectId={currentProject.id} sceneId={currentSceneId} updatedAt={currentProject.updatedAt} />}
+            <RenderHistoryPanel projectId={currentProject?.id ?? null} jobs={renderHistoryQuery.data ?? []} loading={renderHistoryQuery.isLoading} failed={renderHistoryQuery.isError} selectedJobId={job?.id ?? null} onSelect={selectHistoricalJob} onLogs={showHistoricalLogs} />
+          </>}
           {dockTab === 'Assets' && <AssetsPanel projectId={currentProject?.id ?? null} assets={assets} uploading={assetUploading} onUpload={(file) => void uploadAsset(file)} onDelete={(assetId) => void deleteAsset(assetId)} />}
           {dockTab === 'Code' && <CodePanel code={compiledCode} issues={compileIssues} repairEnabled={Boolean(healthQuery.data?.llmConfigured)} repairing={assistantRepairing} onCompile={() => void compile()} onRepair={() => void repairGraph()} onIssue={focusValidationIssue} />}
           {dockTab === 'AI Search' && <>
-            {proposal && <ProposalReview key={proposal.review.ir_digest} proposal={proposal.review} stale={!sameSceneRevision(proposal.identity, currentIdentity)} applying={applyingProposal} onApply={() => void applyProposal()} onReject={() => setProposal(null)} />}
+            {proposal && <ProposalReview key={proposal.review.ir_digest} proposal={proposal.review} stale={!sameSceneRevision(proposal.identity, currentIdentity)} applying={applyingProposal} onApply={() => void applyProposal()} onCommit={currentProject && !dirty ? () => void applyProposal(true) : undefined} onReject={() => setProposal(null)} />}
             <SearchPanel query={assistantQuery} setQuery={setAssistantQuery} results={assistantResults} loading={assistantLoading} generating={assistantGenerating || assistantRepairing || applyingProposal} reindexing={assistantReindexing} generationEnabled={Boolean(healthQuery.data?.llmConfigured)} semanticConfigured={Boolean(healthQuery.data?.semanticRetrievalConfigured)} onSubmit={runSearch} onSuggest={() => void suggestAnimations()} onGenerate={() => void generateGraph()} onReindex={() => void reindexKnowledge()} onRefreshDocs={() => void reindexKnowledge(true)} onAdd={(id) => addById(id)} />
           </>}
           {dockTab === 'Logs' && <LogsPanel text={logs} job={job} onCancel={() => void cancelRender()} />}
@@ -1257,6 +1267,17 @@ function useStudioQueriesRenders(ids: string[]) {
 }
 function useStudioQueryRenderHistory(projectId: string | undefined) {
   return useQueryWrapper(['render-history', projectId], () => api.renders(projectId!), 2_500, Boolean(projectId));
+}
+function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projectId: string; sceneId: string; updatedAt: string }) {
+  const query = useQueryWrapper(['scene-revisions', projectId, sceneId, updatedAt], () => api.sceneRevisions(projectId, sceneId), 15_000, true);
+  if (query.isError) return <p className="revision-history" role="status">Could not load saved scene revisions.</p>;
+  if (!query.data?.length) return null;
+  return <details className="revision-history" open>
+    <summary>Saved scene revisions</summary>
+    <ul>{query.data.map((entry) => <li key={entry.id}>
+      <strong>{entry.patch.reason}</strong> <time dateTime={entry.applied_at}>{new Date(entry.applied_at).toLocaleString()}</time>
+    </li>)}</ul>
+  </details>;
 }
 function useQueryWrapper<T>(key: unknown[], queryFn: () => Promise<T>, staleTime: number, enabled = true) {
   // A tiny indirection keeps query policy next to the workspace while all remote state stays in TanStack Query.
@@ -1358,7 +1379,7 @@ function Inspector({ node, onAddTimeline, canExplain, explaining, explanation, o
     {explanation && <section className="node-explanation" aria-label="AI node explanation"><p>{explanation.explanation}</p>{explanation.parameterNotes.length > 0 && <div className="explanation-notes">{explanation.parameterNotes.map((note) => <div key={note.parameter}><strong>{note.parameter.replaceAll('_', ' ')}</strong><span>{note.note}</span></div>)}</div>}{explanation.caveats.length > 0 && <ul>{explanation.caveats.map((caveat, index) => <li key={`${index}-${caveat}`}>{caveat}</li>)}</ul>}{explanation.evidence.length > 0 && <div className="explanation-sources"><span>GROUNDED IN</span>{explanation.evidence.map((item) => <a key={item.recordId} href={item.sourceUrl} target="_blank" rel="noreferrer">{item.sourceTitle}<ExternalLink size={10} /></a>)}</div>}</section>}
     <div className="form-section-label">PARAMETERS</div>
     <div className="parameter-list">
-      {Object.entries(component?.parameters ?? {}).map(([name, spec]) => <ParameterField key={`${node.id}-${name}`} name={name} spec={spec} value={node.data.parameters[name]} onChange={(value) => updateParameter(node.id, name, value)} />)}
+      {Object.entries(component?.parameters ?? {}).map(([name, spec]) => <ParameterField key={`${node.id}-${name}`} name={name} spec={spec} value={node.data.parameters[name] ?? spec.default} onChange={(value) => updateParameter(node.id, name, value)} />)}
       {!Object.keys(component?.parameters ?? {}).length && <div className="no-parameters">This block has no editable parameters.</div>}
     </div>
     <div className="form-section-label ports-heading">PORTS</div>

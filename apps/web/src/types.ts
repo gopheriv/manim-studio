@@ -223,3 +223,8 @@ export type GraphPatch = {
 
 export type GraphPatchResult = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; ir_digest: string };
 export type GraphProposalReview = GraphPatchResult & { patch: GraphPatch; retrievedComponents: SearchResult[] };
+export type ScenePatchRevision = {
+  id: string; parent_id: string | null; base_revision: string; ir_digest: string;
+  applied_at: string; patch: GraphPatch; scene: SceneDocument;
+};
+export type CommittedScenePatch = GraphPatchResult & { project: ProjectDocument; revision: ScenePatchRevision };
