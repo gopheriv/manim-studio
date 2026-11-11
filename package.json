@@ -1,0 +1,22 @@
+{
+  "name": "manim-studio",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/web"
+  ],
+  "overrides": {
+    "dompurify": "3.4.17",
+    "monaco-editor": "0.57.0"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace @manim-studio/web",
+    "build": "npm run build --workspace @manim-studio/web",
+    "typecheck": "npm run typecheck --workspace @manim-studio/web",
+    "test": "npm run test --workspace @manim-studio/web",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.0"
+  }
+}

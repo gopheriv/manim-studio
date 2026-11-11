@@ -1,0 +1,11 @@
+{
+  "title": "Math2Motion: Put Math in Motion",
+  "theme": "midnight",
+  "size": "16:9",
+  "language": "en",
+  "voice": "af_heart",
+  "music": true,
+  "captions": "auto",
+  "watermark": false,
+  "defaults": "0.5"
+}

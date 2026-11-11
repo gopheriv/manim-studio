@@ -1,0 +1,29 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MANIM_STUDIO_DATA_DIR=/app/data \
+    HOME=/home/studio \
+    XDG_CACHE_HOME=/tmp/.cache \
+    XDG_CONFIG_HOME=/tmp/.config \
+    MPLCONFIGDIR=/tmp/mpl
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config libcairo2-dev libpango1.0-dev ffmpeg \
+    texlive-latex-extra texlive-fonts-recommended texlive-science tipa dvisvgm \
+    fonts-dejavu-core fontconfig \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --gid 10001 studio && useradd --uid 10001 --gid studio --create-home studio
+WORKDIR /app
+COPY services/api/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY services/api/app /app/app
+COPY services/api/alembic.ini /app/alembic.ini
+COPY services/api/migrations /app/migrations
+COPY examples /app/examples
+RUN mkdir -p /app/data && chown -R studio:studio /app/data /home/studio
+
+USER 10001:10001
+EXPOSE 8000
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

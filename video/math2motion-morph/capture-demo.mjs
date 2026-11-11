@@ -1,0 +1,77 @@
+import { chromium } from 'playwright';
+import { mkdir, copyFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const assets = path.join(root, 'assets');
+const records = path.join(root, 'build', 'recordings');
+await mkdir(records, { recursive: true });
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const viewport = { width: 1600, height: 900 };
+const context = await browser.newContext({ viewport, recordVideo: { dir: records, size: viewport } });
+const page = await context.newPage();
+const app = process.argv[2] ?? 'http://127.0.0.1:5173/';
+const still = (name) => page.screenshot({ path: path.join(assets, name + '.png'), animations: 'disabled' });
+const beat = (ms) => page.waitForTimeout(ms);
+async function point(target) {
+  const b = await target.boundingBox();
+  if (!b) throw new Error('Capture target is outside the viewport');
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 24 });
+}
+const video = page.video();
+const start = Date.now();
+const log = (name) => console.log(name, ((Date.now() - start) / 1000).toFixed(2));
+try {
+  await page.goto(app);
+  const picker = page.getByLabel('Load example');
+  await picker.selectOption({ label: 'Algebra · Shift a parabola' });
+  const focus = page.getByRole('button', { name: 'Select Shift block' });
+  await focus.waitFor();
+  await beat(800);
+  await still('editor-graph');
+  log('graph ready');
+  await point(focus);
+  await focus.click();
+  const field = page.getByLabel('y', { exact: true });
+  await field.waitFor();
+  if (await field.inputValue() !== '2') throw new Error('Unexpected parabola shift in bundled example');
+  await field.fill('1');
+  log('shift starts');
+  await beat(350);
+  await point(field);
+  await field.click();
+  await field.fill('2');
+  await beat(650);
+  await still('editor-shift');
+  log('shift ready');
+  const track = page.locator('.timeline-row').filter({ has: page.getByRole('button', { name: 'Shift', exact: true }) }).first();
+  await track.getByRole('button', { name: 'Shift', exact: true }).click();
+  await track.scrollIntoViewIfNeeded();
+  await beat(550);
+  await still('editor-timeline');
+  const compile = page.getByRole('button', { name: 'Compile scene' });
+  await point(compile);
+  await compile.click();
+  await page.getByRole('button', { name: 'Export Python' }).waitFor({ timeout: 25000 });
+  await page.locator('.monaco-editor .view-lines').first().waitFor({ timeout: 25000 });
+  await beat(650);
+  await still('editor-code');
+  await page.getByRole('button', { name: 'Render scene' }).click();
+  const download = page.getByRole('link', { name: 'Download MP4' });
+  await download.waitFor({ timeout: 170000 });
+  const artifact = await context.request.get(new URL(await download.getAttribute('href'), app).href);
+  if (!artifact.ok()) throw new Error('Could not fetch the actual rendered preview');
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(path.join(assets, 'parabola-render.mp4'), await artifact.body());
+  const preview = page.locator('video').first();
+  await preview.evaluate(async (v) => { v.muted = true; v.currentTime = 3.2; await v.play(); });
+  await beat(2800);
+  await preview.evaluate((v) => v.pause());
+  await still('editor-render');
+  console.log('Captured the example, generated Python and real Manim MP4.');
+} finally {
+  await context.close();
+  await copyFile(await video.path(), path.join(records, 'editor-live.webm'));
+  await browser.close();
+}

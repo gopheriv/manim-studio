@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "585bd050-ae87-4e3c-a965-cb1dd56b370d",
+  "name": "Trackers · Trace a moving point",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "time", "componentId": "reactive.scalar_tracker", "parameters": {"value": 0}, "position": {"x": 45, "y": 155}},
+      {"id": "angle", "componentId": "reactive.tracker_expression", "parameters": {"expression": "2*a"}, "position": {"x": 320, "y": 35}},
+      {"id": "point", "componentId": "reactive.parametric_point", "parameters": {"x_expression": "2*cos(t)", "y_expression": "1.2*sin(t)", "radius": 0.2}, "position": {"x": 600, "y": 35}},
+      {"id": "trail", "componentId": "reactive.trace_path", "parameters": {"width": 5}, "position": {"x": 880, "y": 155}},
+      {"id": "show_point", "componentId": "animation.fade_in", "position": {"x": 880, "y": 30}},
+      {"id": "show_trail", "componentId": "animation.fade_in", "position": {"x": 1160, "y": 155}},
+      {"id": "readout", "componentId": "reactive.decimal_readout", "parameters": {"position": [3.6, 2], "precision": 1}, "position": {"x": 600, "y": 315}},
+      {"id": "show_readout", "componentId": "animation.fade_in", "position": {"x": 880, "y": 320}},
+      {"id": "sweep", "componentId": "animation.animate_tracker", "parameters": {"target_value": 2}, "position": {"x": 320, "y": 300}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 1160, "y": 320}}
+    ],
+    "edges": [
+      {"id": "time-to-angle", "source": "time", "sourceHandle": "tracker", "target": "angle", "targetHandle": "left"},
+      {"id": "time-to-sweep", "source": "time", "sourceHandle": "tracker", "target": "sweep", "targetHandle": "tracker"},
+      {"id": "angle-to-point", "source": "angle", "sourceHandle": "tracker", "target": "point", "targetHandle": "tracker"},
+      {"id": "angle-to-readout", "source": "angle", "sourceHandle": "tracker", "target": "readout", "targetHandle": "tracker"},
+      {"id": "point-to-trail", "source": "point", "target": "trail"},
+      {"id": "point-to-reveal", "source": "point", "target": "show_point"},
+      {"id": "trail-to-reveal", "source": "trail", "target": "show_trail"},
+      {"id": "readout-to-reveal", "source": "readout", "target": "show_readout"}
+    ]
+  },
+  "timeline": [
+    {"id": "introduce-point", "nodeId": "show_point", "start": 0, "duration": 0.25},
+    {"id": "introduce-trail", "nodeId": "show_trail", "start": 0, "duration": 0.25},
+    {"id": "introduce-readout", "nodeId": "show_readout", "start": 0, "duration": 0.25},
+    {"id": "animate-time", "nodeId": "sweep", "start": 0.25, "duration": 2.25},
+    {"id": "hold-path", "nodeId": "hold", "start": 2.5, "duration": 0.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

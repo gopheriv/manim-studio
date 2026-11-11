@@ -1,0 +1,243 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "a81cf141-22e8-5fa0-b6bd-4b2c492e0918",
+  "name": "Calculus · A moving secant",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {
+        "id": "axes",
+        "componentId": "geometry.axes",
+        "parameters": {
+          "x_min": -3,
+          "x_max": 3,
+          "y_min": -1,
+          "y_max": 8,
+          "x_length": 10,
+          "y_length": 6,
+          "color": "#93a3b3"
+        },
+        "position": {
+          "x": 80,
+          "y": 100
+        }
+      },
+      {
+        "id": "curve",
+        "componentId": "geometry.function_graph",
+        "parameters": {
+          "expression": "x**2",
+          "x_min": -2.6,
+          "x_max": 2.6,
+          "color": "#58a6ff"
+        },
+        "position": {
+          "x": 330,
+          "y": 100
+        }
+      },
+      {
+        "id": "tracker",
+        "componentId": "reactive.scalar_tracker",
+        "parameters": {
+          "value": -2
+        },
+        "position": {
+          "x": 80,
+          "y": 300
+        }
+      },
+      {
+        "id": "point",
+        "componentId": "reactive.point_on_graph",
+        "parameters": {
+          "expression": "x**2",
+          "radius": 0.1,
+          "color": "#91d4bd"
+        },
+        "position": {
+          "x": 330,
+          "y": 280
+        }
+      },
+      {
+        "id": "secant",
+        "componentId": "reactive.secant_line",
+        "parameters": {
+          "expression": "x**2",
+          "delta": 0.75,
+          "color": "#ffb454"
+        },
+        "position": {
+          "x": 330,
+          "y": 430
+        }
+      },
+      {
+        "id": "show_axes",
+        "componentId": "animation.create",
+        "parameters": {},
+        "position": {
+          "x": 620,
+          "y": 80
+        }
+      },
+      {
+        "id": "show_curve",
+        "componentId": "animation.create",
+        "parameters": {},
+        "position": {
+          "x": 620,
+          "y": 180
+        }
+      },
+      {
+        "id": "show_point",
+        "componentId": "animation.create",
+        "parameters": {},
+        "position": {
+          "x": 620,
+          "y": 280
+        }
+      },
+      {
+        "id": "show_secant",
+        "componentId": "animation.create",
+        "parameters": {},
+        "position": {
+          "x": 620,
+          "y": 380
+        }
+      },
+      {
+        "id": "animate_tracker",
+        "componentId": "animation.animate_tracker",
+        "parameters": {
+          "target_value": 2
+        },
+        "position": {
+          "x": 620,
+          "y": 500
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "axes-curve",
+        "source": "axes",
+        "target": "curve",
+        "sourceHandle": "object",
+        "targetHandle": "axes"
+      },
+      {
+        "id": "axes-point",
+        "source": "axes",
+        "target": "point",
+        "sourceHandle": "object",
+        "targetHandle": "axes"
+      },
+      {
+        "id": "tracker-point",
+        "source": "tracker",
+        "target": "point",
+        "sourceHandle": "tracker",
+        "targetHandle": "tracker"
+      },
+      {
+        "id": "axes-secant",
+        "source": "axes",
+        "target": "secant",
+        "sourceHandle": "object",
+        "targetHandle": "axes"
+      },
+      {
+        "id": "tracker-secant",
+        "source": "tracker",
+        "target": "secant",
+        "sourceHandle": "tracker",
+        "targetHandle": "tracker"
+      },
+      {
+        "id": "axes-show",
+        "source": "axes",
+        "target": "show_axes",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "curve-show",
+        "source": "curve",
+        "target": "show_curve",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "point-show",
+        "source": "point",
+        "target": "show_point",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "secant-show",
+        "source": "secant",
+        "target": "show_secant",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "tracker-action",
+        "source": "tracker",
+        "target": "animate_tracker",
+        "sourceHandle": "tracker",
+        "targetHandle": "tracker"
+      }
+    ]
+  },
+  "timeline": [
+    {
+      "id": "e-axes",
+      "nodeId": "show_axes",
+      "start": 0,
+      "duration": 0.8,
+      "easing": "linear"
+    },
+    {
+      "id": "e-curve",
+      "nodeId": "show_curve",
+      "start": 0.8,
+      "duration": 1,
+      "easing": "linear"
+    },
+    {
+      "id": "e-point",
+      "nodeId": "show_point",
+      "start": 1.8,
+      "duration": 0.4,
+      "easing": "linear"
+    },
+    {
+      "id": "e-secant",
+      "nodeId": "show_secant",
+      "start": 1.8,
+      "duration": 0.4,
+      "easing": "linear"
+    },
+    {
+      "id": "e-tracker",
+      "nodeId": "animate_tracker",
+      "start": 2.2,
+      "duration": 3,
+      "easing": "linear"
+    }
+  ],
+  "scene": {
+    "background": "#101722",
+    "quality": "preview",
+    "frameRate": 30,
+    "frameWidth": 14.222,
+    "frameHeight": 8
+  },
+  "createdAt": "2026-11-10T00:00:00Z",
+  "updatedAt": "2026-11-10T00:00:00Z"
+}

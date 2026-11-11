@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "29265777-3c18-44a1-a923-7f50c6aad36a",
+  "name": "Physics · Add two forces",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "force_a", "componentId": "physics.force", "parameters": {"x": 4, "y": 2}, "position": {"x": 40, "y": 70}},
+      {"id": "force_b", "componentId": "physics.force", "parameters": {"x": -2, "y": 4}, "position": {"x": 40, "y": 280}},
+      {"id": "body", "componentId": "physics.force_diagram", "parameters": {"scale": 0.5, "origin": [-2, -1]}, "position": {"x": 355, "y": 55}},
+      {"id": "net", "componentId": "physics.net_force", "position": {"x": 355, "y": 240}},
+      {"id": "resultant", "componentId": "physics.quantity_arrow", "parameters": {"scale": 0.5, "origin": [-2, -1], "color": "#ff8e65"}, "position": {"x": 670, "y": 230}},
+      {"id": "show_body", "componentId": "animation.fade_in", "position": {"x": 670, "y": 60}},
+      {"id": "show_resultant", "componentId": "animation.fade_in", "position": {"x": 990, "y": 225}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 990, "y": 65}}
+    ],
+    "edges": [
+      {"id": "a-to-body", "source": "force_a", "sourceHandle": "force", "target": "body", "targetHandle": "forces"},
+      {"id": "b-to-body", "source": "force_b", "sourceHandle": "force", "target": "body", "targetHandle": "forces"},
+      {"id": "a-to-net", "source": "force_a", "sourceHandle": "force", "target": "net", "targetHandle": "forces"},
+      {"id": "b-to-net", "source": "force_b", "sourceHandle": "force", "target": "net", "targetHandle": "forces"},
+      {"id": "net-to-arrow", "source": "net", "sourceHandle": "force", "target": "resultant", "targetHandle": "force"},
+      {"id": "body-reveal", "source": "body", "target": "show_body"},
+      {"id": "resultant-reveal", "source": "resultant", "target": "show_resultant"}
+    ]
+  },
+  "timeline": [
+    {"id": "reveal-body", "nodeId": "show_body", "start": 0, "duration": 0.6},
+    {"id": "reveal-resultant", "nodeId": "show_resultant", "start": 0.6, "duration": 0.6},
+    {"id": "hold-forces", "nodeId": "hold", "start": 1.2, "duration": 0.8}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

@@ -1,0 +1,74 @@
+{
+  "url": "http://127.0.0.1:5199/",
+  "title": "Manim Studio",
+  "description": "Build mathematical animations with Manim Studio.",
+  "themeColor": "#0c1018",
+  "colors": {
+    "background": "#090d14",
+    "text": "#dbe2ea",
+    "heading": null,
+    "link": null,
+    "accent": null,
+    "other": [
+      {
+        "color": "#8293a1",
+        "share": 0.5
+      }
+    ]
+  },
+  "fonts": {
+    "body": "DM Sans",
+    "headings": [],
+    "buttons": [],
+    "families": [
+      {
+        "family": "DM Sans",
+        "uses": [
+          {
+            "weight": 400,
+            "style": "normal"
+          }
+        ],
+        "faces": [],
+        "sources": []
+      }
+    ],
+    "saved": []
+  },
+  "text": {
+    "h1": [],
+    "h2": [],
+    "navigation": [],
+    "buttons": [],
+    "labels": [],
+    "placeholders": [],
+    "body": "Preparing Manim Studio workspace…",
+    "bodyCut": false
+  },
+  "images": [],
+  "brand": {
+    "background": "#090d14",
+    "ink": "#dbe2ea",
+    "font": "DM Sans"
+  },
+  "notes": [
+    "DM Sans: get the font files and check the license. Copy the license file next to them."
+  ],
+  "logo": {
+    "picked": null,
+    "candidates": []
+  },
+  "suggestion": {
+    "brand": {
+      "background": "#090d14",
+      "ink": "#dbe2ea",
+      "font": "DM Sans"
+    },
+    "fonts": []
+  },
+  "files": [
+    "assets/capture/127.0.0.1/editor/capture.json",
+    "assets/capture/127.0.0.1/editor/full.png",
+    "assets/capture/127.0.0.1/editor/page.png"
+  ]
+}

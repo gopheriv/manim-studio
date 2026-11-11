@@ -1,0 +1,23 @@
+{
+  "title": "somewhere between mathematics and imagination",
+  "defaults": "0.5",
+  "theme": "paper",
+  "size": "reels",
+  "fps": 30,
+  "targetSeconds": 28,
+  "end": 0,
+  "captions": false,
+  "watermark": false,
+  "camera": "still",
+  "transition": "fade",
+  "cover": "mathematics@3.9",
+  "motionBlur": false,
+  "music": {
+    "src": "assets/paper-and-air.wav",
+    "credit": "Original instrumental and sound design for Somewhere Between",
+    "volume": 1,
+    "loop": false
+  },
+  "sfx": false,
+  "loudness": -16
+}

@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import json
+import os
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from sqlalchemy import select, update
+
+from .db import database_url, session_scope
+from .graph_patches import (CommittedScenePatch, CommitScenePatch, InvalidPatch, PatchApplication,
+                            PatchConflict, ScenePatchRevision, apply_graph_patch)
+from .models import ProjectRecord, ProjectRevisionRecord
+from .schemas import ProjectDocument, SceneDocument
+
+_legacy_lock = threading.Lock()
+_legacy_imported: set[str] = set()
+
+
+def data_root() -> Path:
+    configured = os.environ.get("MANIM_STUDIO_DATA_DIR")
+    return Path(configured).expanduser().resolve() if configured else Path(__file__).resolve().parents[3] / "data"
+
+
+def projects_dir() -> Path:
+    """Legacy JSON location retained for one-time, non-destructive import."""
+    return data_root() / "projects"
+
+
+def _import_legacy_projects() -> None:
+    key = str(database_url())
+    with _legacy_lock:
+        if key in _legacy_imported:
+            return
+        legacy_dir = projects_dir()
+        if legacy_dir.is_dir():
+            candidates: list[ProjectDocument] = []
+            for path in legacy_dir.glob("*.json"):
+                try:
+                    candidates.append(ProjectDocument.model_validate_json(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    continue
+            if candidates:
+                with session_scope() as session:
+                    for project in candidates:
+                        if session.get(ProjectRecord, project.id) is None:
+                            session.add(_project_record(project))
+        _legacy_imported.add(key)
+
+
+def _project_record(project: ProjectDocument) -> ProjectRecord:
+    project = _canonical_project(project)
+    payload = project.model_dump(mode="json", by_alias=True)
+    return ProjectRecord(
+        id=project.id,
+        name=project.name,
+        schema_version=project.schema_version,
+        document=payload,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+    )
+
+
+def _canonical_project(project: ProjectDocument) -> ProjectDocument:
+    scenes = list(project.scenes)
+    active_scene_id = project.active_scene_id
+    if not scenes:
+        active_scene_id = active_scene_id or str(uuid5(NAMESPACE_URL, f"manim-studio:{project.id}:scene:main"))
+        scenes = [SceneDocument(
+            id=active_scene_id,
+            name=project.name,
+            graph=project.graph,
+            timeline=project.timeline,
+            rendererConfig=project.scene,
+            createdAt=project.created_at,
+            updatedAt=project.updated_at,
+        )]
+    active = next((scene for scene in scenes if scene.id == active_scene_id), None)
+    if active is None:
+        active = scenes[0]
+        active_scene_id = active.id
+    active_index = scenes.index(active)
+    active = active.model_copy(update={
+        "graph": project.graph,
+        "timeline": project.timeline,
+        "renderer_config": project.scene,
+        "updated_at": project.updated_at,
+    })
+    scenes[active_index] = active
+    return project.model_copy(update={
+        "scenes": scenes,
+        "active_scene_id": active_scene_id,
+        "graph": active.graph,
+        "timeline": active.timeline,
+        "scene": active.renderer_config,
+    })
+
+
+def save_project(project: ProjectDocument) -> ProjectDocument:
+    _import_legacy_projects()
+    with session_scope() as session:
+        record = session.get(ProjectRecord, project.id)
+        if record is None:
+            project = _canonical_project(project)
+            session.add(_project_record(project))
+        else:
+            stored = ProjectDocument.model_validate(record.document)
+            inherited: dict[str, object] = {}
+            for field_name in ("scenes", "active_scene_id", "assets", "source_version"):
+                if field_name not in project.model_fields_set:
+                    inherited[field_name] = getattr(stored, field_name)
+            if inherited:
+                project = project.model_copy(update=inherited)
+            project = _canonical_project(project)
+            record.name = project.name
+            record.schema_version = project.schema_version
+            record.document = project.model_dump(mode="json", by_alias=True)
+            record.updated_at = project.updated_at
+    return project
+
+
+def get_project(project_id: str) -> ProjectDocument | None:
+    _import_legacy_projects()
+    with session_scope() as session:
+        record = session.get(ProjectRecord, project_id)
+        return _canonical_project(ProjectDocument.model_validate(record.document)) if record else None
+
+
+def list_projects() -> list[ProjectDocument]:
+    _import_legacy_projects()
+    with session_scope() as session:
+        records = session.scalars(select(ProjectRecord).order_by(ProjectRecord.updated_at.desc())).all()
+        return [_canonical_project(ProjectDocument.model_validate(record.document)) for record in records]
+
+
+def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch) -> CommittedScenePatch:
+    """Atomically update the saved scene and append its approved revision."""
+    _import_legacy_projects()
+    with session_scope() as session:
+        record = session.get(ProjectRecord, project_id)
+        if record is None:
+            raise LookupError("Project not found")
+        project = _canonical_project(ProjectDocument.model_validate(record.document))
+        scene = next((item for item in project.scenes if item.id == scene_id), None)
+        if scene is None:
+            raise LookupError("Scene not found")
+        if request.expected_updated_at != project.updated_at:
+            raise PatchConflict("The saved project changed. Reopen it and request a new proposal.")
+        if not request.patch.operations:
+            raise InvalidPatch("An empty proposal does not create a saved revision.")
+        candidate = apply_graph_patch(PatchApplication(
+            graph=scene.graph, timeline=scene.timeline, scene=scene.renderer_config,
+            projectId=project_id, sceneId=scene_id, patch=request.patch,
+        ))
+        now = datetime.now(timezone.utc)
+        next_scene = scene.model_copy(update={"graph": candidate.graph, "timeline": candidate.timeline,
+                                              "renderer_config": candidate.scene, "updated_at": now})
+        next_project = project.model_copy(update={
+            "scenes": [next_scene if item.id == scene_id else item for item in project.scenes],
+            "updated_at": now,
+        })
+        if project.active_scene_id == scene_id:
+            next_project = next_project.model_copy(update={"graph": candidate.graph, "timeline": candidate.timeline,
+                                                           "scene": candidate.scene})
+        changed = session.execute(update(ProjectRecord).where(
+            ProjectRecord.id == project_id, ProjectRecord.updated_at == record.updated_at,
+        ).values(document=next_project.model_dump(mode="json", by_alias=True), updated_at=now)
+            .execution_options(synchronize_session=False))
+        if changed.rowcount != 1:
+            raise PatchConflict("The saved project changed while applying the proposal.")
+        parent_id = session.scalar(select(ProjectRevisionRecord.id).where(
+            ProjectRevisionRecord.project_id == project_id, ProjectRevisionRecord.scene_id == scene_id,
+        ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(1))
+        revision = ScenePatchRevision(id=str(uuid4()), parent_id=parent_id, base_revision=request.patch.base_revision,
+                                      ir_digest=candidate.ir_digest, applied_at=now, patch=request.patch, scene=next_scene)
+        session.add(ProjectRevisionRecord(
+            id=revision.id, project_id=project_id, scene_id=scene_id, parent_id=parent_id,
+            base_revision=revision.base_revision, ir_digest=revision.ir_digest, applied_at=now,
+            patch=revision.patch.model_dump(mode="json", by_alias=True),
+            scene_document=next_scene.model_dump(mode="json", by_alias=True),
+        ))
+    return CommittedScenePatch(graph=candidate.graph, timeline=candidate.timeline, scene=candidate.scene,
+                               ir_digest=candidate.ir_digest, project=next_project, revision=revision)
+
+
+def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatchRevision]:
+    _import_legacy_projects()
+    with session_scope() as session:
+        record = session.get(ProjectRecord, project_id)
+        if record is None:
+            raise LookupError("Project not found")
+        project = _canonical_project(ProjectDocument.model_validate(record.document))
+        if not any(scene.id == scene_id for scene in project.scenes):
+            raise LookupError("Scene not found")
+        rows = session.scalars(select(ProjectRevisionRecord).where(
+            ProjectRevisionRecord.project_id == project_id, ProjectRevisionRecord.scene_id == scene_id,
+        ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(30))
+        return [ScenePatchRevision(id=row.id, parent_id=row.parent_id, base_revision=row.base_revision,
+                                   ir_digest=row.ir_digest, applied_at=row.applied_at,
+                                   patch=row.patch, scene=row.scene_document) for row in rows]
+
+
+def delete_project(project_id: str) -> bool:
+    _import_legacy_projects()
+    with session_scope() as session:
+        record = session.get(ProjectRecord, project_id)
+        if record is None:
+            return False
+        session.delete(record)
+    return True
+
+
+def json_safe(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2, default=str)

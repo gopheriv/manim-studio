@@ -1,0 +1,1861 @@
+{
+  "schemaVersion": "1.0.0",
+  "supportedManimVersion": "0.21.0",
+  "cases": [
+    {
+      "query": "Show a body accelerating under gravity",
+      "expected": [
+        "physics.projectile_path",
+        "geometry.dot",
+        "animation.move_along_path"
+      ]
+    },
+    {
+      "query": "Set the initial position and velocity with acceleration from gravity for a kinematic path",
+      "expected": [
+        "physics.position",
+        "physics.velocity",
+        "physics.acceleration",
+        "physics.gravity",
+        "physics.kinematic_path"
+      ]
+    },
+    {
+      "query": "Use a force vector and mass with Newton's second law to compute acceleration",
+      "expected": [
+        "physics.force",
+        "physics.mass",
+        "physics.force_to_acceleration",
+        "physics.acceleration"
+      ]
+    },
+    {
+      "query": "Animate a frictionless mass spring oscillator from mass and spring constant",
+      "expected": [
+        "physics.spring_path",
+        "physics.mass",
+        "animation.move_along_path"
+      ]
+    },
+    {
+      "query": "Plot y=x squared on coordinate axes",
+      "expected": [
+        "geometry.axes",
+        "geometry.function_graph"
+      ]
+    },
+    {
+      "query": "Animate a parabola and show how adding 2 changes its graph",
+      "expected": [
+        "geometry.axes",
+        "geometry.function_graph",
+        "animation.shift",
+        "typography.formula"
+      ]
+    },
+    {
+      "query": "Create a circle and move it to the right",
+      "expected": [
+        "geometry.circle",
+        "animation.create",
+        "animation.shift"
+      ]
+    },
+    {
+      "query": "Display a matrix equation",
+      "expected": [
+        "algebra.matrix",
+        "typography.formula",
+        "animation.write"
+      ]
+    },
+    {
+      "query": "Transform an equation term by term so matching x squared and y squared parts move separately",
+      "expected": [
+        "typography.math_terms",
+        "animation.transform_matching_tex"
+      ]
+    },
+    {
+      "query": "Move a point along y equals x squared while the changing secant follows a scalar tracker",
+      "expected": [
+        "reactive.scalar_tracker",
+        "reactive.point_on_graph",
+        "reactive.secant_line",
+        "animation.animate_tracker"
+      ]
+    },
+    {
+      "query": "Apply a shear matrix to a number plane and its basis vectors",
+      "expected": [
+        "algebra.basis_scene",
+        "animation.apply_matrix"
+      ]
+    },
+    {
+      "query": "Draw an equilateral triangle and a circle",
+      "expected": [
+        "geometry.triangle",
+        "geometry.circle"
+      ]
+    },
+    {
+      "query": "Show a number plane and mark the point at two comma one",
+      "expected": [
+        "geometry.number_plane",
+        "geometry.dot"
+      ]
+    },
+    {
+      "query": "Create an ellipse and rotate it",
+      "expected": [
+        "geometry.ellipse",
+        "animation.rotate"
+      ]
+    },
+    {
+      "query": "Write a message and fade it out",
+      "expected": [
+        "typography.text",
+        "animation.write",
+        "animation.fade_out"
+      ]
+    },
+    {
+      "query": "Transform a square into a circle",
+      "expected": [
+        "geometry.square",
+        "geometry.circle",
+        "animation.transform"
+      ]
+    },
+    {
+      "query": "Replace the circle with a square object",
+      "expected": [
+        "geometry.circle",
+        "geometry.square",
+        "animation.replacement_transform"
+      ]
+    },
+    {
+      "query": "Plot a sine function on coordinate axes",
+      "expected": [
+        "geometry.function_graph",
+        "geometry.axes"
+      ]
+    },
+    {
+      "query": "Highlight a formula with an outline rectangle",
+      "expected": [
+        "typography.formula",
+        "geometry.surrounding_rectangle",
+        "animation.indicate"
+      ]
+    },
+    {
+      "query": "Animate a projectile from an elevated launch under gravity",
+      "expected": [
+        "physics.projectile_path",
+        "geometry.dot",
+        "animation.move_along_path"
+      ]
+    },
+    {
+      "query": "Animate a harmonic oscillator with amplitude and frequency",
+      "expected": [
+        "physics.oscillation_path"
+      ]
+    },
+    {
+      "query": "Make a five pointed star and fade it in",
+      "expected": [
+        "geometry.star",
+        "animation.fade_in"
+      ]
+    },
+    {
+      "query": "Draw a circular arc and a line segment",
+      "expected": [
+        "geometry.arc",
+        "geometry.line"
+      ]
+    },
+    {
+      "query": "Create a regular hexagon and wait",
+      "expected": [
+        "geometry.regular_polygon",
+        "animation.wait"
+      ]
+    },
+    {
+      "query": "Move a vector then scale the square",
+      "expected": [
+        "geometry.vector",
+        "animation.shift",
+        "animation.scale",
+        "geometry.square"
+      ]
+    },
+    {
+      "query": "Build a sequence: create a circle, reveal it, then wiggle it",
+      "expected": [
+        "control.sequence",
+        "geometry.circle",
+        "animation.create",
+        "animation.wiggle"
+      ]
+    },
+    {
+      "query": "Run circle reveal and square reveal in parallel",
+      "expected": [
+        "control.parallel",
+        "geometry.circle",
+        "animation.create",
+        "geometry.square"
+      ]
+    },
+    {
+      "query": "Repeat a highlight pulse three times",
+      "expected": [
+        "control.repeat",
+        "animation.indicate"
+      ]
+    },
+    {
+      "query": "Pause before the next animation",
+      "expected": [
+        "control.delay",
+        "animation.wait"
+      ]
+    },
+    {
+      "query": "Fix an unsafe Python call in a function graph expression",
+      "expected": [
+        "geometry.function_graph"
+      ]
+    },
+    {
+      "query": "Why does nonlinear easing change a projectile path and how do I fix it",
+      "expected": [
+        "physics.projectile_path",
+        "animation.move_along_path"
+      ]
+    },
+    {
+      "query": "Fix partially overlapping animation events using parallel or sequence",
+      "expected": [
+        "control.parallel",
+        "control.sequence",
+        "animation.create"
+      ]
+    },
+    {
+      "query": "Start a new blank Manim scene",
+      "expected": [
+        "scene.create"
+      ]
+    },
+    {
+      "query": "Set the camera frame width and height",
+      "expected": [
+        "scene.configure_camera"
+      ]
+    },
+    {
+      "query": "Set the scene background color",
+      "expected": [
+        "scene.set_background"
+      ]
+    },
+    {
+      "query": "Export a video at 854 by 480 resolution",
+      "expected": [
+        "scene.configure_resolution"
+      ]
+    },
+    {
+      "query": "Set output frame rate to 60 fps",
+      "expected": [
+        "scene.set_frame_rate"
+      ]
+    },
+    {
+      "query": "Draw a rectangle with independent width and height",
+      "expected": [
+        "geometry.rectangle"
+      ]
+    },
+    {
+      "query": "Draw a polygon using a list of vertices",
+      "expected": [
+        "geometry.polygon"
+      ]
+    },
+    {
+      "query": "Point an arrow from one coordinate to another",
+      "expected": [
+        "geometry.arrow"
+      ]
+    },
+    {
+      "query": "Add a brace next to another mathematical object",
+      "expected": [
+        "geometry.brace"
+      ]
+    },
+    {
+      "query": "Group connected objects into one Mobject collection",
+      "expected": [
+        "geometry.group"
+      ]
+    },
+    {
+      "query": "Animate a particle with constant acceleration and initial velocity",
+      "expected": [
+        "physics.kinematic_path"
+      ]
+    },
+    {
+      "query": "Make a shape grow from its center to appear",
+      "expected": [
+        "animation.grow"
+      ]
+    },
+    {
+      "query": "Move an object to the position x equals 2 y equals 1",
+      "expected": [
+        "animation.move_to"
+      ]
+    },
+    {
+      "query": "Flash a ring around a point to emphasize it",
+      "expected": [
+        "animation.flash"
+      ]
+    },
+    {
+      "query": "Draw a temporary outline around an object",
+      "expected": [
+        "animation.circumscribe"
+      ]
+    },
+    {
+      "query": "Erase an object outline after drawing it",
+      "expected": [
+        "animation.uncreate"
+      ]
+    },
+    {
+      "query": "Angle Marker",
+      "expected": [
+        "geometry.angle_marker"
+      ]
+    },
+    {
+      "query": "Dashed Line",
+      "expected": [
+        "geometry.dashed_line"
+      ]
+    },
+    {
+      "query": "Dashed Arrow",
+      "expected": [
+        "geometry.dashed_arrow"
+      ]
+    },
+    {
+      "query": "Curved Arrow",
+      "expected": [
+        "geometry.curved_arrow"
+      ]
+    },
+    {
+      "query": "Curved Double Arrow",
+      "expected": [
+        "geometry.curved_double_arrow"
+      ]
+    },
+    {
+      "query": "Tangent Line",
+      "expected": [
+        "geometry.tangent_line"
+      ]
+    },
+    {
+      "query": "Secant Line",
+      "expected": [
+        "geometry.secant_line"
+      ]
+    },
+    {
+      "query": "Cubic Bézier Curve",
+      "expected": [
+        "geometry.cubic_bezier"
+      ]
+    },
+    {
+      "query": "Quadratic Bézier Curve",
+      "expected": [
+        "geometry.quadratic_bezier"
+      ]
+    },
+    {
+      "query": "Arc Between Points",
+      "expected": [
+        "geometry.arc_between_points"
+      ]
+    },
+    {
+      "query": "Annulus",
+      "expected": [
+        "geometry.annulus"
+      ]
+    },
+    {
+      "query": "Circular Sector",
+      "expected": [
+        "geometry.sector"
+      ]
+    },
+    {
+      "query": "Annular Sector",
+      "expected": [
+        "geometry.annular_sector"
+      ]
+    },
+    {
+      "query": "Right Angle Marker",
+      "expected": [
+        "geometry.right_angle_marker"
+      ]
+    },
+    {
+      "query": "Smooth Path",
+      "expected": [
+        "geometry.smooth_path"
+      ]
+    },
+    {
+      "query": "Boolean Union",
+      "expected": [
+        "geometry.boolean_union"
+      ]
+    },
+    {
+      "query": "Boolean Intersection",
+      "expected": [
+        "geometry.boolean_intersection"
+      ]
+    },
+    {
+      "query": "Boolean Difference",
+      "expected": [
+        "geometry.boolean_difference"
+      ]
+    },
+    {
+      "query": "Boolean Exclusion",
+      "expected": [
+        "geometry.boolean_exclusion"
+      ]
+    },
+    {
+      "query": "Double Arrow",
+      "expected": [
+        "geometry.double_arrow"
+      ]
+    },
+    {
+      "query": "Tangent Direction Marker",
+      "expected": [
+        "geometry.tangent_marker"
+      ]
+    },
+    {
+      "query": "Endpoint Brace",
+      "expected": [
+        "geometry.endpoint_brace"
+      ]
+    },
+    {
+      "query": "Arrange Objects",
+      "expected": [
+        "layout.arrange"
+      ]
+    },
+    {
+      "query": "Arrange in Grid",
+      "expected": [
+        "layout.arrange_grid"
+      ]
+    },
+    {
+      "query": "Place Next To",
+      "expected": [
+        "layout.next_to"
+      ]
+    },
+    {
+      "query": "Align Objects",
+      "expected": [
+        "layout.align_to"
+      ]
+    },
+    {
+      "query": "Place at Edge",
+      "expected": [
+        "layout.to_edge"
+      ]
+    },
+    {
+      "query": "Place at Corner",
+      "expected": [
+        "layout.to_corner"
+      ]
+    },
+    {
+      "query": "Center Object",
+      "expected": [
+        "layout.center"
+      ]
+    },
+    {
+      "query": "Match Width",
+      "expected": [
+        "layout.match_width"
+      ]
+    },
+    {
+      "query": "Match Height",
+      "expected": [
+        "layout.match_height"
+      ]
+    },
+    {
+      "query": "Match Horizontal Position",
+      "expected": [
+        "layout.match_x"
+      ]
+    },
+    {
+      "query": "Match Vertical Position",
+      "expected": [
+        "layout.match_y"
+      ]
+    },
+    {
+      "query": "Fit Object to Frame",
+      "expected": [
+        "layout.fit_frame"
+      ]
+    },
+    {
+      "query": "Set Fill",
+      "expected": [
+        "layout.set_fill"
+      ]
+    },
+    {
+      "query": "Set Stroke",
+      "expected": [
+        "layout.set_stroke"
+      ]
+    },
+    {
+      "query": "Set Color",
+      "expected": [
+        "layout.set_color"
+      ]
+    },
+    {
+      "query": "Set Opacity",
+      "expected": [
+        "layout.set_opacity"
+      ]
+    },
+    {
+      "query": "Set Layer Order",
+      "expected": [
+        "layout.set_z_index"
+      ]
+    },
+    {
+      "query": "Set Depth",
+      "expected": [
+        "layout.set_depth"
+      ]
+    },
+    {
+      "query": "Set 3D Shading",
+      "expected": [
+        "layout.set_shade_in_3d"
+      ]
+    },
+    {
+      "query": "Set Sheen",
+      "expected": [
+        "layout.set_sheen"
+      ]
+    },
+    {
+      "query": "Copy Object",
+      "expected": [
+        "layout.copy_object"
+      ]
+    },
+    {
+      "query": "Reverse Path Direction",
+      "expected": [
+        "layout.reverse_points"
+      ]
+    },
+    {
+      "query": "Flip Object",
+      "expected": [
+        "layout.flip"
+      ]
+    },
+    {
+      "query": "Stretch Object",
+      "expected": [
+        "layout.stretch"
+      ]
+    },
+    {
+      "query": "Stretch to Width",
+      "expected": [
+        "layout.stretch_to_width"
+      ]
+    },
+    {
+      "query": "Stretch to Height",
+      "expected": [
+        "layout.stretch_to_height"
+      ]
+    },
+    {
+      "query": "Rotate About Point",
+      "expected": [
+        "layout.rotate_about_point"
+      ]
+    },
+    {
+      "query": "Scale About Point",
+      "expected": [
+        "layout.scale_about_point"
+      ]
+    },
+    {
+      "query": "Set Color Gradient",
+      "expected": [
+        "layout.set_color_gradient"
+      ]
+    },
+    {
+      "query": "Arrow Annotation",
+      "expected": [
+        "typography.arrow_annotation"
+      ]
+    },
+    {
+      "query": "Axis Labels",
+      "expected": [
+        "typography.axis_labels"
+      ]
+    },
+    {
+      "query": "Box a Term",
+      "expected": [
+        "typography.boxed_term"
+      ]
+    },
+    {
+      "query": "Brace with Label",
+      "expected": [
+        "typography.brace_label"
+      ]
+    },
+    {
+      "query": "Bulleted List",
+      "expected": [
+        "typography.bullet_list"
+      ]
+    },
+    {
+      "query": "Callout",
+      "expected": [
+        "typography.callout"
+      ]
+    },
+    {
+      "query": "Caption",
+      "expected": [
+        "typography.caption"
+      ]
+    },
+    {
+      "query": "Code Snippet",
+      "expected": [
+        "typography.code"
+      ]
+    },
+    {
+      "query": "Coordinate Label",
+      "expected": [
+        "typography.coordinate_label"
+      ]
+    },
+    {
+      "query": "Decimal Number",
+      "expected": [
+        "typography.decimal_number"
+      ]
+    },
+    {
+      "query": "Substitution Layout",
+      "expected": [
+        "typography.formula_substitution"
+      ]
+    },
+    {
+      "query": "Highlight Formula Term",
+      "expected": [
+        "typography.highlight_term"
+      ]
+    },
+    {
+      "query": "Integer Label",
+      "expected": [
+        "typography.integer"
+      ]
+    },
+    {
+      "query": "Plot Legend",
+      "expected": [
+        "typography.legend"
+      ]
+    },
+    {
+      "query": "Line Label",
+      "expected": [
+        "typography.line_label"
+      ]
+    },
+    {
+      "query": "Markup Text",
+      "expected": [
+        "typography.markup_text"
+      ]
+    },
+    {
+      "query": "Matrix Entry Label",
+      "expected": [
+        "typography.matrix_entry_label"
+      ]
+    },
+    {
+      "query": "Mobject Table",
+      "expected": [
+        "typography.mobject_table"
+      ]
+    },
+    {
+      "query": "Number Line Labels",
+      "expected": [
+        "typography.number_line_labels"
+      ]
+    },
+    {
+      "query": "Overline",
+      "expected": [
+        "typography.overline"
+      ]
+    },
+    {
+      "query": "Paragraph",
+      "expected": [
+        "typography.paragraph"
+      ]
+    },
+    {
+      "query": "Point Label",
+      "expected": [
+        "typography.point_label"
+      ]
+    },
+    {
+      "query": "Select Formula Part",
+      "expected": [
+        "typography.select_tex_part"
+      ]
+    },
+    {
+      "query": "Math Table",
+      "expected": [
+        "typography.table"
+      ]
+    },
+    {
+      "query": "Title",
+      "expected": [
+        "typography.title"
+      ]
+    },
+    {
+      "query": "Underline",
+      "expected": [
+        "typography.underline"
+      ]
+    },
+    {
+      "query": "Area Between Curves",
+      "expected": [
+        "plot.area_between_curves"
+      ]
+    },
+    {
+      "query": "Asymptote",
+      "expected": [
+        "plot.asymptote"
+      ]
+    },
+    {
+      "query": "Function Bar Plot",
+      "expected": [
+        "plot.bar_plot"
+      ]
+    },
+    {
+      "query": "Complex Plane",
+      "expected": [
+        "plot.complex_plane"
+      ]
+    },
+    {
+      "query": "Contour Lines",
+      "expected": [
+        "plot.contour_lines"
+      ]
+    },
+    {
+      "query": "Derivative Graph",
+      "expected": [
+        "plot.derivative_graph"
+      ]
+    },
+    {
+      "query": "Derivative and Tangent Pair",
+      "expected": [
+        "plot.derivative_tangent_pair"
+      ]
+    },
+    {
+      "query": "Differential Equation Solution",
+      "expected": [
+        "plot.differential_solution"
+      ]
+    },
+    {
+      "query": "Discontinuity Marker",
+      "expected": [
+        "plot.discontinuity_marker"
+      ]
+    },
+    {
+      "query": "Discrete Function Plot",
+      "expected": [
+        "plot.discrete_plot"
+      ]
+    },
+    {
+      "query": "Fourier Series Approximation",
+      "expected": [
+        "plot.fourier_series"
+      ]
+    },
+    {
+      "query": "Implicit Curve",
+      "expected": [
+        "plot.implicit_curve"
+      ]
+    },
+    {
+      "query": "Area Under Curve",
+      "expected": [
+        "plot.integral_area"
+      ]
+    },
+    {
+      "query": "Interval Highlight",
+      "expected": [
+        "plot.interval"
+      ]
+    },
+    {
+      "query": "Labeled Level Curves",
+      "expected": [
+        "plot.level_curves"
+      ]
+    },
+    {
+      "query": "Limit Marker",
+      "expected": [
+        "plot.limit_marker"
+      ]
+    },
+    {
+      "query": "Number Line",
+      "expected": [
+        "plot.number_line"
+      ]
+    },
+    {
+      "query": "Number Line Point",
+      "expected": [
+        "plot.number_line_point"
+      ]
+    },
+    {
+      "query": "Parametric Curve",
+      "expected": [
+        "plot.parametric_curve"
+      ]
+    },
+    {
+      "query": "Implicit Region Boundary",
+      "expected": [
+        "plot.parametric_implicit"
+      ]
+    },
+    {
+      "query": "Polar Area Region",
+      "expected": [
+        "plot.polar_area"
+      ]
+    },
+    {
+      "query": "Polar Curve",
+      "expected": [
+        "plot.polar_curve"
+      ]
+    },
+    {
+      "query": "Polar Plane",
+      "expected": [
+        "plot.polar_plane"
+      ]
+    },
+    {
+      "query": "Riemann Rectangles",
+      "expected": [
+        "plot.riemann_rectangles"
+      ]
+    },
+    {
+      "query": "Secant Slope Group",
+      "expected": [
+        "plot.secant_slope_group"
+      ]
+    },
+    {
+      "query": "Slope Field",
+      "expected": [
+        "plot.slope_field"
+      ]
+    },
+    {
+      "query": "Stream Lines",
+      "expected": [
+        "plot.stream_lines"
+      ]
+    },
+    {
+      "query": "Tangent Slope Group",
+      "expected": [
+        "plot.tangent_slope_group"
+      ]
+    },
+    {
+      "query": "Taylor Polynomial",
+      "expected": [
+        "plot.taylor_polynomial"
+      ]
+    },
+    {
+      "query": "Trapezoid Approximation",
+      "expected": [
+        "plot.trapezoid_rule"
+      ]
+    },
+    {
+      "query": "Vector Field",
+      "expected": [
+        "plot.vector_field"
+      ]
+    },
+    {
+      "query": "Volume of Revolution",
+      "expected": [
+        "plot.volume_of_revolution"
+      ]
+    },
+    {
+      "query": "Histogram",
+      "expected": [
+        "statistics.histogram"
+      ]
+    },
+    {
+      "query": "Scatter Plot",
+      "expected": [
+        "statistics.scatter_plot"
+      ]
+    },
+    {
+      "query": "Measured Line Plot",
+      "expected": [
+        "statistics.line_plot"
+      ]
+    },
+    {
+      "query": "Least Squares Regression Line",
+      "expected": [
+        "statistics.regression_line"
+      ]
+    },
+    {
+      "query": "Residual Plot",
+      "expected": [
+        "statistics.residual_plot"
+      ]
+    },
+    {
+      "query": "Pearson Correlation Label",
+      "expected": [
+        "statistics.correlation"
+      ]
+    },
+    {
+      "query": "Measurement Error Bars",
+      "expected": [
+        "statistics.error_bars"
+      ]
+    },
+    {
+      "query": "Stem Plot",
+      "expected": [
+        "statistics.stem_plot"
+      ]
+    },
+    {
+      "query": "Empirical Cumulative Distribution",
+      "expected": [
+        "statistics.ecdf"
+      ]
+    },
+    {
+      "query": "Grouped Cumulative Frequency",
+      "expected": [
+        "statistics.cumulative_frequency"
+      ]
+    },
+    {
+      "query": "Stacked Dot Plot",
+      "expected": [
+        "statistics.dot_plot"
+      ]
+    },
+    {
+      "query": "Frequency Table",
+      "expected": [
+        "statistics.frequency_table"
+      ]
+    },
+    {
+      "query": "Normal Density Curve",
+      "expected": [
+        "statistics.normal_curve"
+      ]
+    },
+    {
+      "query": "Normal Probability Band",
+      "expected": [
+        "statistics.std_band"
+      ]
+    },
+    {
+      "query": "Categorical Bar Chart",
+      "expected": [
+        "statistics.bar_chart"
+      ]
+    },
+    {
+      "query": "Stacked Bar Chart",
+      "expected": [
+        "statistics.stacked_bar"
+      ]
+    },
+    {
+      "query": "Pie Chart with Legend",
+      "expected": [
+        "statistics.pie_chart"
+      ]
+    },
+    {
+      "query": "Center of a Sample",
+      "expected": [
+        "statistics.center_marker"
+      ]
+    },
+    {
+      "query": "Quartile Markers",
+      "expected": [
+        "statistics.quartile_markers"
+      ]
+    },
+    {
+      "query": "Interquartile Range Bracket",
+      "expected": [
+        "statistics.iqr_bracket"
+      ]
+    },
+    {
+      "query": "Tukey Box Plot",
+      "expected": [
+        "statistics.box_plot"
+      ]
+    },
+    {
+      "query": "Undirected Network",
+      "expected": [
+        "network.graph"
+      ]
+    },
+    {
+      "query": "Directed Network",
+      "expected": [
+        "network.directed_edges"
+      ]
+    },
+    {
+      "query": "Rooted Tree",
+      "expected": [
+        "network.tree"
+      ]
+    },
+    {
+      "query": "Breadth First Traversal",
+      "expected": [
+        "network.breadth_first"
+      ]
+    },
+    {
+      "query": "Depth First Traversal",
+      "expected": [
+        "network.depth_first"
+      ]
+    },
+    {
+      "query": "Shortest Hop Path",
+      "expected": [
+        "network.path"
+      ]
+    },
+    {
+      "query": "Breadth First Spanning Tree",
+      "expected": [
+        "network.spanning_tree"
+      ]
+    },
+    {
+      "query": "Minimum Spanning Tree",
+      "expected": [
+        "network.minimum_spanning_tree"
+      ]
+    },
+    {
+      "query": "Highlight a Cycle",
+      "expected": [
+        "network.cycle_highlight"
+      ]
+    },
+    {
+      "query": "Connected Components",
+      "expected": [
+        "network.connected_components"
+      ]
+    },
+    {
+      "query": "Bipartition",
+      "expected": [
+        "network.bipartition"
+      ]
+    },
+    {
+      "query": "Adjacency Matrix",
+      "expected": [
+        "network.adjacency_matrix"
+      ]
+    },
+    {
+      "query": "Adjacency List",
+      "expected": [
+        "network.adjacency_list"
+      ]
+    },
+    {
+      "query": "Vertex Labels",
+      "expected": [
+        "network.node_labels"
+      ]
+    },
+    {
+      "query": "Edge Labels",
+      "expected": [
+        "network.edge_labels"
+      ]
+    },
+    {
+      "query": "Edge Weight Labels",
+      "expected": [
+        "network.weight_labels"
+      ]
+    },
+    {
+      "query": "Vertex Degree Labels",
+      "expected": [
+        "network.degree_labels"
+      ]
+    },
+    {
+      "query": "Highlight Vertices",
+      "expected": [
+        "network.highlight_vertices"
+      ]
+    },
+    {
+      "query": "Highlight Edges",
+      "expected": [
+        "network.highlight_edges"
+      ]
+    },
+    {
+      "query": "Route Arrows",
+      "expected": [
+        "network.route_arrows"
+      ]
+    },
+    {
+      "query": "3D Axes",
+      "expected": [
+        "three_d.axes"
+      ]
+    },
+    {
+      "query": "3D Point",
+      "expected": [
+        "three_d.point"
+      ]
+    },
+    {
+      "query": "3D Line Segment",
+      "expected": [
+        "three_d.line"
+      ]
+    },
+    {
+      "query": "3D Vector",
+      "expected": [
+        "three_d.vector"
+      ]
+    },
+    {
+      "query": "3D Vector Components",
+      "expected": [
+        "three_d.vector_components"
+      ]
+    },
+    {
+      "query": "3D Grid Slice",
+      "expected": [
+        "three_d.coordinate_grid"
+      ]
+    },
+    {
+      "query": "Project a 3D Point",
+      "expected": [
+        "three_d.project_point"
+      ]
+    },
+    {
+      "query": "3D Polygon Face",
+      "expected": [
+        "three_d.polygon_face"
+      ]
+    },
+    {
+      "query": "Rectangular Prism",
+      "expected": [
+        "three_d.rectangular_prism"
+      ]
+    },
+    {
+      "query": "Sphere or Ellipsoid",
+      "expected": [
+        "three_d.sphere"
+      ]
+    },
+    {
+      "query": "Cone",
+      "expected": [
+        "three_d.cone"
+      ]
+    },
+    {
+      "query": "Cylinder",
+      "expected": [
+        "three_d.cylinder"
+      ]
+    },
+    {
+      "query": "Torus",
+      "expected": [
+        "three_d.torus"
+      ]
+    },
+    {
+      "query": "3D Parametric Curve",
+      "expected": [
+        "three_d.parametric_curve"
+      ]
+    },
+    {
+      "query": "Label a 3D Curve",
+      "expected": [
+        "three_d.curve_label"
+      ]
+    },
+    {
+      "query": "3D Parametric Surface",
+      "expected": [
+        "three_d.parametric_surface"
+      ]
+    },
+    {
+      "query": "Height Surface",
+      "expected": [
+        "three_d.height_surface"
+      ]
+    },
+    {
+      "query": "Tangent Plane",
+      "expected": [
+        "three_d.tangent_plane"
+      ]
+    },
+    {
+      "query": "Height Surface Mesh",
+      "expected": [
+        "three_d.surface_mesh"
+      ]
+    },
+    {
+      "query": "Set Camera Orientation",
+      "expected": [
+        "camera.set_orientation"
+      ]
+    },
+    {
+      "query": "Move 3D Camera",
+      "expected": [
+        "camera.move"
+      ]
+    },
+    {
+      "query": "Ambient Camera Rotation",
+      "expected": [
+        "camera.ambient_rotation"
+      ]
+    },
+    {
+      "query": "Pin to Camera Frame",
+      "expected": [
+        "camera.fixed_in_frame"
+      ]
+    },
+    {
+      "query": "Face the Camera",
+      "expected": [
+        "camera.fixed_orientation"
+      ]
+    },
+    {
+      "query": "Vector Coordinates",
+      "expected": [
+        "algebra.vector_value"
+      ]
+    },
+    {
+      "query": "2×2 Matrix Value",
+      "expected": [
+        "algebra.matrix_value"
+      ]
+    },
+    {
+      "query": "Draw a Vector",
+      "expected": [
+        "algebra.draw_vector"
+      ]
+    },
+    {
+      "query": "Add Vectors",
+      "expected": [
+        "algebra.add_vectors"
+      ]
+    },
+    {
+      "query": "Subtract Vectors",
+      "expected": [
+        "algebra.subtract_vectors"
+      ]
+    },
+    {
+      "query": "Scale a Vector",
+      "expected": [
+        "algebra.scale_vector"
+      ]
+    },
+    {
+      "query": "Linear Combination",
+      "expected": [
+        "algebra.linear_combination"
+      ]
+    },
+    {
+      "query": "Vector Magnitude",
+      "expected": [
+        "algebra.vector_magnitude"
+      ]
+    },
+    {
+      "query": "Normalize a Vector",
+      "expected": [
+        "algebra.normalize_vector"
+      ]
+    },
+    {
+      "query": "Project a Vector",
+      "expected": [
+        "algebra.project_vector"
+      ]
+    },
+    {
+      "query": "Angle Between Vectors",
+      "expected": [
+        "algebra.angle_between"
+      ]
+    },
+    {
+      "query": "Vector Dot Product",
+      "expected": [
+        "algebra.dot_product"
+      ]
+    },
+    {
+      "query": "Parallelogram Area",
+      "expected": [
+        "algebra.parallelogram_area"
+      ]
+    },
+    {
+      "query": "Span of Two Vectors",
+      "expected": [
+        "algebra.span"
+      ]
+    },
+    {
+      "query": "Column Space",
+      "expected": [
+        "algebra.column_space"
+      ]
+    },
+    {
+      "query": "Apply Matrix to Vector",
+      "expected": [
+        "algebra.transform_vector"
+      ]
+    },
+    {
+      "query": "Image of the Unit Square",
+      "expected": [
+        "algebra.unit_square_image"
+      ]
+    },
+    {
+      "query": "Eigenvector Directions",
+      "expected": [
+        "algebra.eigenvector_diagram"
+      ]
+    },
+    {
+      "query": "Matrix Product",
+      "expected": [
+        "algebra.matrix_product"
+      ]
+    },
+    {
+      "query": "Matrix Transpose",
+      "expected": [
+        "algebra.matrix_transpose"
+      ]
+    },
+    {
+      "query": "Matrix Inverse",
+      "expected": [
+        "algebra.matrix_inverse"
+      ]
+    },
+    {
+      "query": "Matrix Determinant",
+      "expected": [
+        "algebra.matrix_determinant"
+      ]
+    },
+    {
+      "query": "Matrix Rank",
+      "expected": [
+        "algebra.matrix_rank"
+      ]
+    },
+    {
+      "query": "Solve a Linear System",
+      "expected": [
+        "algebra.solve_system"
+      ]
+    },
+    {
+      "query": "Animation Group",
+      "expected": [
+        "animation.animation_group"
+      ]
+    },
+    {
+      "query": "Succession",
+      "expected": [
+        "animation.succession"
+      ]
+    },
+    {
+      "query": "Lagged Start",
+      "expected": [
+        "animation.lagged_start"
+      ]
+    },
+    {
+      "query": "Draw Border Then Fill",
+      "expected": [
+        "animation.draw_border_then_fill"
+      ]
+    },
+    {
+      "query": "Spin In From Nothing",
+      "expected": [
+        "animation.spin_in"
+      ]
+    },
+    {
+      "query": "Shrink to Center",
+      "expected": [
+        "animation.shrink_to_center"
+      ]
+    },
+    {
+      "query": "Grow Arrow",
+      "expected": [
+        "animation.grow_arrow"
+      ]
+    },
+    {
+      "query": "Apply Wave",
+      "expected": [
+        "animation.wave"
+      ]
+    },
+    {
+      "query": "Focus On",
+      "expected": [
+        "animation.focus_on"
+      ]
+    },
+    {
+      "query": "Show Passing Flash",
+      "expected": [
+        "animation.show_passing_flash"
+      ]
+    },
+    {
+      "query": "Apply Pointwise Function",
+      "expected": [
+        "animation.apply_pointwise_function"
+      ]
+    },
+    {
+      "query": "Apply Complex Function",
+      "expected": [
+        "animation.apply_complex_function"
+      ]
+    },
+    {
+      "query": "Fade Transform",
+      "expected": [
+        "animation.fade_transform"
+      ]
+    },
+    {
+      "query": "Transform From Copy",
+      "expected": [
+        "animation.transform_from_copy"
+      ]
+    },
+    {
+      "query": "Transform Matching Shapes",
+      "expected": [
+        "animation.transform_matching_shapes"
+      ]
+    },
+    {
+      "query": "Move to Connected Target",
+      "expected": [
+        "animation.move_to_target"
+      ]
+    },
+    {
+      "query": "Swap Positions",
+      "expected": [
+        "animation.swap_positions"
+      ]
+    },
+    {
+      "query": "Animate Style",
+      "expected": [
+        "animation.animate_style"
+      ]
+    },
+    {
+      "query": "Live Angle Marker",
+      "expected": [
+        "reactive.angle_marker"
+      ]
+    },
+    {
+      "query": "Reactive Area Under Curve",
+      "expected": [
+        "reactive.area_under_curve"
+      ]
+    },
+    {
+      "query": "Live Coordinates",
+      "expected": [
+        "reactive.coordinate_label"
+      ]
+    },
+    {
+      "query": "Tracker Readout",
+      "expected": [
+        "reactive.decimal_readout"
+      ]
+    },
+    {
+      "query": "Live Distance Segment",
+      "expected": [
+        "reactive.distance_segment"
+      ]
+    },
+    {
+      "query": "Tracker Parameter Curve",
+      "expected": [
+        "reactive.function_curve"
+      ]
+    },
+    {
+      "query": "Reactive Orbit Arc",
+      "expected": [
+        "reactive.orbit_path"
+      ]
+    },
+    {
+      "query": "Tracked Parametric Point",
+      "expected": [
+        "reactive.parametric_point"
+      ]
+    },
+    {
+      "query": "Arrow Between Moving Objects",
+      "expected": [
+        "reactive.redraw_arrow"
+      ]
+    },
+    {
+      "query": "Tracker Radius Circle",
+      "expected": [
+        "reactive.redraw_circle"
+      ]
+    },
+    {
+      "query": "Number Line Slider Dot",
+      "expected": [
+        "reactive.slider_dot"
+      ]
+    },
+    {
+      "query": "Trace Moving Object",
+      "expected": [
+        "reactive.trace_path"
+      ]
+    },
+    {
+      "query": "Calculated Tracker",
+      "expected": [
+        "reactive.tracker_expression"
+      ]
+    },
+    {
+      "query": "Vector From Trackers",
+      "expected": [
+        "reactive.vector_from_trackers"
+      ]
+    },
+    {
+      "query": "Reactive Tangent",
+      "expected": [
+        "reactive.tangent_line"
+      ]
+    },
+    {
+      "query": "Reactive Riemann Rectangles",
+      "expected": [
+        "reactive.riemann_rectangles"
+      ]
+    },
+    {
+      "query": "Follow Moving Object",
+      "expected": [
+        "reactive.follow_object"
+      ]
+    },
+    {
+      "query": "Interpolate Moving Points",
+      "expected": [
+        "reactive.interpolate_point"
+      ]
+    },
+    {
+      "query": "Net Force",
+      "expected": [
+        "physics.net_force"
+      ]
+    },
+    {
+      "query": "Free Body Diagram",
+      "expected": [
+        "physics.force_diagram"
+      ]
+    },
+    {
+      "query": "Physical Quantity Arrow",
+      "expected": [
+        "physics.quantity_arrow"
+      ]
+    },
+    {
+      "query": "Momentum from Mass and Velocity",
+      "expected": [
+        "physics.momentum"
+      ]
+    },
+    {
+      "query": "Impulse from Constant Force",
+      "expected": [
+        "physics.impulse"
+      ]
+    },
+    {
+      "query": "Velocity After Impulse",
+      "expected": [
+        "physics.impulse_to_velocity"
+      ]
+    },
+    {
+      "query": "Kinetic Energy",
+      "expected": [
+        "physics.kinetic_energy"
+      ]
+    },
+    {
+      "query": "Gravitational Potential Energy",
+      "expected": [
+        "physics.potential_energy"
+      ]
+    },
+    {
+      "query": "Mechanical Energy Bars",
+      "expected": [
+        "physics.energy_bar_chart"
+      ]
+    },
+    {
+      "query": "Small-Angle Pendulum",
+      "expected": [
+        "physics.pendulum"
+      ]
+    },
+    {
+      "query": "Spring and Mass Diagram",
+      "expected": [
+        "physics.spring_mass_diagram"
+      ]
+    },
+    {
+      "query": "Elastic Collision Diagram",
+      "expected": [
+        "physics.collision_diagram"
+      ]
+    },
+    {
+      "query": "Kinematics Time Plot",
+      "expected": [
+        "physics.kinematics_time_plot"
+      ]
+    },
+    {
+      "query": "Projectile Range and Height",
+      "expected": [
+        "physics.projectile_measures"
+      ]
+    },
+    {
+      "query": "Centripetal Acceleration Diagram",
+      "expected": [
+        "physics.centripetal_diagram"
+      ]
+    },
+    {
+      "query": "Inclined Plane Forces",
+      "expected": [
+        "physics.inclined_plane"
+      ]
+    },
+    {
+      "query": "Constant Force Work",
+      "expected": [
+        "physics.constant_force_work"
+      ]
+    },
+    {
+      "query": "Torque About a Pivot",
+      "expected": [
+        "physics.torque_diagram"
+      ]
+    }
+  ]
+}

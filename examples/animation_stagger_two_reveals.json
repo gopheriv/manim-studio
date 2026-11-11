@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "08a702c2-eae6-4a1a-803d-ac2f31c76529",
+  "name": "Animation · Stagger two reveals",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "left", "componentId": "geometry.dot", "parameters": {"x": -2, "radius": 0.42, "color": "#ff6860"}, "position": {"x": 50, "y": 85}},
+      {"id": "right", "componentId": "geometry.dot", "parameters": {"x": 2, "radius": 0.42, "color": "#58a6ff"}, "position": {"x": 50, "y": 255}},
+      {"id": "first", "componentId": "animation.fade_in", "position": {"x": 350, "y": 85}},
+      {"id": "second", "componentId": "animation.fade_in", "position": {"x": 350, "y": 255}},
+      {"id": "stagger", "componentId": "animation.lagged_start", "parameters": {"lag_ratio": 0.4}, "position": {"x": 650, "y": 155}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 650, "y": 335}}
+    ],
+    "edges": [
+      {"id": "left-to-first", "source": "left", "target": "first"},
+      {"id": "right-to-second", "source": "right", "target": "second"},
+      {"id": "first-step", "source": "first", "target": "stagger", "sourceHandle": "animation", "targetHandle": "steps"},
+      {"id": "second-step", "source": "second", "target": "stagger", "sourceHandle": "animation", "targetHandle": "steps"}
+    ]
+  },
+  "timeline": [
+    {"id": "play-stagger", "nodeId": "stagger", "start": 0, "duration": 2},
+    {"id": "hold-both", "nodeId": "hold", "start": 2, "duration": 0.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

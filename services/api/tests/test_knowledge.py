@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+
+from app.knowledge import KnowledgeIndex, knowledge_index
+from app.registry import COMPONENT_BY_ID
+
+
+class KnowledgeRetrievalTests(unittest.TestCase):
+    def test_evaluation_queries_recall_supported_components(self) -> None:
+        evaluation_path = Path(__file__).parent / "fixtures" / "rag_eval.json"
+        dataset = json.loads(evaluation_path.read_text(encoding="utf-8"))
+        self.assertEqual(dataset["schemaVersion"], "1.0.0")
+        target_version = dataset["supportedManimVersion"]
+        cases = dataset["cases"]
+        total_expected = 0
+        total_retrieved = 0
+        covered_components: set[str] = set()
+        for case in cases:
+            with self.subTest(query=case["query"]):
+                results = knowledge_index.search_components(
+                    case["query"], limit=12, manim_version=target_version,
+                )
+                ids = {result["component"]["id"] for result in results}
+                self.assertTrue(ids)
+                self.assertTrue(ids.issubset(COMPONENT_BY_ID))
+                total_expected += len(case["expected"])
+                total_retrieved += len(ids.intersection(case["expected"]))
+                covered_components.update(case["expected"])
+        self.assertEqual(covered_components, set(COMPONENT_BY_ID))
+        self.assertGreaterEqual(total_retrieved / total_expected, 0.95)
+
+    def test_lesson_queries_return_companion_blocks(self) -> None:
+        path = Path(__file__).parent / "fixtures" / "rag_lesson_queries.json"
+        for case in json.loads(path.read_text(encoding="utf-8")):
+            with self.subTest(query=case["query"]):
+                results = knowledge_index.search_components(case["query"], limit=12, manim_version="0.21.0")
+                ids = [result["component"]["id"] for result in results]
+                self.assertFalse(set(case["expected"]) - set(ids), ids)
+
+    def test_results_include_attributed_evidence_and_version(self) -> None:
+        results = knowledge_index.search_components("plot a parabola", limit=5)
+        function_graph = next(result for result in results if result["component"]["id"] == "geometry.function_graph")
+        self.assertTrue(function_graph["evidence"])
+        official = next(item for item in function_graph["evidence"] if item["sourceUrl"].startswith("https://"))
+        self.assertEqual(official["sourceVersion"], "ManimCE 0.21.0")
+        self.assertIn("/en/v0.21.0/", official["sourceUrl"])
+        self.assertEqual(official["retrievedAt"], "2026-11-09")
+
+    def test_category_tag_and_manim_version_filters(self) -> None:
+        physics = knowledge_index.search_components("projectile under gravity", 10, category="Physics", tags=["gravity"])
+        self.assertTrue(physics)
+        self.assertTrue(all(result["component"]["category"] == "Physics" for result in physics))
+        self.assertEqual(knowledge_index.search_components("projectile under gravity", 10, manim_version="0.22.0"), [])
+
+    def test_known_error_queries_return_validated_fix_evidence(self) -> None:
+        cases = [
+            ("unsafe Python call in function graph expression", {"geometry.function_graph"}),
+            ("nonlinear easing projectile path linear fix", {"physics.projectile_path", "animation.move_along_path"}),
+            ("partially overlapping animation events parallel sequence", {"control.parallel", "control.sequence"}),
+        ]
+        for query, expected_ids in cases:
+            with self.subTest(query=query):
+                results = knowledge_index.search_components(query, limit=12)
+                by_id = {item["component"]["id"]: item for item in results}
+                self.assertTrue(expected_ids.issubset(by_id))
+                for component_id in expected_ids:
+                    fixes = [item for item in by_id[component_id]["evidence"] if item["kind"] == "known_error_fix"]
+                    self.assertTrue(fixes, component_id)
+                    self.assertEqual(fixes[0]["sourceVersion"], "Manim Studio 0.1.0")
+                    self.assertTrue(fixes[0]["sourceUrl"].startswith("repo://services/api/tests/"))
+
+    def test_hybrid_search_can_retrieve_a_semantic_only_candidate(self) -> None:
+        class FakeEmbeddings:
+            dimensions = 2
+            model = "fake-embedding-model"
+
+            def embed(self, texts):
+                return [[0.1, 0.2] for _ in texts]
+
+        class FakeVectorStore:
+            def query(self, vector, limit=100, model=None):
+                assert model == "fake-embedding-model"
+                return [{"score": 0.97, "payload": {"recordId": "registry:geometry.circle"}}]
+
+        index = KnowledgeIndex()
+        from unittest.mock import patch
+        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
+            results = index.search_components("quantum tunneling", limit=12)
+
+        circle = next(result for result in results if result["component"]["id"] == "geometry.circle")
+        self.assertEqual(circle["retrievalMode"], "hybrid")
+        self.assertEqual(circle["matchedTerms"], [])
+        self.assertTrue(circle["evidence"])
+
+    def test_semantic_sync_upserts_the_complete_corpus(self) -> None:
+        class FakeEmbeddings:
+            dimensions = 2
+            model = "fake-embedding-model"
+
+            def embed(self, texts):
+                return [[0.0, 1.0] for _ in texts]
+
+        class FakeVectorStore:
+            def __init__(self):
+                self.records = []
+
+            def records_requiring_update(self, records, model, dimensions):
+                return records
+
+            def upsert_records(self, records, vectors, dimensions, model):
+                self.records = records
+                assert len(vectors) == len(records)
+                assert dimensions == 2
+                assert model == "fake-embedding-model"
+                return len(records)
+
+        index = KnowledgeIndex()
+        vector_store = FakeVectorStore()
+        from unittest.mock import patch
+        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), vector_store)):
+            self.assertEqual(index.sync_semantic_index(), len(index.records))
+        self.assertEqual(len(vector_store.records), len(index.records))
+
+    def test_semantic_sync_does_not_embed_unchanged_records(self) -> None:
+        class FakeEmbeddings:
+            dimensions = 2
+            model = "fake-embedding-model"
+
+            def embed(self, texts):
+                raise AssertionError("unchanged records should not be embedded")
+
+        class FakeVectorStore:
+            def records_requiring_update(self, records, model, dimensions):
+                return []
+
+        index = KnowledgeIndex()
+        from unittest.mock import patch
+        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
+            self.assertEqual(index.sync_semantic_index(), 0)
+
+    def test_unknown_component_references_are_rejected_during_indexing(self) -> None:
+        seed_path = Path(__file__).parents[1] / "app" / "knowledge_seed.json"
+        payload = json.loads(seed_path.read_text(encoding="utf-8"))
+        payload["records"][0]["componentIds"].append("python.run_anything")
+        temporary_seed = Path(__file__).with_name("invalid_knowledge_seed.json")
+        try:
+            temporary_seed.write_text(json.dumps(payload), encoding="utf-8")
+            from unittest.mock import patch
+            import app.knowledge as knowledge_module
+
+            with patch.object(knowledge_module, "_SEED_PATH", temporary_seed):
+                with self.assertRaisesRegex(ValueError, "unknown component IDs"):
+                    KnowledgeIndex()
+        finally:
+            temporary_seed.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

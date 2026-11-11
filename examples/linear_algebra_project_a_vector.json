@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "cd17e879-c01a-4984-a612-bc546c854271",
+  "name": "Linear Algebra · Project a vector",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "vector", "componentId": "algebra.vector_value", "parameters": {"coordinates": [2, 2.5]}, "position": {"x": 50, "y": 90}},
+      {"id": "direction", "componentId": "algebra.vector_value", "parameters": {"coordinates": [2, 0]}, "position": {"x": 50, "y": 270}},
+      {"id": "projection", "componentId": "algebra.project_vector", "position": {"x": 360, "y": 180}},
+      {"id": "show", "componentId": "animation.fade_in", "position": {"x": 660, "y": 90}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 660, "y": 270}}
+    ],
+    "edges": [
+      {"id": "vector-to-projection", "source": "vector", "sourceHandle": "vector", "target": "projection", "targetHandle": "vector"},
+      {"id": "direction-to-projection", "source": "direction", "sourceHandle": "vector", "target": "projection", "targetHandle": "direction"},
+      {"id": "projection-to-show", "source": "projection", "target": "show"}
+    ]
+  },
+  "timeline": [
+    {"id": "show-projection", "nodeId": "show", "start": 0, "duration": 0.7},
+    {"id": "hold-projection", "nodeId": "hold", "start": 0.7, "duration": 1.3}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

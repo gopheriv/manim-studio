@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "8c1059bc-328b-41c4-b36a-a8d6af3b045a",
+  "name": "Statistics · Bin observations",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "axes", "componentId": "geometry.axes", "parameters": {"x_min": -1, "x_max": 5, "y_min": 0, "y_max": 5, "x_length": 10, "y_length": 5, "color": "#aab6c6"}, "position": {"x": 20, "y": 20}},
+      {"id": "histogram", "componentId": "statistics.histogram", "parameters": {"samples": [0.1, 1, 1.9, 3, 3.4, 4], "minimum": 0, "maximum": 4, "bins": 4}, "position": {"x": 320, "y": 180}},
+      {"id": "draw_axes", "componentId": "animation.create", "position": {"x": 320, "y": 0}},
+      {"id": "draw_bins", "componentId": "animation.create", "position": {"x": 640, "y": 180}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 640, "y": 360}}
+    ],
+    "edges": [
+      {"id": "axes-histogram", "source": "axes", "sourceHandle": "object", "target": "histogram", "targetHandle": "axes"},
+      {"id": "axes-draw", "source": "axes", "target": "draw_axes"},
+      {"id": "bins-draw", "source": "histogram", "target": "draw_bins"}
+    ]
+  },
+  "timeline": [
+    {"id": "axes-event", "nodeId": "draw_axes", "start": 0, "duration": 0.5},
+    {"id": "bins-event", "nodeId": "draw_bins", "start": 0.5, "duration": 0.9},
+    {"id": "hold-event", "nodeId": "hold", "start": 1.4, "duration": 0.6}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

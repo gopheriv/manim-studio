@@ -1,0 +1,175 @@
+x-database-environment: &database-environment
+  MANIM_STUDIO_DATA_DIR: /app/data
+  MANIM_STUDIO_AUTO_CREATE_SCHEMA: "false"
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-manim}:${POSTGRES_PASSWORD:-manim-local-only}@db:5432/${POSTGRES_DB:-manim_studio}
+
+services:
+  db:
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-manim_studio}
+      POSTGRES_USER: ${POSTGRES_USER:-manim}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-manim-local-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1g
+    networks:
+      - studio-internal
+
+  redis:
+    image: redis:8.2.11-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--save", "60", "1000"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    networks:
+      - studio-internal
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.0
+    volumes:
+      - qdrant-data:/qdrant/storage
+    mem_limit: 1g
+    networks:
+      - studio-internal
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment: *database-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - studio-internal
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *database-environment
+      MANIM_STUDIO_RENDER_QUEUE: celery
+      MANIM_STUDIO_REDIS_URL: redis://redis:6379/0
+      MANIM_STUDIO_RENDER_WORKERS: "1"
+      MANIM_STUDIO_RENDER_TIMEOUT_SECONDS: "240"
+      MANIM_STUDIO_ARTIFACT_STORE: ${MANIM_STUDIO_ARTIFACT_STORE:-local}
+      MANIM_STUDIO_S3_BUCKET: ${MANIM_STUDIO_S3_BUCKET:-}
+      MANIM_STUDIO_S3_ENDPOINT_URL: ${MANIM_STUDIO_S3_ENDPOINT_URL:-}
+      MANIM_STUDIO_S3_REGION: ${MANIM_STUDIO_S3_REGION:-}
+      MANIM_STUDIO_S3_PREFIX: ${MANIM_STUDIO_S3_PREFIX:-manim-studio}
+      MANIM_STUDIO_S3_ADDRESSING_STYLE: ${MANIM_STUDIO_S3_ADDRESSING_STYLE:-auto}
+      MANIM_STUDIO_S3_ACCESS_KEY_ID: ${MANIM_STUDIO_S3_ACCESS_KEY_ID:-}
+      MANIM_STUDIO_S3_SECRET_ACCESS_KEY: ${MANIM_STUDIO_S3_SECRET_ACCESS_KEY:-}
+      MANIM_STUDIO_S3_SESSION_TOKEN: ${MANIM_STUDIO_S3_SESSION_TOKEN:-}
+      MANIM_STUDIO_LLM_PROVIDER: ${MANIM_STUDIO_LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MANIM_STUDIO_LLM_MODEL: ${MANIM_STUDIO_LLM_MODEL:-}
+      MANIM_STUDIO_OPENAI_BASE_URL: ${MANIM_STUDIO_OPENAI_BASE_URL:-https://api.openai.com/v1}
+      MANIM_STUDIO_OLLAMA_URL: ${MANIM_STUDIO_OLLAMA_URL:-http://host.docker.internal:11434}
+      MANIM_STUDIO_OLLAMA_TIMEOUT_SECONDS: ${MANIM_STUDIO_OLLAMA_TIMEOUT_SECONDS:-300}
+      MANIM_STUDIO_EMBEDDING_PROVIDER: ${MANIM_STUDIO_EMBEDDING_PROVIDER:-openai}
+      MANIM_STUDIO_EMBEDDING_MODEL: ${MANIM_STUDIO_EMBEDDING_MODEL:-text-embedding-3-small}
+      MANIM_STUDIO_EMBEDDING_DIMENSIONS: ${MANIM_STUDIO_EMBEDDING_DIMENSIONS:-1536}
+      MANIM_STUDIO_QDRANT_URL: http://qdrant:6333
+      MANIM_STUDIO_QDRANT_API_KEY: ${MANIM_STUDIO_QDRANT_API_KEY:-}
+      MANIM_STUDIO_QDRANT_COLLECTION: ${MANIM_STUDIO_QDRANT_COLLECTION:-manim_studio_knowledge}
+    volumes:
+      - studio-data:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2g
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - studio-internal
+      - studio-egress
+
+  render-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["celery", "-A", "app.render_tasks.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "--prefetch-multiplier=1", "-Q", "manim-renders"]
+    environment:
+      <<: *database-environment
+      MANIM_STUDIO_REDIS_URL: redis://redis:6379/0
+      MANIM_STUDIO_RENDER_TIMEOUT_SECONDS: "240"
+      MANIM_STUDIO_ARTIFACT_STORE: ${MANIM_STUDIO_ARTIFACT_STORE:-local}
+      MANIM_STUDIO_S3_BUCKET: ${MANIM_STUDIO_S3_BUCKET:-}
+      MANIM_STUDIO_S3_ENDPOINT_URL: ${MANIM_STUDIO_S3_ENDPOINT_URL:-}
+      MANIM_STUDIO_S3_REGION: ${MANIM_STUDIO_S3_REGION:-}
+      MANIM_STUDIO_S3_PREFIX: ${MANIM_STUDIO_S3_PREFIX:-manim-studio}
+      MANIM_STUDIO_S3_ADDRESSING_STYLE: ${MANIM_STUDIO_S3_ADDRESSING_STYLE:-auto}
+      MANIM_STUDIO_S3_ACCESS_KEY_ID: ${MANIM_STUDIO_S3_ACCESS_KEY_ID:-}
+      MANIM_STUDIO_S3_SECRET_ACCESS_KEY: ${MANIM_STUDIO_S3_SECRET_ACCESS_KEY:-}
+      MANIM_STUDIO_S3_SESSION_TOKEN: ${MANIM_STUDIO_S3_SESSION_TOKEN:-}
+    volumes:
+      - studio-data:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 3g
+    networks:
+      - studio-internal
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    ports:
+      - "5173:5173"
+    environment:
+      MANIM_STUDIO_API_TARGET: http://api:8000
+    depends_on:
+      - api
+    networks:
+      - studio-internal
+
+networks:
+  studio-internal:
+    internal: true
+  studio-egress:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  qdrant-data:
+  studio-data:

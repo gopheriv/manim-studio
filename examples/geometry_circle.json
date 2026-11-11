@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "c9a31bf9-8e07-4f3b-8c67-e70db4a35d15",
+  "name": "Geometry · Circle transformation",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      { "id": "circle", "componentId": "geometry.circle", "parameters": { "radius": 1.2, "color": "#58a6ff" }, "position": { "x": 300, "y": 160 } },
+      { "id": "draw", "componentId": "animation.create", "parameters": {}, "position": { "x": 630, "y": 125 } },
+      { "id": "move", "componentId": "animation.shift", "parameters": { "x": 2.5, "y": 0 }, "position": { "x": 630, "y": 290 } }
+    ],
+    "edges": [
+      { "id": "circle-draw", "source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "circle-move", "source": "circle", "target": "move", "sourceHandle": "object", "targetHandle": "object" }
+    ]
+  },
+  "timeline": [
+    { "id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1.2 },
+    { "id": "event-move", "nodeId": "move", "start": 1.2, "duration": 1.5 }
+  ],
+  "scene": { "background": "#101722", "quality": "preview", "frameRate": 30, "frameWidth": 14.222, "frameHeight": 8 },
+  "createdAt": "2026-11-09T00:00:00Z",
+  "updatedAt": "2026-11-09T00:00:00Z"
+}

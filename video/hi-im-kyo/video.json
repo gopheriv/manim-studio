@@ -1,0 +1,28 @@
+{
+  "title": "hi, i'm kyo!",
+  "theme": "paper",
+  "size": "reels",
+  "voice": "am_liam",
+  "speed": 0.96,
+  "language": "en",
+  "fps": 30,
+  "targetSeconds": 29,
+  "end": 0,
+  "hold": 0.35,
+  "sentenceGap": 0.26,
+  "captions": false,
+  "watermark": false,
+  "camera": "still",
+  "transition": "cut",
+  "cover": "intro@3.2",
+  "motionBlur": false,
+  "music": {
+    "src": "assets/notebook.wav",
+    "credit": "Original ambient instrumental and foley for hi, i'm kyo!",
+    "volume": 0.64,
+    "loop": false
+  },
+  "sfx": false,
+  "loudness": -16,
+  "defaults": "0.5"
+}

@@ -1,0 +1,7 @@
+build/
+out/
+.env
+history/private/
+history/locks/
+!/assets/manim-circle.mp4
+!/assets/manim-parabola.mp4

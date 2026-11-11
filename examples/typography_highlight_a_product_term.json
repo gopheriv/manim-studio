@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "a81cf141-22e8-5fa0-b6bd-4b2c492e0921",
+  "name": "Algebra · Highlight a product term",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "equation", "componentId": "typography.math_terms", "parameters": {"terms": ["2", "x", "+", "3"], "font_size": 68, "color": "#eaf1fb", "x": 0, "y": 0}, "position": {"x": 120, "y": 180}},
+      {"id": "highlight", "componentId": "typography.highlight_term", "parameters": {"term_index": 1, "opacity": 0.55, "color": "#f1c27d"}, "position": {"x": 450, "y": 220}},
+      {"id": "show_equation", "componentId": "animation.write", "parameters": {}, "position": {"x": 460, "y": 100}},
+      {"id": "show_highlight", "componentId": "animation.create", "parameters": {}, "position": {"x": 760, "y": 240}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 760, "y": 380}}
+    ],
+    "edges": [
+      {"id": "equation-to-highlight", "source": "equation", "target": "highlight", "sourceHandle": "object", "targetHandle": "equation"},
+      {"id": "equation-to-show", "source": "equation", "target": "show_equation", "sourceHandle": "object", "targetHandle": "object"},
+      {"id": "highlight-to-show", "source": "highlight", "target": "show_highlight", "sourceHandle": "object", "targetHandle": "object"}
+    ]
+  },
+  "timeline": [
+    {"id": "write-equation", "nodeId": "show_equation", "start": 0, "duration": 0.8, "easing": "linear"},
+    {"id": "highlight-term", "nodeId": "show_highlight", "start": 0.8, "duration": 0.7, "easing": "linear"},
+    {"id": "hold-highlight", "nodeId": "hold", "start": 1.5, "duration": 0.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 12, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-10T00:00:00Z",
+  "updatedAt": "2026-11-10T00:00:00Z"
+}

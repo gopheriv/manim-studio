@@ -1,0 +1,127 @@
+# Manim Studio
+
+Manim Studio is a mathematical animation workspace built around Manim Community Edition. It turns a typed node graph into deterministic Manim Python, then renders that generated scene in a bounded process.
+
+## Current implementation
+
+- React + TypeScript + Vite editor with a React Flow canvas and **319 built-in operations** for ManimCE 0.21.0. Browse by category or subcategory, search by teaching intent, and connect typed inputs for axes, equations, trackers, and quantities with units. Inspect parameters, edit the timeline, preview a frame, and export Python or MP4. The editor includes recoverable drafts, render history, local save/open, undo/redo, and a reusable graph library.
+- The Examples picker opens 15 editable lessons, including matching equation terms, a moving secant, a grid shear, vector projection, a histogram, breadth-first traversal, a camera orbit, staggered reveals, a traced point, and a force diagram. The guided parabola lesson walks through an edit, preview, and MP4 export.
+- FastAPI + Pydantic API with SQLAlchemy project/render-job persistence, SQLite for local development, PostgreSQL migrations through Alembic, graph validation, deterministic IR-backed compilation, an attributed knowledge index, component retrieval, and render-job endpoints.
+- Optional OpenAI Responses API, Codex CLI, or local Ollama graph generation and node explanations return schema-constrained structured output grounded in retrieved evidence. Additions are checked against the component registry and compiler before they are applied. Animation suggestions use local retrieval and only return registered animation blocks.
+- Local ManimCE rendering uses an asynchronous in-process queue. Docker Compose switches to Celery/Redis and a separate non-root renderer container with no external network route. Both modes use per-job directories, a 240-second timeout, process cleanup, cancellation, retained logs, and MP4 signature verification.
+- Project/job metadata is stored in SQLite locally or PostgreSQL in Compose. Generated source, logs, and verified videos use per-job folders under the persistent data directory.
+- Retrieval combines BM25 with curated math/animation synonyms over attributed Manim documentation records, registry components, verified examples, validated fixes, and user-saved graph templates. Saved templates can be inserted into the active scene; their nodes and timeline are rekeyed and appended. When configured, OpenAI embeddings and Qdrant add dense retrieval with rank fusion; saved-template text is embedded only after explicit reindex. Graph generation, repair, and node explanations are disabled until an LLM provider and model are configured.
+- GitHub Actions installs the pinned application, Manim, LaTeX, FFmpeg, and Playwright dependencies, then runs frontend tests, backend tests, the production build, and a real browser render/download/decode smoke test.
+
+See [catalog verification](docs/CATALOG_VERIFICATION.md) for the count by family, example proofs, and retrieval results. See [implementation status](docs/IMPLEMENTATION_PLAN.md), [architecture](docs/ARCHITECTURE.md), and [security notes](docs/SECURITY.md) for the rest of the system.
+
+## Requirements
+
+- Node.js 22.12 or newer. Vite 8 requires Node 20.19+ or 22.12+; see the [Vite guide](https://vite.dev/guide/).
+- Python 3.12 or newer.
+- ManimCE 0.21.0, FFmpeg, LaTeX, and `dvisvgm` for real video output. On Windows, follow the ManimCE installation guide for native Cairo/Pango/LaTeX prerequisites.
+- Backend versions are pinned in `services/api/requirements.txt`, including SQLAlchemy 2.1.8, Alembic 1.20.1, Celery 5.7.0, psycopg 3.3.6, and boto3 1.43.126. Compose pins PostgreSQL 18.6 and Redis 8.2.11; local development uses SQLite.
+- Docker Compose is optional for local development. Docker was not installed in the implementation environment, so the PostgreSQL/Redis/Celery Compose startup is configured but not verified here.
+
+## Run locally (PowerShell)
+
+From the repository root, make a local environment file if you want to configure optional provider settings:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+From the repository root, install the Python API and renderer dependencies:
+
+```powershell
+python -m pip install -r services/api/requirements.txt
+$env:PYTHONPATH = "services/api"
+python -m uvicorn app.main:app --reload --port 8000 --env-file .env
+```
+
+In a second terminal, install and start the editor:
+
+```powershell
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>. FastAPI OpenAPI docs are at <http://localhost:8000/docs>. Local development creates `data/manim_studio.db` automatically. Existing project JSON files under `data/projects/` are imported the first time they are read and remain in place.
+
+The first visit opens an editable circle transformation example. Drag a block from Components, connect matching ports, edit parameters, and adjust animation start, duration, easing, and zoom in the Timeline tab. Drag either vertical divider to resize the component library or inspector; focus a divider and use the arrow keys to adjust it by 8 pixels (Shift + arrow uses 24 pixels). Widths are saved in this browser. Use the save icon in the Components heading to save selected nodes as a reusable graph (or the whole graph if nothing is selected); saved graphs appear below the registered blocks and can be inserted into another scene. Saved graphs are validated and indexed for local retrieval. The Physics category includes projectile, constant-acceleration, and ideal harmonic-oscillation paths; analytic physics motion stays linear to preserve physical time. The History tab reopens prior renders for the active project, including their logs and verified MP4 downloads. The playhead scrubs the rendered video preview. **Compile** shows generated source; **Render** runs ManimCE and places a verified MP4 in Scene preview. Save stores the project locally. Export and Import use versioned JSON envelopes that include project asset bytes; asset data is base64 encoded, so exports are larger than their source files.
+
+## Run locally (macOS/Linux)
+
+From the repository root, create a local environment file if you want to configure optional provider settings:
+
+```bash
+cp -n .env.example .env
+```
+
+```bash
+python -m pip install -r services/api/requirements.txt
+PYTHONPATH=services/api python -m uvicorn app.main:app --reload --port 8000 --env-file .env
+```
+
+In a second terminal:
+
+```bash
+npm install
+npm run dev
+```
+
+## Tests and build checks
+
+```powershell
+cd services/api
+python -m pip install -r requirements-dev.txt
+python -m pytest
+cd ..\..
+npm ci
+npx playwright install chromium
+npm test
+npm run typecheck
+npm run build
+npm run e2e
+cd services/api
+python -m app.catalog_release
+```
+
+The backend suite validates, compiles, and executes a fixture for every registry entry. It also tests timeline and scene behavior, project storage, retrieval, AI provider contracts, and real render jobs. The Playwright suite starts the API and web app with temporary project data, authors and reopens lessons in Chromium, and checks still previews and downloaded MP4s with FFmpeg. The GitHub Actions workflow installs ManimCE, LaTeX, and FFmpeg, runs both suites and the production build, and rejects tagged releases with fewer than 300 qualifying blocks.
+
+Editor shortcuts: `Ctrl/Cmd+Z` undo, `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y` redo, `Ctrl/Cmd+C` copy selected nodes, `Ctrl/Cmd+V` paste, `Ctrl/Cmd+D` duplicate, `Ctrl/Cmd+S` save, and `Ctrl/Cmd+Enter` compile. Text inputs keep their normal undo/copy/paste behavior.
+
+## Docker Compose
+
+With Docker Compose installed, run `docker compose up --build` and open <http://localhost:5173>. Compose starts PostgreSQL, Redis, Qdrant, the API, a Celery render worker, and the web app. Alembic migrations run before the API and worker start. Project/job metadata and artifacts use persistent volumes. The API can reach Qdrant and has outbound access for configured OpenAI calls; a local Ollama server can be reached through the configured host-gateway URL. The renderer shares only the internal service network and has no external network route. API and worker containers run as non-root, drop Linux capabilities, enable `no-new-privileges`, use read-only container roots, and apply process and memory limits. This Compose stack has not been run in the implementation environment.
+
+## Configuration
+
+Copy `.env.example` to `.env` for local overrides. The API reads:
+
+- `MANIM_STUDIO_DATA_DIR` — project, render-job, logs, and local artifacts directory.
+- `MANIM_STUDIO_ARTIFACT_STORE` — `local` (default) or `s3`. S3 mode uploads verified MP4 files and streams them from object storage through the API.
+- `MANIM_STUDIO_S3_BUCKET`, `MANIM_STUDIO_S3_ENDPOINT_URL`, `MANIM_STUDIO_S3_REGION`, and `MANIM_STUDIO_S3_PREFIX` — S3 bucket and optional S3-compatible endpoint settings. Set `MANIM_STUDIO_S3_ADDRESSING_STYLE` to `path` for compatible services that need path-style bucket addressing.
+- `MANIM_STUDIO_S3_ACCESS_KEY_ID`, `MANIM_STUDIO_S3_SECRET_ACCESS_KEY`, and `MANIM_STUDIO_S3_SESSION_TOKEN` — optional explicit credentials; otherwise boto3 uses its standard AWS credential chain. Keep credentials server-side. In Compose, the render worker must be able to reach the configured S3 endpoint; its default network is internal-only.
+- `DATABASE_URL` — optional SQLAlchemy connection string. Defaults to SQLite under the data directory; Compose builds a PostgreSQL connection string from `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`.
+- `MANIM_STUDIO_AUTO_CREATE_SCHEMA` — create SQLite tables from ORM metadata for local development (default `true`). PostgreSQL deployments set it to `false` and apply schema changes with Alembic before starting API and workers.
+- `MANIM_STUDIO_RENDER_QUEUE` — `local` for the in-process development queue or `celery` for distributed worker dispatch.
+- `MANIM_STUDIO_REDIS_URL` — Celery Redis broker URL. Compose supplies `redis://redis:6379/0`.
+- `MANIM_STUDIO_RENDER_WORKERS` — concurrent local render subprocesses (default `1`).
+- `MANIM_STUDIO_RENDER_TIMEOUT_SECONDS` — per-render process timeout (default `240`).
+- `MANIM_STUDIO_MAX_ASSET_BYTES` — maximum project asset upload size (default `104857600`, or 100 MiB).
+- `MANIM_STUDIO_LLM_PROVIDER` and `MANIM_STUDIO_LLM_MODEL` — select `openai`, `codex`, or `ollama` for graph generation, graph repair, and node explanations. OpenAI needs `OPENAI_API_KEY`; the key stays server-side. Codex needs the Codex CLI installed and logged in under the same OS account as the API server; it reuses that CLI login without copying `auth.json` into the app. The model setting is optional for Codex and defaults to the CLI's selected model. Requests send the prompt, current graph parameters and timeline, validation messages when repairing, or the selected component and its parameter values when explaining; retrieved registry metadata and evidence may also be sent. OpenAI Responses use `store: false`. Codex CLI requests follow the active Codex account's data and billing terms, so use this provider only for a trusted local API that is not exposed to untrusted users.
+- `MANIM_STUDIO_CODEX_CLI` and `MANIM_STUDIO_CODEX_TIMEOUT_SECONDS` — optional path to the Codex executable and its request timeout (default `300` seconds). Codex runs with ephemeral session files, a read-only sandbox, and an empty temporary working directory.
+- `MANIM_STUDIO_OPENAI_BASE_URL` — optional OpenAI-compatible Responses API base URL (default `https://api.openai.com/v1`).
+- `MANIM_STUDIO_OLLAMA_URL` — local Ollama server URL (default `http://127.0.0.1:11434` for local API development; Compose defaults to `http://host.docker.internal:11434`). Ollama uses its native `/api/chat` endpoint with JSON Schema output and needs no API key.
+- `MANIM_STUDIO_OLLAMA_TIMEOUT_SECONDS` — Ollama request timeout in seconds (default `300` to allow time to load a local model).
+- `MANIM_STUDIO_EMBEDDING_PROVIDER`, `MANIM_STUDIO_EMBEDDING_MODEL`, and `MANIM_STUDIO_EMBEDDING_DIMENSIONS` — optional semantic search configuration. The default model is `text-embedding-3-small` at 1,536 dimensions. Running `POST /api/ai/reindex` sends indexed docs, registry metadata, and example text to the embedding provider; each search sends its query text. Do not enable this if that data flow is not acceptable.
+- `MANIM_STUDIO_QDRANT_URL`, `MANIM_STUDIO_QDRANT_API_KEY`, and `MANIM_STUDIO_QDRANT_COLLECTION` — Qdrant connection. Compose supplies `http://qdrant:6333`; local development can point to `http://127.0.0.1:6333`.
+
+After configuring semantic retrieval, run `POST /api/ai/reindex` once to create the collection and upload corpus vectors. To refresh version-matched official ManimCE API pages as well, use **Refresh Manim docs** in the AI Search panel or send `{"includeUpstream": true, "maxPages": 800}` to the same endpoint. This fetch is explicit; startup and bodyless reindex calls use the local cache and do not contact the docs site. The response reports vector and upstream page counts. Without both an OpenAI key and Qdrant URL, indexed search stays local and uses BM25. See [`docs/RAG_PIPELINE.md`](docs/RAG_PIPELINE.md) for loader limits and attribution details.
+
+To run AI generation locally without an OpenAI account, install Ollama and pull a model with structured-output support (for example, `ollama pull llama3.1:8b`). Set `MANIM_STUDIO_LLM_PROVIDER=ollama` and `MANIM_STUDIO_LLM_MODEL=llama3.1:8b` in `.env`. Local API development uses Ollama on `127.0.0.1:11434`. With Compose, set `MANIM_STUDIO_OLLAMA_URL=http://host.docker.internal:11434` and make sure the Ollama server accepts connections from Docker; the API container has a host-gateway mapping.
+
+The web dev server reads `MANIM_STUDIO_API_TARGET` for its `/api` proxy. Copy `.env.example` to `.env` for Vite and Docker Compose; add `--env-file .env` when launching Uvicorn to use the same file.
+
+For a PostgreSQL installation outside Compose, set `DATABASE_URL`, set `MANIM_STUDIO_AUTO_CREATE_SCHEMA=false`, and run `python -m alembic upgrade head` from `services/api` with the API package on `PYTHONPATH` before starting the API.

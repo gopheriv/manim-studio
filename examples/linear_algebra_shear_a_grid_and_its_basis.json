@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "a81cf141-22e8-5fa0-b6bd-4b2c492e0919",
+  "name": "Linear Algebra · Shear a grid and its basis",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {
+        "id": "basis",
+        "componentId": "algebra.basis_scene",
+        "parameters": {},
+        "position": {
+          "x": 120,
+          "y": 180
+        }
+      },
+      {
+        "id": "show",
+        "componentId": "animation.create",
+        "parameters": {},
+        "position": {
+          "x": 440,
+          "y": 120
+        }
+      },
+      {
+        "id": "transform",
+        "componentId": "animation.apply_matrix",
+        "parameters": {
+          "matrix": [
+            [
+              1,
+              1
+            ],
+            [
+              0,
+              1
+            ]
+          ]
+        },
+        "position": {
+          "x": 440,
+          "y": 280
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "basis-show",
+        "source": "basis",
+        "target": "show",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "basis-transform",
+        "source": "basis",
+        "target": "transform",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      }
+    ]
+  },
+  "timeline": [
+    {
+      "id": "e-show",
+      "nodeId": "show",
+      "start": 0,
+      "duration": 1,
+      "easing": "linear"
+    },
+    {
+      "id": "e-transform",
+      "nodeId": "transform",
+      "start": 1,
+      "duration": 2,
+      "easing": "linear"
+    }
+  ],
+  "scene": {
+    "background": "#101722",
+    "quality": "preview",
+    "frameRate": 30,
+    "frameWidth": 14.222,
+    "frameHeight": 8
+  },
+  "createdAt": "2026-11-10T00:00:00Z",
+  "updatedAt": "2026-11-10T00:00:00Z"
+}

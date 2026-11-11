@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "83915390-3092-4a3e-b75e-9937e7dde1e7",
+  "name": "Algebra · Shift a parabola",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      { "id": "axes", "componentId": "geometry.axes", "parameters": { "x_min": -4, "x_max": 4, "y_min": -1, "y_max": 7, "x_length": 8, "y_length": 8, "color": "#90a0ae" }, "position": { "x": 130, "y": 110 } },
+      { "id": "parabola", "componentId": "geometry.function_graph", "parameters": { "expression": "x**2", "x_min": -2.2, "x_max": 2.2, "color": "#58a6ff" }, "position": { "x": 415, "y": 90 } },
+      { "id": "equation", "componentId": "typography.formula", "parameters": { "tex": "y=x^2", "font_size": 42, "color": "#f1c27d", "x": 5.3, "y": 3.5 }, "position": { "x": 415, "y": 300 } },
+      { "id": "shifted_equation", "componentId": "typography.formula", "parameters": { "tex": "y=x^2+2", "font_size": 42, "color": "#91d4bd", "x": 5.3, "y": 3.5 }, "position": { "x": 415, "y": 480 } },
+      { "id": "show_axes", "componentId": "animation.create", "parameters": {}, "position": { "x": 735, "y": 80 } },
+      { "id": "show_curve", "componentId": "animation.create", "parameters": {}, "position": { "x": 735, "y": 190 } },
+      { "id": "write_equation", "componentId": "animation.write", "parameters": {}, "position": { "x": 735, "y": 300 } },
+      { "id": "raise_curve", "componentId": "animation.shift", "parameters": { "x": 0, "y": 2 }, "position": { "x": 735, "y": 410 } },
+      { "id": "transform_equation", "componentId": "animation.transform", "parameters": {}, "position": { "x": 735, "y": 530 } }
+    ],
+    "edges": [
+      { "id": "axes-curve", "source": "axes", "target": "parabola", "sourceHandle": "object", "targetHandle": "axes" },
+      { "id": "axes-show", "source": "axes", "target": "show_axes", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "curve-show", "source": "parabola", "target": "show_curve", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "equation-write", "source": "equation", "target": "write_equation", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "curve-raise", "source": "parabola", "target": "raise_curve", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "equation-transform-source", "source": "equation", "target": "transform_equation", "sourceHandle": "object", "targetHandle": "object" },
+      { "id": "equation-transform-target", "source": "shifted_equation", "target": "transform_equation", "sourceHandle": "object", "targetHandle": "target" }
+    ]
+  },
+  "timeline": [
+    { "id": "event-axes", "nodeId": "show_axes", "start": 0, "duration": 1 },
+    { "id": "event-curve", "nodeId": "show_curve", "start": 1, "duration": 1.5 },
+    { "id": "event-equation", "nodeId": "write_equation", "start": 2.5, "duration": 1 },
+    { "id": "event-shift", "nodeId": "raise_curve", "start": 3.5, "duration": 1.5 },
+    { "id": "event-transform-equation", "nodeId": "transform_equation", "start": 5, "duration": 1 }
+  ],
+  "scene": { "background": "#101722", "quality": "preview", "frameRate": 30, "frameWidth": 14.222, "frameHeight": 8 },
+  "createdAt": "2026-11-09T00:00:00Z",
+  "updatedAt": "2026-11-09T00:00:00Z"
+}

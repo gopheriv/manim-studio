@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "a81cf141-22e8-5fa0-b6bd-4b2c492e0917",
+  "name": "Algebra · Match equation terms",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {
+        "id": "source",
+        "componentId": "typography.math_terms",
+        "parameters": {
+          "terms": [
+            "x^2",
+            "+",
+            "y^2",
+            "=",
+            "1"
+          ],
+          "font_size": 54,
+          "color": "#58a6ff",
+          "x": 0,
+          "y": 0.8
+        },
+        "position": {
+          "x": 120,
+          "y": 120
+        }
+      },
+      {
+        "id": "target",
+        "componentId": "typography.math_terms",
+        "parameters": {
+          "terms": [
+            "y^2",
+            "=",
+            "1",
+            "-",
+            "x^2"
+          ],
+          "font_size": 54,
+          "color": "#91d4bd",
+          "x": 0,
+          "y": 0.8
+        },
+        "position": {
+          "x": 120,
+          "y": 340
+        }
+      },
+      {
+        "id": "transform",
+        "componentId": "animation.transform_matching_tex",
+        "parameters": {},
+        "position": {
+          "x": 510,
+          "y": 220
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "source-action",
+        "source": "source",
+        "target": "transform",
+        "sourceHandle": "object",
+        "targetHandle": "object"
+      },
+      {
+        "id": "target-action",
+        "source": "target",
+        "target": "transform",
+        "sourceHandle": "object",
+        "targetHandle": "target"
+      }
+    ]
+  },
+  "timeline": [
+    {
+      "id": "event-transform",
+      "nodeId": "transform",
+      "start": 0,
+      "duration": 2.5,
+      "easing": "linear"
+    }
+  ],
+  "scene": {
+    "background": "#101722",
+    "quality": "preview",
+    "frameRate": 30,
+    "frameWidth": 14.222,
+    "frameHeight": 8
+  },
+  "createdAt": "2026-11-10T00:00:00Z",
+  "updatedAt": "2026-11-10T00:00:00Z"
+}
