@@ -9,7 +9,7 @@ React Flow editor
 FastAPI + Pydantic
   ├─ SQLAlchemy project and render-job repositories
   ├─ component registry and hybrid BM25/vector retrieval
-  ├─ optional schema-constrained LLM graph generation
+  ├─ optional schema-constrained LLM proposals and explicit review
   ├─ graph validator and port checker
   ├─ typed scene IR and ManimCE code generator
   ├─ versioned project JSON storage
@@ -25,13 +25,15 @@ The frontend's XYFlow nodes and edges are mapped into the normalized `NodeGraph`
 
 1. Pydantic validates the outer versioned graph shape.
 2. The validator resolves component IDs, fills defaults, checks scalar bounds and structured values, parses mathematical expressions with an AST allowlist, validates connection handles/types/cardinality, checks required ports and dependency cycles, and validates timeline references.
-3. A normalized dependency order lowers into `SceneIR`, `ObjectIR`, and `AnimationIR` dataclasses.
+3. The compatibility adapter normalizes the graph into `m2m.ir.v1`, with typed wire endpoints, timed events, renderer information, and supported constraints. The emitter lowers this canonical format into its private Manim dataclasses. [ADR-001](adr/001-canonical-animation-ir.md)
 4. The engine registry selects an `AnimationEngine` adapter. `ManimCEEngine` exposes graph validation, typed compilation, and a quality-aware render command; the API and render worker use this same boundary. The adapter maps each supported registry kind through a fixed generator. It does not concatenate arbitrary Python or use UI-specific node internals.
 5. Timeline events use seconds and carry an allowlisted easing key. The editor exposes duration, start time, easing, zoom, and a playhead linked to the MP4 preview's current time. The compiler maps easing keys to ManimCE rate functions. Analytic projectile travel rejects non-linear easing because easing would change the physical time parameter and invalidate the constant-gravity model. Sequential events are emitted in stable start/node order. Events sharing a start time compile as an `AnimationGroup` with each animation's configured run time. Partial overlaps with different start times are rejected because the current scheduler does not model those intervals yet. Sequence and Parallel control blocks validate explicit relationships between scheduled nodes; Delay is a scheduled Wait; Repeat expands transient emphasis animations into `Succession`.
 
 ## Persistence and jobs
 
 Project documents use schema version `1.0.0` and live as JSON payloads in SQLAlchemy's `projects` table. Each project contains named scenes, an active-scene ID, asset metadata, and source-version metadata; the root graph/timeline fields remain a snapshot of the active scene for compatibility. SQLite with metadata-based initialization is the zero-configuration local default; PostgreSQL uses Alembic migrations. Existing JSON project files in `data/projects` are imported into the database without deleting their source files. Render job state, request metadata, task ID, cancellation flag, and artifact/log locations live in `render_jobs`; generated source and logs live in a UUID-named directory under `data/renders`. Scene assets and verified MP4 output use a storage adapter that persists locally by default or to an S3-compatible bucket when configured; object-store downloads stream through the API.
+
+Approved AI proposals can be applied to a draft or saved as scene revisions. Saving uses a project compare-and-set and records the accepted patch and snapshot in the same transaction. [ADR-002](adr/002-transactional-graph-patches.md)
 
 The local development queue uses an in-process thread pool and starts a bounded subprocess using the selected engine adapter's render command. Compose uses Redis-backed Celery dispatch to a separate `render-worker` service. The API and renderer coordinate cancellation through the database; the renderer checks that durable flag while running and terminates the process group. The Manim subprocess receives only runtime/path and rendering configuration variables, never API, database, or broker credentials. The worker shares the artifact volume and internal service network, has no external network route, runs non-root with a read-only root filesystem, and is bounded by container CPU/memory/process limits.
 
