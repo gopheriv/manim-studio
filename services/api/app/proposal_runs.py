@@ -15,6 +15,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import model_gateway
 from .db import session_scope
 from .graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, PatchConflict, editor_revision
 from .models import ProposalRunRecord
@@ -349,7 +350,9 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest):
     if timeout <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS must be positive.")
     provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
-    output_limit = int(os.environ.get("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS", "4600"))
+    # Reasoning tokens count as output, so reasoning models get a larger default allowance.
+    reasoning = provider == "openai" and model_gateway.reasoning_effort() is not None
+    output_limit = int(os.environ.get("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS", "").strip() or ("60000" if reasoning else "4600"))
     if output_limit <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS must be positive.")
     usage = ModelUsage(outputLimit=output_limit if provider in {"openai", "ollama"} else None)
@@ -357,7 +360,8 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest):
     context = {"projectId": request.project_id, "sceneId": request.scene_id, "mode": request.mode,
                "baseRevision": editor_revision(request), "prompt": request.prompt,
                "provider": provider, "modelUsage": usage.model_dump(by_alias=True),
-               "model": os.environ.get("MANIM_STUDIO_LLM_MODEL") or None}
+               "model": (model_gateway.active_model() if provider == "openai"
+                         else os.environ.get("MANIM_STUDIO_LLM_MODEL") or None)}
     if cost is not None:
         context["modelCost"] = cost.model_dump(mode="json", by_alias=True)
     try:

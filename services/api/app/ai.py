@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import model_gateway
 from .proposal_runs import (
     exhaust_model_budget_if_spent,
     model_input_count_required,
@@ -32,6 +33,13 @@ from .telemetry import model_usage
 
 class ProviderUnavailable(RuntimeError):
     pass
+
+
+class ProviderHTTPError(ProviderUnavailable):
+    def __init__(self, message: str, status: int, detail: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
 
 
 _TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -60,7 +68,8 @@ def llm_is_configured() -> bool:
     provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
     model_configured = bool(os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip())
     if provider == "openai":
-        return model_configured and bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        # The model defaults to the preferred id (see model_gateway); only the key is required.
+        return bool(os.environ.get("OPENAI_API_KEY", "").strip())
     if provider == "codex":
         return _codex_cli_authenticated()
     if provider == "ollama":
@@ -198,15 +207,28 @@ def _repair_schema(component_ids: list[str]) -> dict[str, Any]:
     )
 
 
+def _reasoning_output_reserve() -> int:
+    """Extra output allowance for hidden reasoning tokens, which count against max_output_tokens."""
+    try:
+        value = int(os.environ.get("MANIM_STUDIO_REASONING_OUTPUT_TOKENS", "24000"))
+    except ValueError:
+        return 24000
+    return max(0, value)
+
+
 class OpenAIResponsesProvider:
     """OpenAI Responses API adapter using server-side credentials and strict JSON Schema output."""
 
+    _supports_reasoning = True
+    timeout_seconds: float = 300.0
+
     def __init__(self, model: str | None = None) -> None:
         self.api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        self.model = model if model is not None else os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip()
-        self.base_url = os.environ.get("MANIM_STUDIO_OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        self.model = model if model is not None else model_gateway.active_model()
+        self.base_url = model_gateway.openai_base_url()
+        self.timeout_seconds = model_gateway.request_timeout_seconds()
         if not self.api_key or not self.model:
-            raise ProviderUnavailable("Set OPENAI_API_KEY and MANIM_STUDIO_LLM_MODEL to enable graph generation.")
+            raise ProviderUnavailable("Set OPENAI_API_KEY (and optionally MANIM_STUDIO_LLM_MODEL) to enable graph generation.")
 
     def inspect_images(self, instructions: str, context: str, images: list[str], schema: dict[str, Any]) -> dict[str, Any]:
         content = [{"type": "input_text", "text": context}]
@@ -353,10 +375,22 @@ class OpenAIResponsesProvider:
             if type(count) is not int or count < 0:
                 raise ProviderUnavailable("The model endpoint did not return a valid input-token count.")
             input_count = count
-        max_output = reserve_model_call(request_body["max_output_tokens"], repair=repair, minimum=16,
-                                        input_tokens=input_count)
+        reasoning = model_gateway.reasoning_for(request_body["model"]) if self._supports_reasoning else None
+        requested = request_body["max_output_tokens"] + (_reasoning_output_reserve() if reasoning else 0)
+        max_output = reserve_model_call(requested, repair=repair, minimum=16, input_tokens=input_count)
         assert max_output is not None
-        payload = self._post_json("responses", {**request_body, "max_output_tokens": max_output})
+        body = {**request_body, "max_output_tokens": max_output}
+        if reasoning:
+            body["reasoning"] = reasoning
+        try:
+            payload = self._post_json("responses", body)
+        except ProviderHTTPError as error:
+            # Models without reasoning controls reject the parameter; retry once without it and remember that.
+            if not reasoning or error.status != 400 or "reasoning" not in error.detail.casefold():
+                raise
+            model_gateway.mark_reasoning_rejected(request_body["model"])
+            body.pop("reasoning")
+            payload = self._post_json("responses", body)
         usage = payload.get("usage")
         if isinstance(usage, dict):
             model_usage("openai", usage.get("input_tokens"), usage.get("output_tokens"))
@@ -387,7 +421,7 @@ class OpenAIResponsesProvider:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = ""
@@ -396,8 +430,9 @@ class OpenAIResponsesProvider:
                 detail = str(error_payload.get("error", {}).get("message", ""))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
-            detail = _readable_provider_detail(detail)
-            raise ProviderUnavailable(f"LLM provider returned HTTP {error.code}" + (f": {detail}" if detail else ".")) from error
+            readable = _readable_provider_detail(detail)
+            raise ProviderHTTPError(f"LLM provider returned HTTP {error.code}" + (f": {readable}" if readable else "."),
+                                    error.code, detail) from error
         except (urllib.error.URLError, TimeoutError) as error:
             raise ProviderUnavailable(f"Could not reach the LLM provider: {error}") from error
         except (json.JSONDecodeError, UnicodeDecodeError) as error:

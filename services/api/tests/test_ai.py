@@ -86,7 +86,8 @@ class OpenAIResponsesProviderTests(unittest.TestCase):
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(request.full_url, "https://api.example.test/v1/responses")
         self.assertEqual(request.get_header("Authorization"), "Bearer server-only-test-key")
-        self.assertEqual(captured["timeout"], 60)
+        self.assertEqual(captured["timeout"], 300.0)  # MANIM_STUDIO_OPENAI_TIMEOUT_SECONDS default
+        self.assertEqual(body["reasoning"], {"effort": "high"})
         self.assertFalse(body["store"])
         self.assertEqual(json.loads(body["input"][1]["content"])["retrievedEvidence"], retrieval_evidence)
         self.assertEqual(body["text"]["format"]["type"], "json_schema")
