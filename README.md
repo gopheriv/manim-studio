@@ -20,9 +20,9 @@ See [catalog verification](docs/CATALOG_VERIFICATION.md) for the count by family
 ## Requirements
 
 - Node.js 22.12 or newer. Vite 8 requires Node 20.19+ or 22.12+; see the [Vite guide](https://vite.dev/guide/).
-- Python 3.12 or newer.
+- Python 3.12 or newer (containers and CI use 3.12; 3.14 is also tested locally) and [uv](https://docs.astral.sh/uv/) 0.11 or newer.
 - ManimCE 0.21.0, FFmpeg, LaTeX, and `dvisvgm` for real video output. On Windows, follow the ManimCE installation guide for native Cairo/Pango/LaTeX prerequisites.
-- Backend versions are pinned in `services/api/requirements.txt`, including SQLAlchemy 2.1.8, Alembic 1.20.1, Celery 5.7.0, psycopg 3.3.6, and boto3 1.43.126. Compose pins PostgreSQL 18.6 and Redis 8.2.11; local development uses SQLite.
+- Backend dependencies are declared in `services/api/pyproject.toml` and locked in `services/api/uv.lock`, including SQLAlchemy 2.1.8, Alembic 1.20.1, Celery 5.7.0, psycopg 3.3.6, and boto3 1.43.126. Compose pins PostgreSQL 18.6 and Redis 8.2.11; local development uses SQLite.
 - Docker Compose is optional for local development. The Linux stack and render recovery were verified with Docker Engine 29.1.3 and Compose 2.40.3.
 
 ## Run locally (PowerShell)
@@ -33,12 +33,11 @@ From the repository root, make a local environment file if you want to configure
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-From the repository root, install the Python API and renderer dependencies:
+From the repository root, install the locked Python API and renderer dependencies and start the API:
 
 ```powershell
-python -m pip install -r services/api/requirements.txt
-$env:PYTHONPATH = "services/api"
-python -m uvicorn app.main:app --reload --port 8000 --env-file .env
+uv sync --project services/api
+uv run --project services/api uvicorn app.main:app --app-dir services/api --reload --port 8000 --env-file .env
 ```
 
 In a second terminal, install and start the editor:
@@ -61,8 +60,8 @@ cp -n .env.example .env
 ```
 
 ```bash
-python -m pip install -r services/api/requirements.txt
-PYTHONPATH=services/api python -m uvicorn app.main:app --reload --port 8000 --env-file .env
+uv sync --project services/api
+uv run --project services/api uvicorn app.main:app --app-dir services/api --reload --port 8000 --env-file .env
 ```
 
 In a second terminal:
@@ -76,18 +75,22 @@ npm run dev
 
 ```powershell
 cd services/api
-python -m pip install -r requirements-dev.txt
-python -m pytest
+uv sync
+uv run pytest
+uv run ruff check .
 cd ..\..
 npm ci
 npx playwright install chromium
+npm run lint
 npm test
 npm run typecheck
 npm run build
 npm run e2e
 cd services/api
-python -m app.catalog_release
+uv run python -m app.catalog_release
 ```
+
+To change a backend dependency, edit `services/api/pyproject.toml` and run `uv lock`. If you need a plain requirements file for another tool, run `uv export --frozen --no-dev -o requirements.txt` from `services/api`.
 
 The backend suite validates, compiles, and executes a fixture for every registry entry. It also tests timeline and scene behavior, project storage, retrieval, AI provider contracts, and real render jobs. The Playwright suite starts the API and web app with temporary project data, authors and reopens lessons in Chromium, and checks still previews and downloaded MP4s with FFmpeg. The GitHub Actions workflow installs ManimCE, LaTeX, and FFmpeg, runs both suites and the production build, and rejects tagged releases with fewer than 300 qualifying blocks.
 
@@ -95,7 +98,7 @@ Editor shortcuts: `Ctrl/Cmd+Z` undo, `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y` redo, `C
 
 ## Docker Compose
 
-With Docker Compose installed, run `docker compose up --build` and open <http://localhost:5173>. Compose starts PostgreSQL, Redis, Qdrant, the API, a Celery render worker, and the web app. Alembic migrations run before the API and worker start. Project/job metadata and artifacts use persistent volumes. The API can reach Qdrant and has outbound access for configured OpenAI calls. A local Ollama server can be reached through the configured host-gateway URL. The renderer shares only the internal service network and has no external network route. API and worker containers run as non-root, drop Linux capabilities, enable `no-new-privileges`, use read-only container roots, and apply process and memory limits.
+With Docker Compose installed, run `docker compose up --build` and open <http://localhost:5173>. Compose starts PostgreSQL, Redis, Qdrant, the API, a Celery render worker, and the web front door. The web image serves the production `npm run build` bundle from an unprivileged nginx (`deploy/nginx.conf`) that proxies `/api` to the API; it does not run the Vite dev server. The API port is published on `127.0.0.1:8000` only, for local debugging. Alembic migrations run before the API and worker start. Project/job metadata and artifacts use persistent volumes. The API can reach Qdrant and has outbound access for configured OpenAI calls. A local Ollama server can be reached through the configured host-gateway URL. The renderer shares only the internal service network and has no external network route. API and worker containers run as non-root, drop Linux capabilities, enable `no-new-privileges`, use read-only container roots, and apply process and memory limits.
 
 On a Linux Docker daemon with Compose 2.24.4 or later, run `python3 services/api/scripts/verify_compose_rendering.py` to exercise render recovery. The script creates a disposable Compose project on a loopback port, restarts Redis with a queued render, interrupts a Celery prefork child, and verifies both downloaded MP4s. It removes that test project's containers and volumes on exit. The Linux CI job runs the same command.
 
@@ -130,6 +133,6 @@ After configuring semantic retrieval, run `POST /api/ai/reindex` once to create 
 
 To run AI generation locally without an OpenAI account, install Ollama and pull a model with structured-output support (for example, `ollama pull llama3.1:8b`). Set `MANIM_STUDIO_LLM_PROVIDER=ollama` and `MANIM_STUDIO_LLM_MODEL=llama3.1:8b` in `.env`. Local API development uses Ollama on `127.0.0.1:11434`. With Compose, set `MANIM_STUDIO_OLLAMA_URL=http://host.docker.internal:11434` and make sure the Ollama server accepts connections from Docker; the API container has a host-gateway mapping.
 
-The web dev server reads `MANIM_STUDIO_API_TARGET` for its `/api` proxy. Copy `.env.example` to `.env` for Vite and Docker Compose; add `--env-file .env` when launching Uvicorn to use the same file.
+The Vite dev server (`npm run dev`) reads `MANIM_STUDIO_API_TARGET` for its `/api` proxy; the production image uses nginx instead. Copy `.env.example` to `.env` for Vite and Docker Compose; add `--env-file .env` when launching Uvicorn to use the same file.
 
-For a PostgreSQL installation outside Compose, set `DATABASE_URL`, set `MANIM_STUDIO_AUTO_CREATE_SCHEMA=false`, and run `python -m alembic upgrade head` from `services/api` with the API package on `PYTHONPATH` before starting the API.
+For a PostgreSQL installation outside Compose, set `DATABASE_URL`, set `MANIM_STUDIO_AUTO_CREATE_SCHEMA=false`, and run `uv run alembic upgrade head` from `services/api` before starting the API.

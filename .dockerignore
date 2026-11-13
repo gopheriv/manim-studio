@@ -10,12 +10,15 @@ apps/web/node_modules
 apps/web/dist
 !services/
 !services/api/
-!services/api/requirements.txt
+!services/api/pyproject.toml
+!services/api/uv.lock
 !services/api/alembic.ini
 !services/api/app/
 !services/api/app/**
 !services/api/migrations/
 !services/api/migrations/**
+!deploy/
+!deploy/**
 !examples/
 !examples/**
 **/__pycache__

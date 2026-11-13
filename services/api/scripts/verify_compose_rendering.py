@@ -20,7 +20,7 @@ SMOKE_OVERRIDE = """services:
     ports: !reset []
   web:
     ports: !override
-      - "127.0.0.1::5173"
+      - "127.0.0.1::8080"
 """
 SCENE = {
     "graph": {
@@ -165,7 +165,7 @@ def main() -> None:
 
         try:
             compose("up", "-d", "--build", "db", "redis", "qdrant", "api", "web", timeout=1500)
-            host_port = compose("port", "web", "5173", capture=True)
+            host_port = compose("port", "web", "8080", capture=True)
             assert host_port.startswith("127.0.0.1:"), host_port
             base = f"http://{host_port}"
             health = wait_for(lambda: request(base + "/api/health"), "Web proxy did not reach the API", 90)

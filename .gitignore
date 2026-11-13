@@ -19,3 +19,8 @@ data/**
 test-results/
 playwright-report/
 
+
+# Local tooling and generated caches
+.claude/launch.json
+services/api/media/
+services/api/.venv/
