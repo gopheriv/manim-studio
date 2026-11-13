@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -282,3 +283,18 @@ class ProviderErrorDetailTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class CodexExecutableDiscoveryTests(unittest.TestCase):
+    def test_npm_wrapper_resolves_to_the_vendored_native_binary(self) -> None:
+        from app.ai import _npm_native_codex
+
+        with tempfile.TemporaryDirectory() as root:
+            prefix = Path(root)
+            wrapper = prefix / "codex.cmd"
+            wrapper.write_text("@echo off", encoding="utf-8")
+            self.assertIsNone(_npm_native_codex(wrapper))
+            native = prefix / "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b"MZ")
+            self.assertEqual(_npm_native_codex(wrapper), str(native.resolve()))

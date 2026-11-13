@@ -48,8 +48,12 @@ def pipeline_vision_settings() -> tuple[str, str] | None:
         return None
     if settings := vision_settings():
         return settings
-    if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai" and os.environ.get("OPENAI_API_KEY", "").strip():
+    provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    if provider == "openai" and os.environ.get("OPENAI_API_KEY", "").strip():
         return "openai", model_gateway.active_model()
+    if provider == "codex":
+        # The Codex CLI login can review images too (frames are attached with --image).
+        return "codex", os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or model_gateway.preferred_model()
     return None
 
 

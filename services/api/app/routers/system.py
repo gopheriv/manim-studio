@@ -45,6 +45,10 @@ def health() -> dict[str, object]:
 def model_status() -> dict[str, object]:
     """Model selection as last checked (no network call; see GET /api/ai/model)."""
     provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    if provider == "codex":
+        return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or model_gateway.preferred_model(),
+                "llmModelPreferred": model_gateway.preferred_model(), "llmModelVerified": None,
+                "reasoningEffort": model_gateway.reasoning_effort()}
     if provider != "openai":
         return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or None,
                 "llmModelPreferred": None, "llmModelVerified": None, "reasoningEffort": None}

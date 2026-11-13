@@ -42,19 +42,23 @@ def _append(scene: GraphRequest, nodes: list[dict], edges: list[dict], events: l
 
 
 class FakeTools:
-    def __init__(self, *, title_x: float = 0.0, vision_issue: bool = False, stop_at: str | None = None, fail_beat: int | None = None):
+    def __init__(self, *, title_x: float = 0.0, vision_issue: bool = False, stop_at: str | None = None,
+                 fail_beat: int | None = None, fail_once: bool = False):
         self.stages: list[str] = []
         self.renders = 0
         self.repairs: list[list] = []
-        self.title_x, self.vision_issue, self.stop_at, self.fail_beat = title_x, vision_issue, stop_at, fail_beat
-        self.beat = 0
+        self.prompts: list[str] = []
+        self.title_x, self.vision_issue, self.stop_at, self.fail_beat, self.fail_once = title_x, vision_issue, stop_at, fail_beat, fail_once
 
     def generate(self, request):
-        self.beat += 1
+        self.prompts.append(request.prompt)
+        beat = int(request.prompt.split("Beat ", 1)[1].split("/", 1)[0])
         scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
-        if self.fail_beat == self.beat:
-            raise HTTPException(status_code=422, detail="No relevant blocks.")
-        if self.beat == 1:
+        retried = "previous attempt was rejected" in request.prompt
+        if self.fail_beat == beat and not (self.fail_once and retried):
+            raise HTTPException(status_code=422, detail=[{"code": "parameter.invalid", "nodeId": "tangent",
+                                                          "message": "'start' must contain exactly two finite numbers."}])
+        if beat == 1:
             return _append(scene, [{"id": "title", "componentId": "typography.text",
                                     "parameters": {"text": "Area", "font_size": 36, "x": self.title_x, "y": 3}},
                                    {"id": "write_title", "componentId": "animation.write"}],
@@ -146,8 +150,10 @@ def test_stopping_is_never_swallowed():
 
 
 def test_a_failed_later_beat_is_partial_but_a_failed_first_beat_stops():
-    partial = Pipeline(request(), FakeTools(fail_beat=2).tools(vision=False)).run()
+    fake = FakeTools(fail_beat=2)
+    partial = Pipeline(request(), fake.tools(vision=False)).run()
     assert [beat["status"] for beat in partial.state["beats"]] == ["lowered", "failed"]
+    assert partial.state["beats"][1]["attempts"] == 2 and "'start'" in partial.state["beats"][1]["detail"]
     assert "1 of 2 beats" in partial.summary
     with pytest.raises(HTTPException):
         Pipeline(request(), FakeTools(fail_beat=1).tools(vision=False)).run()
@@ -226,3 +232,12 @@ def test_pipeline_requires_a_configured_model(monkeypatch):
     with TestClient(app) as client:
         response = client.post("/api/ai/pipeline-runs", json={"graph": {"nodes": [], "edges": []}, "prompt": "Area under a curve"})
     assert response.status_code == 503
+
+
+def test_a_rejected_beat_is_retried_with_the_rejection_reason():
+    fake = FakeTools(fail_beat=2, fail_once=True)
+    outcome = Pipeline(request(), fake.tools(vision=False)).run()
+    assert [beat["status"] for beat in outcome.state["beats"]] == ["lowered", "lowered"]
+    retry = fake.prompts[-1]
+    assert "previous attempt was rejected" in retry and "'start' must contain exactly two finite numbers." in retry
+    assert "(blocks: tangent)" in retry and len(retry) <= 1200

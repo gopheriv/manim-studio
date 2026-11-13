@@ -102,3 +102,13 @@ def test_blocks_it_cannot_size_are_coverage_gaps_not_passes():
                     [{"nodeId": "draw", "start": 0, "duration": 1}])
     report = twin(request)
     assert [gap.node_id for gap in report.gaps] == ["thing"]
+
+
+def test_transform_targets_are_not_reported_as_never_shown():
+    w1, e1 = write("w1", "before")
+    request = scene([text("before", value="Rise / run"), text("after", value="Slope = 2"), w1,
+                     {"id": "morph", "componentId": "animation.transform"}],
+                    [e1, {"id": "s", "source": "before", "target": "morph", "sourceHandle": "object", "targetHandle": "object"},
+                     {"id": "t", "source": "after", "target": "morph", "sourceHandle": "object", "targetHandle": "target"}],
+                    [{"nodeId": "w1", "start": 0, "duration": 1}, {"nodeId": "morph", "start": 1, "duration": 1}])
+    assert not [item for item in twin(request).findings if item.code == "twin.never_visible"]

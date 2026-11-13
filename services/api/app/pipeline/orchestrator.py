@@ -37,6 +37,16 @@ TERMINAL = {"succeeded", "failed", "cancelled"}
 STOPPING = {409, 429}  # run stopped / budget exhausted: never swallowed
 
 
+def _rejection_reason(detail: Any) -> str:
+    """A short, model-readable reason from a generator rejection (issue list or message)."""
+    if isinstance(detail, list):
+        messages = [item.get("message", "") if isinstance(item, dict) else str(item) for item in detail]
+        nodes = [item.get("nodeId") for item in detail if isinstance(item, dict) and item.get("nodeId")]
+        text = "; ".join(message for message in messages if message)
+        return f"{text} (blocks: {', '.join(dict.fromkeys(nodes))})" if nodes else text
+    return " ".join(str(detail).split())
+
+
 def _reraise_stop(error: Exception) -> None:
     if isinstance(error, HTTPException) and error.status_code in STOPPING:
         raise error
@@ -148,15 +158,24 @@ class Pipeline:
             entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering"}
             self.state["beats"].append(entry)
             self.tools.checkpoint("lowering", self.state)
-            request = GenerateGraphRequest(prompt=beat_prompt(storyboard, index), graph=self.scene.graph,
-                                           timeline=self.scene.timeline, scene=self.scene.scene)
-            try:
-                result = self.tools.generate(request)
-            except HTTPException as error:
-                _reraise_stop(error)
-                entry.update(status="failed", detail=str(error.detail)[:300])
+            result = None
+            feedback = ""
+            for attempt in range(2):
+                # One retry per beat, telling the model why the first attempt was rejected.
+                prompt = beat_prompt(storyboard, index, limit=1200 - len(feedback)) + feedback
+                request = GenerateGraphRequest(prompt=prompt, graph=self.scene.graph,
+                                               timeline=self.scene.timeline, scene=self.scene.scene)
+                try:
+                    result = self.tools.generate(request)
+                    break
+                except HTTPException as error:
+                    _reraise_stop(error)
+                    reason = _rejection_reason(error.detail)
+                    entry.update(status="failed", detail=reason[:300], attempts=attempt + 1)
+                    feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
+            if result is None:
                 if index == 0:
-                    raise
+                    raise HTTPException(status_code=422, detail=f"The first storyboard beat could not be built: {entry['detail']}")
                 continue
             self.scene = GraphRequest(graph=result.graph, timeline=result.timeline, scene=self.scene.scene)
             self.evidence_ids.extend(result.evidence_ids)

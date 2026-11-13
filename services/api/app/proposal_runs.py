@@ -390,7 +390,7 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: 
                "baseRevision": editor_revision(request), "prompt": request.prompt,
                "provider": provider, "modelUsage": usage.model_dump(by_alias=True),
                "model": (model_gateway.active_model() if provider == "openai"
-                         else os.environ.get("MANIM_STUDIO_LLM_MODEL") or None)}
+                         else os.environ.get("MANIM_STUDIO_LLM_MODEL") or (model_gateway.preferred_model() if provider == "codex" else None))}
     if cost is not None:
         context["modelCost"] = cost.model_dump(mode="json", by_alias=True)
     try:

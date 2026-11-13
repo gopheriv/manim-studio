@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -84,6 +86,22 @@ def _codex_cli_executable() -> str | None:
         resolved = shutil.which(candidate) if not Path(candidate).is_file() else str(Path(candidate).resolve())
         if resolved and Path(resolved).suffix.casefold() not in {".bat", ".cmd", ".ps1"}:
             return resolved
+        if resolved and not configured_path and (native := _npm_native_codex(Path(resolved))):
+            return native
+    return None
+
+
+def _npm_native_codex(wrapper: Path) -> str | None:
+    """An npm install on Windows puts only codex.cmd on PATH; the native codex.exe ships inside the package.
+
+    Shell wrappers are never executed (they would run through cmd.exe), so locate the vendored binary instead.
+    """
+    package = wrapper.parent / "node_modules" / "@openai" / "codex"
+    patterns = ("node_modules/@openai/codex-win32-*/vendor/*/bin/codex.exe", "vendor/*/codex/codex.exe", "vendor/*/bin/codex.exe")
+    for pattern in patterns:
+        for match in sorted(package.glob(pattern)):
+            if match.is_file():
+                return str(match.resolve())
     return None
 
 
@@ -173,7 +191,7 @@ def _structured_schema(component_ids: list[str]) -> dict[str, Any]:
                     "required": ["nodeId", "start", "duration", "easing"],
                 },
             },
-            "summary": {"type": "string"},
+            "summary": {"type": "string", "maxLength": 500},
         },
         "required": ["nodes", "edges", "timeline", "summary"],
     }
@@ -205,6 +223,14 @@ def _repair_schema(component_ids: list[str]) -> dict[str, Any]:
         removeEvents=edits({"type": "string"}),
         summary={"type": "string"},
     )
+
+
+def _clip_summary(output: dict[str, Any]) -> dict[str, Any]:
+    """Trim an over-long summary instead of discarding an otherwise valid graph (some adapters ignore maxLength)."""
+    summary = output.get("summary")
+    if isinstance(summary, str) and len(summary) > 500:
+        return {**output, "summary": summary[:499].rstrip() + "…"}
+    return output
 
 
 def _reasoning_output_reserve() -> int:
@@ -275,7 +301,7 @@ class OpenAIResponsesProvider:
             ],
             "text": {"format": {"type": "json_schema", "name": "manim_graph_addition", "strict": True, "schema": _structured_schema(component_ids)}},
         }
-        output = self._request_json(request_body)
+        output = _clip_summary(self._request_json(request_body))
         try:
             return GeneratedGraphAddition.model_validate(output)
         except ValueError as error:
@@ -316,7 +342,7 @@ class OpenAIResponsesProvider:
             "text": {"format": {"type": "json_schema", "name": "manim_repair_edits", "strict": True, "schema": _repair_schema(component_ids)}},
         }
         try:
-            return RepairEdits.model_validate(self._request_json(request_body))
+            return RepairEdits.model_validate(_clip_summary(self._request_json(request_body)))
         except ValueError as error:
             raise ProviderUnavailable(f"LLM repair output did not match the required schema: {error}") from error
 
@@ -489,8 +515,11 @@ class OpenAIResponsesProvider:
 class CodexCliProvider(OpenAIResponsesProvider):
     """Use the saved Codex CLI login for schema-constrained local generation."""
 
-    def __init__(self) -> None:
-        self.model = os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip()
+    def __init__(self, model: str | None = None) -> None:
+        configured = model if model is not None else os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip()
+        # Prefer the same model as the OpenAI adapter; fall back to the CLI's own default if the account cannot use it.
+        self.model_explicit = bool(configured)
+        self.model = configured or model_gateway.preferred_model()
         self.executable = _codex_cli_executable()
         try:
             self.timeout_seconds = int(os.environ.get("MANIM_STUDIO_CODEX_TIMEOUT_SECONDS", "300"))
@@ -513,13 +542,34 @@ class CodexCliProvider(OpenAIResponsesProvider):
         prompt_parts = [
             "Generate the requested Manim Studio structured response. Do not inspect files, run commands, or use tools.",
         ]
+        images: list[bytes] = []
         for item in input_messages:
-            if not isinstance(item, dict) or not isinstance(item.get("content"), str):
+            if not isinstance(item, dict):
                 raise ProviderUnavailable("The Codex request contained an unsupported message.")
             role = item.get("role")
             if role not in {"developer", "user"}:
                 raise ProviderUnavailable("The Codex request contained an unsupported message role.")
-            prompt_parts.append(f"{role.upper()} INSTRUCTIONS:\n{item['content']}")
+            content = item.get("content")
+            if isinstance(content, list):
+                # Vision requests: text parts become the prompt; PNG data URLs are attached with --image in order.
+                texts = []
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "input_text" and isinstance(part.get("text"), str):
+                        texts.append(part["text"])
+                    elif (isinstance(part, dict) and part.get("type") == "input_image" and isinstance(part.get("image_url"), str)
+                          and part["image_url"].startswith("data:image/png;base64,")):
+                        try:
+                            images.append(base64.b64decode(part["image_url"].split(",", 1)[1], validate=True))
+                        except (ValueError, binascii.Error) as error:
+                            raise ProviderUnavailable("The Codex request contained an invalid image.") from error
+                    else:
+                        raise ProviderUnavailable("The Codex request contained an unsupported message part.")
+                content = "\n".join(texts)
+                if images:
+                    content += f"\n\n{len(images)} images are attached in frame order (frame-1 first)."
+            if not isinstance(content, str):
+                raise ProviderUnavailable("The Codex request contained an unsupported message.")
+            prompt_parts.append(f"{role.upper()} INSTRUCTIONS:\n{content}")
         prompt_parts.append("Return only a JSON object that conforms to the supplied output schema.")
         prompt = "\n\n".join(prompt_parts)
 
@@ -531,6 +581,11 @@ class CodexCliProvider(OpenAIResponsesProvider):
             schema_path = temporary_path / "response.schema.json"
             output_path = temporary_path / "response.json"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
+            image_paths = []
+            for index, image in enumerate(images, 1):
+                image_path = temporary_path / f"frame-{index}.png"
+                image_path.write_bytes(image)
+                image_paths.append(str(image_path))
 
             command = [
                 self.executable,
@@ -547,28 +602,36 @@ class CodexCliProvider(OpenAIResponsesProvider):
                 "--output-last-message",
                 str(output_path),
             ]
-            if self.model:
-                command.extend(["--model", self.model])
-            command.append("-")
+            if effort := model_gateway.reasoning_effort():
+                command.extend(["-c", f"model_reasoning_effort={effort}"])
+            for image_path in image_paths:
+                command.extend(["--image", image_path])
+
+            def run(model: str | None) -> subprocess.CompletedProcess[str]:
+                try:
+                    return subprocess.run(
+                        [*command, *(["--model", model] if model else []), "-"],
+                        input=prompt,
+                        cwd=temporary_directory,
+                        env=environment,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=self.timeout_seconds,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired as error:
+                    raise ProviderUnavailable(f"Codex CLI did not finish within {self.timeout_seconds} seconds.") from error
+                except OSError as error:
+                    raise ProviderUnavailable("Could not start the Codex CLI. Check MANIM_STUDIO_CODEX_CLI and the API server account.") from error
 
             reserve_model_call(None, repair=text_format.get("name") == "manim_repair_edits")
-            try:
-                completed = subprocess.run(
-                    command,
-                    input=prompt,
-                    cwd=temporary_directory,
-                    env=environment,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                    timeout=self.timeout_seconds,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as error:
-                raise ProviderUnavailable(f"Codex CLI did not finish within {self.timeout_seconds} seconds.") from error
-            except OSError as error:
-                raise ProviderUnavailable("Could not start the Codex CLI. Check MANIM_STUDIO_CODEX_CLI and the API server account.") from error
+            completed = run(self.model)
+            if completed.returncode != 0 and self.model and not self.model_explicit:
+                # The preferred model may not be enabled for this account; use the CLI's default model instead.
+                self.model = ""
+                completed = run(None)
             if completed.returncode != 0:
                 raise ProviderUnavailable(f"Codex CLI failed with exit code {completed.returncode}. Check 'codex login status' and retry.")
             try:

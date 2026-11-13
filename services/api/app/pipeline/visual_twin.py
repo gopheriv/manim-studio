@@ -343,8 +343,10 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
                 if _overlap(first_bounds, bounds) > 0.5 * _area(first_bounds):
                     report("twin.overlap", "warning", time, first.node_id, f"{first.name} sits on top of {obj.name} at {time:.2f}s.",
                            "Move the label beside the object it describes.", related=obj.node_id, bounds=first_bounds)
+    # A Transform target is never added itself: the source takes its shape, so its content is still shown.
+    morph_targets = {source(window.node_id, "target") for window in windows if window.kind in TRANSFORMS}
     for obj in objects.values():
-        if obj.appear is None:
+        if obj.appear is None and obj.node_id not in morph_targets:
             report("twin.never_visible", "warning", 0.0, obj.node_id, f"{obj.name} is never shown.",
                    "Animate it (for example Create or Write) or remove it.")
     ordered = sorted(findings.values(), key=lambda item: (item.severity != "error", item.time, item.code))

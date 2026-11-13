@@ -1,6 +1,6 @@
 # ADR-016 AI animation pipeline
 
-**Status** Accepted. The pipeline runs locally against the fixture provider end to end (storyboard, blocks, compile, visual twin, preview render, vision, review, final 1080p MP4). A live run against the OpenAI API has not been recorded yet. See [Verification](#verification).
+**Status** Accepted. The pipeline runs locally against the fixture provider end to end (storyboard, blocks, compile, visual twin, preview render, vision, review, final 1080p MP4). A live run through the Codex CLI login with `gpt-6.1-sol` at high reasoning produced a reviewed 1080p MP4. See [Verification](#verification).
 
 ## Context
 
@@ -49,4 +49,22 @@ The result is an ordinary `GraphProposalReview`. Apply, Apply and save revision,
   - `tests/test_visual_twin.py`: pass case, off-screen fix, overlap separation, empty frame, unused object, motion off-frame, coverage gaps.
   - `tests/test_pipeline.py`: stage order, twin auto-fix, vision-driven repair and confirming render, stop propagation, partial beats, and an API run through the real generator, compiler and twin.
 - Browser: `MANIM_STUDIO_E2E_PROPOSALS=1 npx playwright test e2e/ai-pipeline.spec.ts`. It goes from prompt to all six stages, review, apply and final render, verifies the final MP4 signature and a 1080-pixel manifest, and also covers the layout check. This uses the local fixture provider, which answers the storyboard, generation and vision formats.
-- **Not yet verified:** a live OpenAI run, including whether `gpt-6.1-sol` is listed for a given key and accepts `reasoning.effort: high`. No API key was configured where this was built. `GET /api/ai/model` reports the outcome for a configured key.
+- **Live run (14 Nov 2026, Codex CLI ChatGPT login, `gpt-6.1-sol`, reasoning effort `high`).** The CLI session log confirmed the model and effort. The prompt asked to explain the derivative of x² at x = 1.
+  - **Storyboard:** 61 s, 3 beats with 6 claims.
+  - **Blocks:** 2 of 3 beats built. One succeeded on retry. The tangent beat failed both attempts: invalid line endpoints, then its tangent verification block failed.
+  - **Visual twin:** 99 samples. It moved an off-screen formula inside the frame.
+  - **Preview:** rendered in 24 s.
+  - **GPT Vision:** 40 s. It found a high-severity objective mismatch (the tangent touched a separate curve instead of the parabola) and a curve/formula overlap. Neither named a block, so no targeted repair ran.
+  - **Final render:** H.264, 1920×1080, 30 fps, 15.97 s.
+  - **Total time:** 511 s.
+- **Fixes from the live runs:**
+  - npm-installed Codex on Windows is now discovered via its native `codex.exe`.
+  - The Codex adapter passes `model_reasoning_effort` and attaches vision frames with `--image`.
+  - A rejected beat is retried once with the rejection reason.
+  - Over-long model summaries are trimmed instead of rejecting the graph.
+  - The twin no longer reports Transform targets as never shown.
+- **Still open:**
+  - The OpenAI API-key path (`MANIM_STUDIO_LLM_PROVIDER=openai`) is covered by the fixture only.
+  - The Codex CLI reports no token usage, so tracked output budgets don't apply to it.
+  - Vision issues without a block id cannot drive a targeted repair yet.
+  - Beats whose verification blocks fail are dropped rather than repaired across beats.
