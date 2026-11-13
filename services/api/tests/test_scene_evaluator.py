@@ -4,6 +4,7 @@ import math
 import unittest
 from unittest.mock import patch
 
+from catalog_fixture_utils import execute_construct_without_render
 from fastapi.testclient import TestClient
 
 from app.compiler import compile_graph
@@ -11,7 +12,6 @@ from app.ir import migrate_editor_scene
 from app.main import app
 from app.scene_evaluator import evaluate_scene
 from app.schemas import GraphRequest
-from catalog_fixture_utils import execute_construct_without_render
 
 
 def request(nodes, edges, timeline) -> GraphRequest:

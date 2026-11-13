@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.retrieval.knowledge import KnowledgeIndex, KnowledgeRecord, knowledge_index
 from app.registry import COMPONENT_BY_ID
+from app.retrieval.knowledge import KnowledgeIndex, KnowledgeRecord, knowledge_index
 from scripts.benchmark_retrieval import FIXTURES, builtin_index, load_cases, run_benchmark
 
 
@@ -204,6 +204,7 @@ class KnowledgeRetrievalTests(unittest.TestCase):
         try:
             temporary_seed.write_text(json.dumps(payload), encoding="utf-8")
             from unittest.mock import patch
+
             import app.retrieval.knowledge as knowledge_module
 
             with patch.object(knowledge_module, "_SEED_PATH", temporary_seed):

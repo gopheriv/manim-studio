@@ -18,9 +18,9 @@ from ..graph_patches import (
     apply_graph_patch,
 )
 from ..ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
-from ..retrieval.knowledge import knowledge_index
 from ..proposal_runs import read_proposal_run, record_proposal_approval
 from ..rendering import PreviewRenderFailed
+from ..retrieval.knowledge import knowledge_index
 from ..scene_evaluator import EvaluatedScene, evaluate_scene
 from ..schemas import (
     CompileResult,

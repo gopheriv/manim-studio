@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import math
 
-
 SAFE_FUNCTIONS = {"sin", "cos", "tan", "exp", "log", "sqrt", "abs"}
 _SYNTAX = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow,
            ast.Mod, ast.USub, ast.UAdd, ast.Name, ast.Load, ast.Constant, ast.Call)

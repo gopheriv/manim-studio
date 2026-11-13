@@ -1,21 +1,29 @@
 from __future__ import annotations
 
-import os
-import shutil
 import json
 import multiprocessing
+import os
+import shutil
 import subprocess
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock, patch
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from app.render_identity import (RenderEnvironment, RenderIdentity, VideoVerification, _hash_files,
-                                 content_hash, render_identity, verify_profile, verify_video)
 from app.render_cache import cache_lock
+from app.render_identity import (
+    RenderEnvironment,
+    RenderIdentity,
+    VideoVerification,
+    _hash_files,
+    content_hash,
+    render_identity,
+    verify_profile,
+    verify_video,
+)
 from app.rendering import RenderManager
 from app.resource_fingerprints import resource_group
 

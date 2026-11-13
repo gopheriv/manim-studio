@@ -84,4 +84,5 @@ extend-exclude = ["migrations/versions"]
 [tool.ruff.lint]
 # Correctness-focused rules; style is left to review until the codebase is reformatted.
 select = ["E9", "F", "B", "UP", "I"]
-ignore = ["B008", "UP040", "UP047"]
+# B905: zip() calls rely on documented equal-length inputs; strict= would change failure behaviour.
+ignore = ["B008", "B905", "UP040", "UP047"]

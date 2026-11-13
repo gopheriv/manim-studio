@@ -2,10 +2,45 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
+  schedule:
+    - cron: '0 3 * * *'  # nightly full browser suite
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  lint:
+    name: Lint and typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.11.6'
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Ruff (backend)
+        run: uvx ruff@0.15.20 check services/api
+      - name: ESLint (frontend)
+        run: npm run lint
+      - name: TypeScript
+        run: npm run typecheck
+
+  test:
+    name: Unit, backend and smoke browser tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -33,30 +68,78 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Run frontend tests
+      - name: Frontend unit tests
         run: npm test
-      - name: Run backend tests
+      - name: Backend tests
         working-directory: services/api
         run: python -m pytest
-      - name: Check catalog size for a tagged release
+      - name: Catalog release gate
         if: startsWith(github.ref, 'refs/tags/')
         working-directory: services/api
         run: python -m app.catalog.release
-      - name: Build production frontend
+      - name: Production frontend build
         run: npm run build
-      - name: Run browser render smoke test
-        run: npm run e2e
-      - name: Verify proposal decisions in Chromium
+      - name: Browser smoke tests (render, recovery, AI review)
+        run: npm run e2e:smoke
+      - name: Proposal decisions with the local provider fixture
         env:
           MANIM_STUDIO_E2E_PROPOSALS: '1'
         run: npx playwright test e2e/proposal-decisions.spec.ts
+      - name: Vision review with the local provider fixture
+        env:
+          MANIM_STUDIO_E2E_VISION: '1'
+        run: npx playwright test e2e/vision-review.spec.ts
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: playwright-smoke-traces
+          path: test-results/
+          retention-days: 7
 
-  compose-render-recovery:
+  e2e-full:
+    name: Full browser suite
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
-      - name: Verify render recovery in the Linux Compose stack
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.11.6'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+      - name: Install Manim system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3-dev libcairo2-dev libpango1.0-dev pkg-config ffmpeg texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm dvipng ghostscript cm-super
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Install locked Python dependencies
+        working-directory: services/api
+        run: |
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Full Playwright suite
+        run: npm run e2e
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: playwright-full-traces
+          path: test-results/
+          retention-days: 7
+
+  compose-render-recovery:
+    name: Compose images and render recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py

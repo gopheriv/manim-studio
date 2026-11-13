@@ -3,8 +3,7 @@ from __future__ import annotations
 from math import hypot
 from typing import Any
 
-from ..registry import _node, _p, _port
-
+from .builders import _node, _p, _port
 
 _VECTOR = "algebra_vector"
 _MATRIX = "algebra_matrix"

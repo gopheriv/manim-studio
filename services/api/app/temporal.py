@@ -1,13 +1,13 @@
 """Analyze scheduled resource use without relying on the Manim emitter."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Callable, Iterable, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from .catalog.animation import ANIMATION_GROUP_KINDS
 from .schemas import TimelineEvent, ValidationIssue
-
 
 INTRODUCERS = {"create", "write", "fade_in", "grow", "camera_fixed_in_frame", "camera_fixed_orientation",
                "motion_draw_border_then_fill", "motion_spin_in", "motion_grow_arrow"}

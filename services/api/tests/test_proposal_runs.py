@@ -3,10 +3,10 @@ from __future__ import annotations
 import io
 import json
 import sys
-from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -21,7 +21,6 @@ from app.main import app
 from app.models import ProposalRunRecord, RenderJobRecord
 from app.rendering import RenderManager
 from app.schemas import GeneratedGraphAddition
-
 
 BODY = {"mode": "generate", "graph": {}, "prompt": "Draw and animate a circle"}
 
@@ -92,7 +91,7 @@ def test_late_provider_response_cannot_publish_or_request_repair(client, termina
             assert client.get(url).json()["status"] == "proposing"
             if terminal == "budget_exhausted":
                 with session_scope() as session:
-                    session.get(ProposalRunRecord, run_id).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+                    session.get(ProposalRunRecord, run_id).expires_at = datetime.now(UTC) - timedelta(seconds=1)
                 assert client.get(url).json()["status"] == terminal
             else:
                 assert client.post(url + "/stop", json={"status": terminal}).json()["status"] == terminal
@@ -258,7 +257,7 @@ def test_interrupted_candidate_keeps_its_original_render_budget(client, monkeypa
     with session_scope() as session:
         record = session.get(RenderJobRecord, job_id)
         record.request_data = {**record.request_data,
-                               "renderBudgetDeadline": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+                               "renderBudgetDeadline": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}
     if queue_mode == "celery":
         recovered._requeue_interrupted(job_id)
     else:

@@ -7,7 +7,7 @@ from math import ceil, pi, tau
 from statistics import correlation, fmean, linear_regression, median
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _input_id, _num, _var
+from .emit import ObjectEmitter, _color, _input_id, _num, _var
 
 
 def _axes(inputs: dict[str, str | list[str]]) -> str:

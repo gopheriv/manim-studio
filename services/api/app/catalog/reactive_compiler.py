@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _input_id, _num, _var, _vector
+from .emit import ObjectEmitter, _color, _input_id, _num, _var, _vector
 from .plotting_compiler import _expression
-
 
 REACTIVE_PREAMBLE = '''
 def _bounded_number(function, *values):

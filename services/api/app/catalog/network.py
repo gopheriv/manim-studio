@@ -4,8 +4,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any
 
-from ..registry import _node, _p, _port
-
+from .builders import _node, _p, _port
 
 _CATEGORY = "Discrete Math & Networks"
 _NETWORK_INPUT = [_port("graph", "Network Graph", "mobject", required=True, requires_capabilities=["network_graph"])]

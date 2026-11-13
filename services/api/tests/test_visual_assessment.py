@@ -4,10 +4,10 @@ import pytest
 
 from app.graph_patches import InvalidPatch, VisualRepairSource
 from app.ir import IREvent, migrate_editor_scene
-from app.visual.layout import assess_layout
 from app.schemas import GraphRequest
 from app.visual.assessment import MAX_SAMPLES, _geometry_findings, _rgb, sample_plan
 from app.visual.contract import FrameSample, NativeLabelFrame, NativeLayoutObject, VisualFinding, VisualReport
+from app.visual.layout import assess_layout
 from app.visual.repair import _check_candidate
 
 

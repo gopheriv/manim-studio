@@ -7,15 +7,25 @@ from collections.abc import Callable
 
 from pydantic import Field
 
-from ..graph_patches import (GraphPatch, GraphProposalReview, InvalidPatch, PatchApplication, PatchConflict,
-                            UpdateParameters, UpdateSceneSettings, VisualRepairSource, apply_graph_patch, editor_revision)
+from ..graph_patches import (
+    GraphPatch,
+    GraphProposalReview,
+    InvalidPatch,
+    PatchApplication,
+    PatchConflict,
+    UpdateParameters,
+    UpdateSceneSettings,
+    VisualRepairSource,
+    apply_graph_patch,
+    editor_revision,
+)
 from ..ir import AnimationSceneIR, IRNode, migrate_editor_scene
-from ..retrieval.knowledge import KnowledgeIndex
-from .layout import FRAMING_PADDING, viewport_factor
 from ..registry import COMPONENT_BY_ID
 from ..render_identity import ArtifactManifest
+from ..retrieval.knowledge import KnowledgeIndex
 from ..schemas import GraphRequest, SceneConfig
 from .contract import VisualFinding, VisualReport
+from .layout import FRAMING_PADDING, viewport_factor
 
 
 class VisualRepairRequest(GraphRequest):

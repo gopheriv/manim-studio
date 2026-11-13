@@ -13,13 +13,12 @@ import av
 import numpy as np
 
 from ..ir import AnimationSceneIR, IREvent
-from .labels import align_trace, annotation_nodes, assess_labels
-from .layout import assess_layout, layout_nodes, viewport_factor
 from ..render_identity import VideoVerification
 from ..scene_evaluator import evaluate_scene
 from ..temporal import event_end
 from .contract import FrameSample, FrameSide, NativeLabelFrame, NativeLabelTrace, VisualCheck, VisualFinding, VisualReport
-
+from .labels import align_trace, annotation_nodes, assess_labels
+from .layout import assess_layout, layout_nodes, viewport_factor
 
 MAX_SAMPLES = 12
 MAX_FINDINGS = 24

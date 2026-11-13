@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..registry import _node, _p, _port
+from .builders import _node, _p, _port
 
 
 def _tracker(handle: str = "tracker", label: str = "Scalar Tracker", *, required: bool = True) -> dict[str, Any]:

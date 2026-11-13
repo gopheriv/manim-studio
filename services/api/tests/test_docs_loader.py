@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from app.registry import COMPONENT_BY_ID, COMPONENTS
 from app.retrieval.docs_loader import load_installed_api_records
-from app.registry import COMPONENTS, COMPONENT_BY_ID
 
 
 class InstalledManimDocsLoaderTests(unittest.TestCase):

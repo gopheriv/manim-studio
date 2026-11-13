@@ -5,19 +5,19 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from .registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID, missing_port_capabilities
 from .catalog.algebra import ALGEBRA_INPUT_KINDS, algebra_input_error
 from .catalog.animation import ANIMATION_GROUP_KINDS
 from .catalog.network import NETWORK_OPERATION_KINDS, NETWORK_SOURCE_KINDS, build_network_topology, resolve_network_operation
 from .catalog.physics import QUANTITY_LABELS
 from .catalog.statistics import statistics_parameter_error
 from .catalog.three_d import three_d_parameter_error
-from .verification.math import verify_scene_math
-from .verification.matrix import exact_matrix_rank
-from .verification.safe_expression import InvalidExpression, finite_number as _finite_number, parse_expression
+from .registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID, missing_port_capabilities
 from .schemas import MathFinding, NodeGraph, TimelineEvent, ValidationIssue
 from .temporal import TemporalAnalysis, analyze_timeline, event_end
-
+from .verification.math import verify_scene_math
+from .verification.matrix import exact_matrix_rank
+from .verification.safe_expression import InvalidExpression, parse_expression
+from .verification.safe_expression import finite_number as _finite_number
 
 ALLOWED_FORMULA_COMMANDS = {"frac", "sqrt", "pi", "theta", "alpha", "beta", "gamma", "cdot", "times",
                            "sin", "cos", "tan", "log", "sum", "int", "left", "right", "infty", "pm", "le", "ge"}

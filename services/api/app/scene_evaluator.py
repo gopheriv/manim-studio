@@ -11,11 +11,11 @@ from pydantic import Field
 
 from .analytic_motion import VALUE_KINDS, analytic_path
 from .ir import AnimationSceneIR, IREvent
-from .registry import ANALYTIC_PATH_KINDS as PATH_KINDS, COMPONENT_BY_ID
-from .verification.safe_expression import parse_expression
+from .registry import ANALYTIC_PATH_KINDS as PATH_KINDS
+from .registry import COMPONENT_BY_ID
 from .schemas import StrictModel, preset_pixel_dimensions
 from .temporal import event_end
-
+from .verification.safe_expression import parse_expression
 
 Point = tuple[float, float]
 FramePlacement = Literal["hidden", "inside", "crossing", "outside"]

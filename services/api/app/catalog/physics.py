@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..registry import _node, _p, _port
-
+from .builders import _node, _p, _port
 
 _COOL = _p("color", "#58a6ff")
 _WARM = _p("color", "#f1c27d")

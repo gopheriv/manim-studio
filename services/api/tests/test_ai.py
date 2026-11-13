@@ -10,8 +10,8 @@ from unittest.mock import patch
 from app.ai import (
     CodexCliProvider,
     OllamaProvider,
-    ProviderUnavailable,
     OpenAIResponsesProvider,
+    ProviderUnavailable,
     _readable_provider_detail,
     configured_provider,
     llm_is_configured,

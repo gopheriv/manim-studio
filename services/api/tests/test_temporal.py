@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import unittest
-from pathlib import Path
+
+from catalog_fixture_utils import execute_construct_without_render
 
 from app.compiler import compile_graph, compile_ir
 from app.ir import AnimationSceneIR, migrate_editor_scene
 from app.schemas import GraphRequest
-from catalog_fixture_utils import execute_construct_without_render
 
 
 def motion(actions: list[tuple[str, str, float, float, str]]) -> GraphRequest:

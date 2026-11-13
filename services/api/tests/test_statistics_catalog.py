@@ -3,10 +3,11 @@ from __future__ import annotations
 import importlib.util
 import unittest
 
+from catalog_fixture_utils import execute_construct_without_render, object_fixture
+
 from app.compiler import compile_graph
 from app.registry import COMPONENT_BY_ID
 from app.validator import validate_graph
-from catalog_fixture_utils import execute_construct_without_render, object_fixture
 
 
 class StatisticsCatalogTests(unittest.TestCase):

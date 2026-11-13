@@ -31,6 +31,7 @@ import { LogsPanel } from './components/dock/LogsPanel';
 
 const DOCK_TABS = ['Timeline', 'History', 'Assets', 'Code', 'AI Search', 'Logs'] as const;
 const EMPTY_SCENES: SceneDocument[] = [];
+const EMPTY_ISSUES: ValidationIssue[] = [];
 type DockTab = typeof DOCK_TABS[number];
 type ParabolaLesson = { projectId: string; shiftNodeId: string; baselineShiftY: number; step: 'select-shift' | 'change-shift' | 'preview' | 'export' | 'complete' };
 type DiagnosticFocus = { identity: SceneRevisionIdentity; issue: ValidationIssue };
@@ -184,7 +185,7 @@ function StudioWorkspace() {
   const currentOutputKey = sceneOutputKey({ projectId: currentProject?.id ?? activeDraftKeyRef.current ?? 'unsaved', sceneId: currentSceneId });
   const currentOutput = sceneOutputs[currentOutputKey];
   const compiledCode = currentOutput?.compiledCode ?? '';
-  const compileIssues = currentOutput?.compileIssues ?? [];
+  const compileIssues = currentOutput?.compileIssues ?? EMPTY_ISSUES;
   const job = currentOutput?.job ?? null;
   const renderActive = job?.status === 'queued' || job?.status === 'running';
   const currentGraph = useMemo(() => apiGraph(nodes, edges), [nodes, edges]);

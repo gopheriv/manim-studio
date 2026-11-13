@@ -14,9 +14,8 @@ API_ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(API_ROOT))
 
-from app.retrieval.knowledge import KnowledgeIndex, _example_records, _installed_api_records, _records_from_seed, _registry_records
 from app.registry import COMPONENT_BY_ID
-
+from app.retrieval.knowledge import KnowledgeIndex, _example_records, _installed_api_records, _records_from_seed, _registry_records
 
 FIXTURES = API_ROOT / "tests" / "fixtures"
 CUTOFFS = (1, 5, 10)

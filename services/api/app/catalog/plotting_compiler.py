@@ -5,7 +5,7 @@ import copy
 import math
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _input_id, _num, _var
+from .emit import ObjectEmitter, _color, _input_id, _num, _var
 
 
 def _expression(source: str, *, from_name: str | None = None, to_name: str | None = None) -> str:
@@ -120,7 +120,9 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         return f"{axes}.plot(lambda x: {series}, x_range=[{_num(p['x_min'])}, {_num(p['x_max'])}], color={_color(p['color'])})"
 
     def implicit_curve(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
-        axes, expr = _axes(i), _expression(p["expression"])
+        # TODO(axes): ImplicitFunction ignores the connected axes; Axes.plot_implicit_curve would align it.
+        _axes(i)
+        expr = _expression(p["expression"])
         return (f"ImplicitFunction(lambda x, y: {expr}, x_range=[{_num(p['x_min'])}, {_num(p['x_max'])}], "
                 f"y_range=[{_num(p['y_min'])}, {_num(p['y_max'])}], max_quads=700, color={_color(p['color'])})")
 
@@ -228,7 +230,6 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         )
 
     def stream_lines(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
-        u, v = _expression(p["u_expression"]), _expression(p["v_expression"])
         u_at_p = _expression(_expression(p["u_expression"], from_name="x", to_name="p[0]"), from_name="y", to_name="p[1]")
         v_at_p = _expression(_expression(p["v_expression"], from_name="x", to_name="p[0]"), from_name="y", to_name="p[1]")
         return (f"StreamLines(lambda p: np.array([{u_at_p}, {v_at_p}, 0.0]), "

@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from fractions import Fraction
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Any
@@ -14,9 +14,8 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from ..analytic_motion import build_analytic_path
-from .matrix import matrix_finding
 from ..schemas import MathFinding, SymbolicClaim, TangentClaim, ValidationIssue
-
+from .matrix import matrix_finding
 
 _CLAIMS = TypeAdapter(list[SymbolicClaim | TangentClaim])
 _FINDINGS = TypeAdapter(list[MathFinding])
@@ -105,7 +104,7 @@ def _point_finding(point: dict[str, Any], reference_kind: str, reference: dict[s
 
 def _force_finding(sources: dict[str, str], definitions: dict[str, dict[str, Any]],
                    parameters: dict[str, dict[str, Any]], incoming: dict[tuple[str, str], list[str]]) -> MathFinding:
-    @lru_cache(maxsize=None)
+    @cache
     def vector(node_id: str) -> tuple[Fraction, Fraction] | None:
         kind = definitions[node_id]["kind"]
         values = parameters[node_id]

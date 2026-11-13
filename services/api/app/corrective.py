@@ -7,12 +7,20 @@ from typing import Any
 from uuid import uuid4
 
 from .graph_patches import InvalidPatch
-from .retrieval.knowledge import KnowledgeIndex, installed_manim_version
-from .retrieval.dependencies import component_dependencies, supports_manim
 from .registry import COMPONENT_BY_ID, missing_port_capabilities
-from .schemas import (CompileResult, GeneratedParameter, GraphEdge, GraphNode, GraphRequest, NodeGraph,
-                      RepairEdits, TimelineEvent, ValidationIssue)
-
+from .retrieval.dependencies import component_dependencies, supports_manim
+from .retrieval.knowledge import KnowledgeIndex, installed_manim_version
+from .schemas import (
+    CompileResult,
+    GeneratedParameter,
+    GraphEdge,
+    GraphNode,
+    GraphRequest,
+    NodeGraph,
+    RepairEdits,
+    TimelineEvent,
+    ValidationIssue,
+)
 
 _REPLACEABLE = {"component.unknown", "generation.component_not_retrieved"}
 _REMOVABLE_EVENTS = {"timeline.missing_node", "timeline.not_animation", "timeline.grouped_child", "timeline.duplicate_event"}

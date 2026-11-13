@@ -11,7 +11,6 @@ from uuid import uuid4
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-
 # Uvicorn sends these records to its error-log stream. Celery workers use
 # their own root log handler when Uvicorn is absent.
 logger = logging.getLogger("uvicorn.error.manim_studio")

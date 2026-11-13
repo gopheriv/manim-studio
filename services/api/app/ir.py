@@ -9,12 +9,12 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field, JsonValue
 
-from .verification.math import symbolic_claim
 from .registry import COMPONENT_BY_ID
 from .schemas import GraphEdge, GraphNode, GraphRequest, NodeGraph, SceneConfig, StrictModel, SymbolicClaim, TimelineEvent, ValidationIssue
 from .telemetry import stage
 from .temporal import EventAccess, event_end, stable_event_ids
 from .validator import ValidationOutcome, validate_graph
+from .verification.math import symbolic_claim
 
 
 class IRModel(StrictModel):

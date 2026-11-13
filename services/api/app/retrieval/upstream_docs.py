@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import http.client
 import html.parser
+import http.client
 import json
 import logging
 import os
@@ -12,15 +12,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from uuid import uuid4
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from uuid import uuid4
 
-from ..registry import COMPONENTS, COMPONENT_BY_ID
-
+from ..registry import COMPONENT_BY_ID, COMPONENTS
 
 _LOGGER = logging.getLogger(__name__)
 _DOCS_HOST = "docs.manim.community"
@@ -359,7 +359,7 @@ def load_upstream_api_records(
             page_objects.setdefault(page, []).append(item)
     pages = sorted(page_objects)
     selected_pages = pages[:max_pages]
-    indexed_at = retrieved_at or datetime.now(timezone.utc).date().isoformat()
+    indexed_at = retrieved_at or datetime.now(UTC).date().isoformat()
     component_ids_by_page = _component_ids_by_page(objects)
     records: list[dict[str, Any]] = []
     failed_pages: list[str] = []
@@ -458,7 +458,7 @@ def save_upstream_docs_cache(result: UpstreamDocsLoadResult) -> Path:
     payload = {
         "schemaVersion": "1.0.0",
         "version": result.version,
-        "retrievedAt": datetime.now(timezone.utc).date().isoformat(),
+        "retrievedAt": datetime.now(UTC).date().isoformat(),
         "pagesDiscovered": result.pages_discovered,
         "pagesFetched": result.pages_fetched,
         "pagesFailed": result.pages_failed,

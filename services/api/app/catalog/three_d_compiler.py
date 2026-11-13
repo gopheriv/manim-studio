@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _input_id, _num, _var
+from .emit import ObjectEmitter, _color, _input_id, _num, _var
 from .plotting_compiler import _expression
 
 

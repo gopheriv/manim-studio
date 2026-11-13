@@ -12,8 +12,21 @@ from pydantic import Field, JsonValue
 
 from .compiler import compile_analysis
 from .ir import migrate_editor_scene
-from .schemas import (ComponentSearchResult, GraphEdge, GraphNode, GraphRequest, MathFinding, NodeGraph,
-                      ProjectDocument, RetrievalEvidence, SceneConfig, SceneDocument, StrictModel, TimelineEvent, ValidationIssue)
+from .schemas import (
+    ComponentSearchResult,
+    GraphEdge,
+    GraphNode,
+    GraphRequest,
+    MathFinding,
+    NodeGraph,
+    ProjectDocument,
+    RetrievalEvidence,
+    SceneConfig,
+    SceneDocument,
+    StrictModel,
+    TimelineEvent,
+    ValidationIssue,
+)
 from .visual.contract import FrameSample, VisualFinding
 
 

@@ -9,8 +9,8 @@ import sympy as sp
 from pydantic import TypeAdapter
 from sympy.calculus.util import continuous_domain
 
-from .safe_expression import InvalidExpression, parse_expression
 from ..schemas import MathFinding, SymbolicClaim, TangentClaim
+from .safe_expression import InvalidExpression, parse_expression
 
 
 class Unsupported(ValueError):

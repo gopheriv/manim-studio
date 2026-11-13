@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Literal
 from uuid import uuid4
@@ -23,7 +23,6 @@ from ..models import RenderJobRecord
 from ..render_identity import ArtifactManifest
 from ..schemas import StrictModel
 from .contract import FrameSample, VisualReport
-
 
 MAX_FRAMES = 4
 MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
@@ -206,7 +205,7 @@ def _run_provider(settings: tuple[VisionProviderName, str], objective: str, mani
             raise ProviderUnavailable("Vision review returned a finding without a valid frame or block reference.")
         findings.append(VisionFinding(**item.model_dump(by_alias=True), time=by_id[item.frame_id].time))
     return VisionReview(jobId=manifest.job_id, irDigest=report.ir_digest, artifactSha256=manifest.verification.sha256,
-                        provider=provider_name, model=model, objective=objective, reviewedAt=datetime.now(timezone.utc),
+                        provider=provider_name, model=model, objective=objective, reviewedAt=datetime.now(UTC),
                         status=result.status, frames=frames, issues=findings)
 
 

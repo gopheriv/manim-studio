@@ -23,12 +23,11 @@ from fastapi.testclient import TestClient
 
 from app.compiler import compile_graph
 from app.graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, apply_graph_patch
-from app.verification.math import verify_symbolic_claims
 from app.registry import COMPONENT_BY_ID
-from app.schemas import GraphNode, RenderJobResponse, SymbolicClaim
 from app.render_identity import ArtifactManifest
+from app.schemas import GraphNode, RenderJobResponse, SymbolicClaim
 from app.telemetry import logger
-
+from app.verification.math import verify_symbolic_claims
 
 DATASET = API_ROOT / "tests" / "fixtures" / "generation_eval.json"
 REPAIR_DATASET = DATASET.with_name("repair_eval.json")

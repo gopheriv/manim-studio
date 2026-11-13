@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -71,8 +71,8 @@ class SceneDocument(StrictModel):
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
     renderer_config: SceneConfig = Field(default_factory=SceneConfig, alias="rendererConfig")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), alias="createdAt")
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), alias="updatedAt")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="createdAt")
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="updatedAt")
 
     @field_validator("name")
     @classmethod
@@ -160,8 +160,8 @@ class ProjectDocument(StrictModel):
     active_scene_id: str | None = Field(default=None, alias="activeSceneId")
     assets: list[ProjectAsset] = Field(default_factory=list, max_length=1000)
     source_version: str = Field(default="1.0.0", alias="sourceVersion", max_length=40)
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), alias="createdAt")
-    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), alias="updatedAt")
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="createdAt")
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="updatedAt")
 
     @field_validator("name")
     @classmethod

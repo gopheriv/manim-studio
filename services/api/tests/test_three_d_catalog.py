@@ -3,10 +3,11 @@ from __future__ import annotations
 import importlib.util
 import unittest
 
+from catalog_fixture_utils import execute_construct_without_render, object_fixture
+
 from app.compiler import compile_graph
 from app.registry import COMPONENT_BY_ID
 from app.schemas import NodeGraph, SceneConfig, TimelineEvent
-from catalog_fixture_utils import execute_construct_without_render, object_fixture
 
 
 def three_d_point_fixture() -> tuple[NodeGraph, list[TimelineEvent], SceneConfig]:
@@ -58,6 +59,7 @@ class ThreeDCatalogTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("manim"), "ManimCE is required")
     def test_camera_move_schedules_in_a_three_d_scene_and_changes_view_angle(self) -> None:
         import math
+
         from manim import ThreeDScene
 
         graph, timeline, config = three_d_point_fixture()

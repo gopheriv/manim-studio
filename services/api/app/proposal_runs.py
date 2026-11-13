@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 from uuid import uuid4
@@ -19,7 +19,6 @@ from .db import session_scope
 from .graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, PatchConflict, editor_revision
 from .models import ProposalRunRecord
 from .schemas import RenderJobResponse, StrictModel
-
 
 ActivePhase = Literal["created", "retrieving", "proposing", "validating", "repairing"]
 StopStatus = Literal["cancelled", "superseded"]
@@ -77,11 +76,11 @@ class StopProposalRun(StrictModel):
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def _expire(session, run_id: str, now: datetime) -> None:

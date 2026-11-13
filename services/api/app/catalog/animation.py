@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..registry import _node, _p, _port
-
+from .builders import _node, _p, _port
 
 ANIMATION_GROUP_KINDS = {"animation_group", "animation_succession", "animation_lagged_start"}
 _STEPS = [_port("steps", "Animations · in wire order", "animation", required=True, multiple=True,

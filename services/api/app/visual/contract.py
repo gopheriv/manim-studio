@@ -7,7 +7,6 @@ from pydantic import Field
 
 from ..schemas import StrictModel
 
-
 VisualStatus = Literal["complete", "findings", "partial", "not_run"]
 FrameSide = Literal["left", "right", "top", "bottom"]
 

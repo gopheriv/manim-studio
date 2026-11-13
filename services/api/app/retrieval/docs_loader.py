@@ -4,12 +4,11 @@ import importlib
 import importlib.metadata
 import inspect
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import ModuleType
 from typing import Any
 
 from ..registry import COMPONENTS
-
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
 
@@ -79,7 +78,7 @@ def load_installed_api_records(
     manim_version = version or _installed_version()
     if not manim_version:
         return []
-    indexed_at = retrieved_at or datetime.now(timezone.utc).date().isoformat()
+    indexed_at = retrieved_at or datetime.now(UTC).date().isoformat()
     records: list[dict[str, Any]] = []
     for component in target_components:
         component_id = component["id"]

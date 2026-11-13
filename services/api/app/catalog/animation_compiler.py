@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from .compiler import _color, _input_id, _num, _var
+from .emit import _color, _input_id, _num, _var
 from .plotting_compiler import _expression
-
 
 MOTION_INTRODUCERS = {"motion_draw_border_then_fill", "motion_spin_in", "motion_grow_arrow"}
 MOTION_TARGETS = {"motion_fade_transform", "motion_transform_from_copy", "motion_transform_matching_shapes", "motion_move_to_target"}

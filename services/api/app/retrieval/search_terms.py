@@ -14,7 +14,6 @@ import snowballstemmer
 
 from ..registry import COMPONENT_BY_ID
 
-
 _TOKEN_RE = re.compile(r"[a-zа-яё0-9]+")
 _CYRILLIC_RE = re.compile(r"[а-яё]")
 _QUALIFIED_ID = re.compile(r"([a-z][a-z0-9_]*)\.\w+")

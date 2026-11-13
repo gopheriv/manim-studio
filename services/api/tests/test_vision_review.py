@@ -5,7 +5,7 @@ import hashlib
 import io
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Event
 from uuid import uuid4
 
@@ -18,8 +18,8 @@ from app.db import session_scope
 from app.main import app
 from app.models import RenderJobRecord
 from app.render_identity import ArtifactManifest
-from app.visual.vision_review import select_frames
 from app.visual.contract import FrameSample, VisualFinding, VisualReport
+from app.visual.vision_review import select_frames
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def export(tmp_path, monkeypatch):
             video.mux(stream.encode(frame))
         video.mux(stream.encode())
     artifact = path.read_bytes()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     manifest = ArtifactManifest.model_validate({
         "jobId": str(uuid4()), "artifact": str(path), "startedAt": now, "completedAt": now,
         "environmentStable": True, "identity": {

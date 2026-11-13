@@ -5,13 +5,13 @@ import ast
 from collections import defaultdict
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from app.compiler import compile_graph, compile_ir
 from app.graph_patches import PatchApplication, PatchConflict, apply_graph_patch, propose_patch
 from app.ir import AnimationSceneIR, migrate_editor_scene, to_editor_scene
 from app.schemas import GraphEdge, GraphNode, GraphRequest, NodeGraph, Position
-
 
 PROPERTY_SETTINGS = settings(max_examples=60, derandomize=True, deadline=None)
 

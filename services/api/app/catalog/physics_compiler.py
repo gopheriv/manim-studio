@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _input_id, _num, _var, _vector
-
+from .emit import ObjectEmitter, _color, _input_id, _num, _var, _vector
 
 PHYSICS_PREAMBLE = r'''
 def _physics_vector(origin, vector, color):

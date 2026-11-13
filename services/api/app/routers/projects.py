@@ -4,7 +4,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -60,7 +60,7 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
     updated = ProjectDocument.model_validate({
         **project_data,
         "assets": [asset.model_dump(by_alias=True) for asset in existing.assets],
-        "updatedAt": datetime.now(timezone.utc),
+        "updatedAt": datetime.now(UTC),
     })
     return save_project(updated)
 
@@ -94,7 +94,7 @@ def create_project_scene(project_id: str, request: CreateSceneRequest) -> SceneD
     project = get_project(parse_project_id(project_id))
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     scene = SceneDocument(name=request.name, createdAt=now, updatedAt=now)
     project.scenes.append(scene)
     project.active_scene_id = scene.id
@@ -129,7 +129,7 @@ def update_project_scene(project_id: str, scene_id: str, scene: SceneDocument) -
     index = next((index for index, item in enumerate(project.scenes) if item.id == canonical_scene_id), None)
     if index is None:
         raise HTTPException(status_code=404, detail="Scene not found")
-    updated = scene.model_copy(update={"updated_at": datetime.now(timezone.utc)})
+    updated = scene.model_copy(update={"updated_at": datetime.now(UTC)})
     project.scenes[index] = updated
     if project.active_scene_id == canonical_scene_id:
         project.graph = updated.graph
@@ -158,7 +158,7 @@ def delete_project_scene(project_id: str, scene_id: str) -> Response:
         project.graph = active.graph
         project.timeline = active.timeline
         project.scene = active.renderer_config
-    project.updated_at = datetime.now(timezone.utc)
+    project.updated_at = datetime.now(UTC)
     save_project(project)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -207,7 +207,7 @@ def upload_project_asset(project_id: str, file: UploadFile = File(...)) -> Proje
 
     asset = ProjectAsset(id=asset_id, name=filename, mediaType=media_type, location=location, sizeBytes=size_bytes)
     project.assets.append(asset)
-    project.updated_at = datetime.now(timezone.utc)
+    project.updated_at = datetime.now(UTC)
     save_project(project)
     return asset
 
@@ -264,7 +264,7 @@ def delete_project_asset(project_id: str, asset_id: str) -> Response:
     except Exception as error:
         raise HTTPException(status_code=502, detail="Artifact storage could not delete the asset") from error
     project.assets = [item for item in project.assets if item.id != canonical_asset_id]
-    project.updated_at = datetime.now(timezone.utc)
+    project.updated_at = datetime.now(UTC)
     save_project(project)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

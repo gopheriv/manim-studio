@@ -11,7 +11,6 @@ from ..ir import AnimationSceneIR
 from ..registry import COMPONENT_BY_ID
 from .contract import NativeLabel, NativeLabelFrame, NativeLabelTrace, VisualFinding
 
-
 ANNOTATION_KINDS = {
     "text", "formula", "math_terms", "text_arrow_annotation", "text_axis_labels", "text_brace_label",
     "text_bullet_list", "text_callout", "text_caption", "text_code", "text_coordinate_label", "text_decimal_number",

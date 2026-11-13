@@ -13,7 +13,6 @@ from queue import Queue
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-
 REPO = Path(__file__).resolve().parents[3]
 SMOKE_OVERRIDE = """services:
   api:

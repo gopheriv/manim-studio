@@ -14,7 +14,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -22,19 +22,38 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+
 from .artifact_storage import ArtifactStore, create_artifact_store
 from .compiler import _var
 from .db import session_scope
 from .engine import get_engine
 from .ir import AnimationSceneIR
 from .models import RenderJobRecord, RenderSubmissionRecord
-from .render_cache import atomic_json, cache_lock, cached_artifact, prune_cache
-from .render_identity import ArtifactManifest, VideoVerification, capture_environment, render_identity, renderer_environment, verify_profile, verify_video
-from .schemas import (ActiveRenderStage, NodeGraph, RenderJobResponse, RenderRequest, RenderStage,
-                      SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue)
-from .storage import data_root
-from .telemetry import elapsed_ms, record as record_telemetry, stage
 from .proposal_runs import link_candidate_render
+from .render_cache import atomic_json, cache_lock, cached_artifact, prune_cache
+from .render_identity import (
+    ArtifactManifest,
+    VideoVerification,
+    capture_environment,
+    render_identity,
+    renderer_environment,
+    verify_profile,
+    verify_video,
+)
+from .schemas import (
+    ActiveRenderStage,
+    NodeGraph,
+    RenderJobResponse,
+    RenderRequest,
+    RenderStage,
+    SceneConfig,
+    SourceMapEntry,
+    TimelineEvent,
+    ValidationIssue,
+)
+from .storage import data_root
+from .telemetry import elapsed_ms, stage
+from .telemetry import record as record_telemetry
 from .visual.contract import VisualReport, VisualStatus
 
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
@@ -56,7 +75,7 @@ class CandidateRenderBudgetExceeded(TimeoutError):
 def _candidate_budget_remaining(deadline: datetime | None, default: float) -> float:
     if deadline is None:
         return default
-    remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+    remaining = (deadline - datetime.now(UTC)).total_seconds()
     if remaining <= 0:
         raise CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
     return min(remaining, default)
@@ -209,7 +228,7 @@ class RenderManager:
                 if video is None:
                     entry.mkdir(parents=True, exist_ok=True)
                     video = entry / f"output-{uuid4().hex}.mp4"
-                    started_at = datetime.now(timezone.utc)
+                    started_at = datetime.now(UTC)
                     with stage("preview_native_render"):
                         self._render_preview_video(code, video, entry, source_map=source_map,
                                                    reuse_native=identity.environment.cacheable)
@@ -217,7 +236,7 @@ class RenderManager:
                     verify_profile(verification, identity.render_profile)
                     environment_after = capture_environment(code)
                     manifest = ArtifactManifest(
-                        identity=identity, startedAt=started_at, completedAt=datetime.now(timezone.utc),
+                        identity=identity, startedAt=started_at, completedAt=datetime.now(UTC),
                         artifact=video.name, verification=verification,
                         environmentStable=environment_after == identity.environment,
                         diagnostics=identity.environment.findings + environment_after.findings,
@@ -296,7 +315,7 @@ class RenderManager:
         environment = self._renderer_environment()
 
         def extract(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.run(prefix + arguments + output, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            return subprocess.run(prefix + arguments + output, capture_output=True,
                                   env=environment, timeout=self.timeout_seconds, check=False)
 
         try:
@@ -377,7 +396,7 @@ class RenderManager:
                proposal_run_id: str | None = None) -> RenderJob:
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         job = RenderJob(id=str(uuid4()), status="queued", created_at=now, updated_at=now,
                         project_id=project_id, scene_id=scene_id, revision=revision, scene_name=scene_name)
         job_dir = self._job_dir(job.id)
@@ -465,8 +484,8 @@ class RenderManager:
                 if metadata.get("dispatchConfirmed"):
                     return
                 attempts = metadata.get("dispatchAttempts", 0)
-                now = datetime.now(timezone.utc)
-                updated_at = record.updated_at if record.updated_at.tzinfo else record.updated_at.replace(tzinfo=timezone.utc)
+                now = datetime.now(UTC)
+                updated_at = record.updated_at if record.updated_at.tzinfo else record.updated_at.replace(tzinfo=UTC)
                 if attempts and now - updated_at < timedelta(seconds=2 ** attempts):
                     return
             try:
@@ -478,7 +497,7 @@ class RenderManager:
                 with session_scope() as session:
                     session.execute(update(RenderJobRecord).where(RenderJobRecord.id == job_id,
                         RenderJobRecord.status == "queued", RenderJobRecord.cancel_requested.is_(False)).values(
-                        request_data={**metadata, "dispatchAttempts": attempts}, updated_at=datetime.now(timezone.utc),
+                        request_data={**metadata, "dispatchAttempts": attempts}, updated_at=datetime.now(UTC),
                         status="failed" if exhausted else "queued", message=("The render queue could not be reached after several attempts."
                             if exhausted else "Waiting to reconnect to the render queue.")))
                 return
@@ -558,7 +577,7 @@ class RenderManager:
                 return
             attempts = record.request_data.get("renderAttempts", 1)
             deadline = record.request_data.get("renderBudgetDeadline")
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             budget_expired = deadline is not None and datetime.fromisoformat(deadline) <= now
             exhausted = attempts >= _MAX_RENDER_ATTEMPTS or budget_expired
             values: dict[str, Any] = {
@@ -620,10 +639,10 @@ class RenderManager:
             if record is None:
                 return None
             deadline = record.request_data.get("renderBudgetDeadline")
-            if status == "succeeded" and deadline and datetime.fromisoformat(deadline) <= datetime.now(timezone.utc):
+            if status == "succeeded" and deadline and datetime.fromisoformat(deadline) <= datetime.now(UTC):
                 status, message, manifest = "failed", _CANDIDATE_BUDGET_MESSAGE, None
                 diagnostics = [_candidate_budget_issue()]
-            values: dict[str, Any] = {"status": status, "message": message, "updated_at": datetime.now(timezone.utc)}
+            values: dict[str, Any] = {"status": status, "message": message, "updated_at": datetime.now(UTC)}
             if diagnostics:
                 values["request_data"] = {**record.request_data,
                     "diagnostics": [issue.model_dump(by_alias=True, mode="json") for issue in diagnostics]}
@@ -645,7 +664,7 @@ class RenderManager:
             if record is None or record.status not in {"queued", "running"} or record.cancel_requested:
                 return None
             attempts = record.request_data.get("renderAttempts", 1 if record.status == "running" else 0)
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             metadata = dict(record.request_data)
             budget = metadata.get("renderBudgetSeconds")
             deadline = metadata.get("renderBudgetDeadline")
@@ -687,8 +706,8 @@ class RenderManager:
         deadline = job.budget_deadline
         queue_delay_ms = None
         if job.attempt == 1:
-            created_at = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=timezone.utc)
-            queue_delay_ms = max(0, round((datetime.now(timezone.utc) - created_at).total_seconds() * 1000))
+            created_at = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=UTC)
+            queue_delay_ms = max(0, round((datetime.now(UTC) - created_at).total_seconds() * 1000))
         record_telemetry("render_started", job_id=job_id, attempt=job.attempt, queue_delay_ms=queue_delay_ms)
         final_job: RenderJob | None = job
         error_type = None
@@ -708,7 +727,7 @@ class RenderManager:
                                        compiler=metadata.get("compilerVersion"), profile=metadata.get("renderProfile"))
             command = self._frame_capture_command(command, job_dir, media_dir, identity.ir_digest, identity.render_profile)
             _candidate_budget_remaining(deadline, self.timeout_seconds)
-            started_at = datetime.now(timezone.utc)
+            started_at = datetime.now(UTC)
             if active.cancelled.is_set() or self._cancel_requested(job_id):
                 final_job = self._set_status(job_id, "cancelled", "Render cancelled during preparation.")
                 return
@@ -793,7 +812,7 @@ class RenderManager:
                 manifest = ArtifactManifest(
                     jobId=job_id, projectId=metadata.get("irProjectId", metadata.get("projectId", job.project_id)),
                     sceneId=job.scene_id, revision=job.revision,
-                    identity=identity, startedAt=started_at, completedAt=datetime.now(timezone.utc),
+                    identity=identity, startedAt=started_at, completedAt=datetime.now(UTC),
                     artifact=artifact_location, verification=verification,
                     environmentStable=identity.environment == environment_after,
                     diagnostics=identity.environment.findings + environment_after.findings,
@@ -808,7 +827,7 @@ class RenderManager:
         except Exception as error:  # The job record reports the failure; the API worker remains available.
             error_type = type(error).__name__
             if isinstance(error, CandidateRenderBudgetExceeded) or (
-                deadline is not None and datetime.now(timezone.utc) >= deadline
+                deadline is not None and datetime.now(UTC) >= deadline
             ):
                 error = CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
                 error_type = type(error).__name__
@@ -851,9 +870,9 @@ class RenderManager:
         if not ir_digest or not source.is_file():
             return without_capture
         try:
+            from .visual.assessment import sample_plan
             from .visual.labels import annotation_nodes
             from .visual.layout import MAX_LAYOUT_OBJECTS, layout_nodes
-            from .visual.assessment import sample_plan
 
             ir = AnimationSceneIR.model_validate_json(source.read_bytes())
             if ir.digest() != ir_digest or ir.backend.scene_class != "Scene":
@@ -982,7 +1001,7 @@ class RenderManager:
             with session_scope() as session:
                 changed = session.execute(update(RenderJobRecord).where(RenderJobRecord.id == job_id,
                     RenderJobRecord.status.in_(("queued", "running"))).values(cancel_requested=True, status="cancelled",
-                    message="Cancellation requested.", updated_at=datetime.now(timezone.utc))).rowcount
+                    message="Cancellation requested.", updated_at=datetime.now(UTC))).rowcount
                 record = session.get(RenderJobRecord, job_id)
                 if record is None:
                     return None

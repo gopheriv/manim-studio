@@ -11,7 +11,6 @@ from ..scene_evaluator import evaluate_scene
 from ..temporal import event_end
 from .contract import NativeLabelFrame, VisualFinding
 
-
 MAX_LAYOUT_OBJECTS = 32
 _PRIMITIVES = {"circle", "dot", "ellipse", "line", "polygon", "rectangle", "square"}
 _FRAMING_KINDS = _PRIMITIVES | {"arrow", "vector", "triangle", "arc", "regular_polygon"}

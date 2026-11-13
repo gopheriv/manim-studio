@@ -4,14 +4,15 @@ import ast
 import importlib.util
 import unittest
 
-from app.compiler import compile_graph
-from app.catalog.animation import ANIMATION_GROUP_KINDS
-from app.registry import COMPONENTS, COMPONENT_BY_ID, qualifying_component_count
-from app.schemas import NodeGraph, SceneConfig, TimelineEvent
-from app.validator import validate_graph
 from catalog_fixture_utils import execute_construct_without_render, object_fixture
 from test_animation_catalog import grouped_fixture
 from test_reactive_catalog import composed_fixture
+
+from app.catalog.animation import ANIMATION_GROUP_KINDS
+from app.compiler import compile_graph
+from app.registry import COMPONENT_BY_ID, COMPONENTS, qualifying_component_count
+from app.schemas import NodeGraph, SceneConfig, TimelineEvent
+from app.validator import validate_graph
 
 
 def graph(nodes: list[dict], edges: list[dict] | None = None) -> NodeGraph:

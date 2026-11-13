@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from .registry import COMPONENT_BY_ID
@@ -38,7 +38,7 @@ def build_analytic_path(node_id: str, kinds: dict[str, str], parameters: dict[st
     p = parameters[node_id]
     kind = kinds[node_id]
 
-    @lru_cache(maxsize=None)
+    @cache
     def vector(source: str) -> tuple[float, float]:
         values = parameters[source]
         source_kind = kinds[source]

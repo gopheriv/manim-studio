@@ -6,17 +6,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from catalog_fixture_utils import execute_construct_without_render
 from fastapi.testclient import TestClient
 
 from app.compiler import compile_graph, compile_ir
 from app.graph_patches import InvalidPatch, PatchApplication, apply_graph_patch, propose_patch
 from app.ir import AnimationSceneIR, migrate_editor_scene
 from app.main import app
-from app.verification.matrix import matrix_finding
-from app.verification.math import verify_symbolic_claims
 from app.scene_evaluator import evaluate_scene
 from app.schemas import GraphRequest, ProjectDocument, SymbolicClaim
-from catalog_fixture_utils import execute_construct_without_render
+from app.verification.math import verify_symbolic_claims
+from app.verification.matrix import matrix_finding
 
 
 def claim(expression: str, expected: str, **settings) -> SymbolicClaim:
@@ -145,7 +145,7 @@ class MathVerificationTests(unittest.TestCase):
                 self.assertLess(math.dist(dot.position, expected), 1e-6)
                 observed = []
 
-                def sample(scene):
+                def sample(scene, observed=observed):
                     observed.append(next(item.get_center()[:2] for item in scene.mobjects if isinstance(item, Dot)))
 
                 execute_construct_without_render(result.code, sample=sample)

@@ -11,7 +11,6 @@ from manim import AnimationGroup, DecimalNumber, MarkupText, MathTex, Paragraph,
 from manim.__main__ import main as manim_cli
 from manim.renderer.cairo_renderer import CairoRenderer
 
-
 LABEL_TYPES = (DecimalNumber, MarkupText, MathTex, Paragraph, Text)
 MAX_LABELS = 64
 MAX_LAYOUT_POINTS = 16_384

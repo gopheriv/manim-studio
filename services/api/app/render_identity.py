@@ -1,9 +1,9 @@
 """Conservative render dependencies and durable artifact provenance."""
 from __future__ import annotations
 
-import hashlib
 import ast
 import configparser
+import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -22,8 +22,9 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from .resource_fingerprints import content_hash, resource_group
+from .resource_fingerprints import resource_hashes as _hash_files  # noqa: F401  (re-exported for tests)
 from .schemas import StrictModel, preset_pixel_dimensions
-from .resource_fingerprints import content_hash, resource_group, resource_hashes as _hash_files
 from .visual.contract import VisualReport
 
 

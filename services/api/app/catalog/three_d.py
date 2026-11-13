@@ -3,8 +3,7 @@ from __future__ import annotations
 from math import dist
 from typing import Any
 
-from ..registry import COLOR, _node, _p, _port
-
+from .builders import COLOR, _node, _p, _port
 
 AXES_3D_INPUT = [_port("axes", "3D Axes", "mobject", required=True, requires_capabilities=["three_dimensional_axes"])]
 _POSITION = _p("vector3", [1, 1, 1], min_value=-10, max_value=10)

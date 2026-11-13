@@ -11,11 +11,23 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Protocol
 
-from .schemas import (MAX_REPAIR_EDITS, GeneratedGraphAddition, NodeExplanationContent, NodeGraph,
-                      RepairEdits, TimelineEvent, ValidationIssue)
+from .proposal_runs import (
+    exhaust_model_budget_if_spent,
+    model_input_count_required,
+    proposal_checkpoint,
+    record_model_usage,
+    reserve_model_call,
+)
+from .schemas import (
+    MAX_REPAIR_EDITS,
+    GeneratedGraphAddition,
+    NodeExplanationContent,
+    NodeGraph,
+    RepairEdits,
+    TimelineEvent,
+    ValidationIssue,
+)
 from .telemetry import model_usage
-from .proposal_runs import (exhaust_model_budget_if_spent, model_input_count_required, proposal_checkpoint,
-                            record_model_usage, reserve_model_call)
 
 
 class ProviderUnavailable(RuntimeError):

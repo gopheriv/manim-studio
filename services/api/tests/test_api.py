@@ -1,32 +1,31 @@
 from __future__ import annotations
 
-import os
 import io
 import json
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
-from threading import Barrier, Event
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import patch
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from app.artifact_storage import S3ArtifactStore
+from app.db import session_scope
 from app.main import app
 from app.main import render_manager as api_render_manager
-from app.registry import COMPONENTS, COMPONENT_BY_ID
-from app.artifact_storage import S3ArtifactStore
-from app.retrieval.knowledge import KnowledgeIndex, knowledge_index
-from app.db import session_scope
 from app.models import RenderJobRecord
+from app.registry import COMPONENT_BY_ID, COMPONENTS
 from app.rendering import RenderManager
-from app.schemas import GeneratedGraphAddition, RepairEdits, NodeExplanationContent, NodeGraph, ProjectAsset, ProjectDocument, SceneConfig
-from app.storage import save_project
+from app.retrieval.knowledge import KnowledgeIndex, knowledge_index
 from app.retrieval.upstream_docs import UpstreamDocsLoadResult
+from app.schemas import GeneratedGraphAddition, NodeExplanationContent, NodeGraph, ProjectAsset, ProjectDocument, RepairEdits, SceneConfig
+from app.storage import save_project
 
 
 class ApiTests(unittest.TestCase):
@@ -938,7 +937,7 @@ class ApiTests(unittest.TestCase):
 
         def age_retry(job_id):
             with session_scope() as session:
-                session.get(RenderJobRecord, job_id).updated_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+                session.get(RenderJobRecord, job_id).updated_at = datetime.now(UTC) - timedelta(seconds=30)
 
         manager = RenderManager(queue_mode="celery")
         reopened = RenderManager(queue_mode="celery")

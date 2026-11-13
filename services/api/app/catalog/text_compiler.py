@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .compiler import ObjectEmitter, _color, _direction, _input_id, _num, _var, _vector
+from .emit import ObjectEmitter, _color, _direction, _input_id, _num, _var
 
 
 def _text_emitters() -> dict[str, ObjectEmitter]:

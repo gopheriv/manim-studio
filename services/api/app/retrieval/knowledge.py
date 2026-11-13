@@ -12,14 +12,14 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..bundled_examples import examples_directory
-from .embeddings import EmbeddingError, EmbeddingProvider, configured_embedding_provider
+from ..registry import COMPONENT_BY_ID, COMPONENTS
 from .dependencies import component_dependencies, supports_manim
-from ..registry import COMPONENTS, COMPONENT_BY_ID
-from .search_terms import registry_matches, tokens as _tokens, unknown_registry_id
 from .docs_loader import load_installed_api_records
+from .embeddings import EmbeddingError, EmbeddingProvider, configured_embedding_provider
+from .search_terms import registry_matches, unknown_registry_id
+from .search_terms import tokens as _tokens
 from .upstream_docs import load_cached_upstream_docs
 from .vector_store import QdrantVectorStore, VectorStoreError, configured_vector_store
-
 
 _SEED_PATH = Path(__file__).with_name("knowledge_seed.json")
 _LOGGER = logging.getLogger(__name__)

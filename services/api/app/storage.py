@@ -4,15 +4,22 @@ import json
 import os
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import select, update
 
 from .db import database_url, session_scope
-from .graph_patches import (CommittedScenePatch, CommitScenePatch, InvalidPatch, PatchApplication,
-                            PatchConflict, ScenePatchRevision, apply_graph_patch)
+from .graph_patches import (
+    CommitScenePatch,
+    CommittedScenePatch,
+    InvalidPatch,
+    PatchApplication,
+    PatchConflict,
+    ScenePatchRevision,
+    apply_graph_patch,
+)
 from .models import ProjectRecord, ProjectRevisionRecord
 from .proposal_runs import record_proposal_approval
 from .schemas import ProjectDocument, SceneDocument
@@ -160,7 +167,7 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
         if verify is not None:
             verify(application)
         candidate = apply_graph_patch(application)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         next_scene = scene.model_copy(update={"graph": candidate.graph, "timeline": candidate.timeline,
                                               "renderer_config": candidate.scene, "updated_at": now})
         next_project = project.model_copy(update={
@@ -206,7 +213,7 @@ def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatc
             ProjectRevisionRecord.project_id == project_id, ProjectRevisionRecord.scene_id == scene_id,
         ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(30))
         return [ScenePatchRevision(id=row.id, parent_id=row.parent_id, base_revision=row.base_revision,
-                                   ir_digest=row.ir_digest, applied_at=row.applied_at if row.applied_at.tzinfo else row.applied_at.replace(tzinfo=timezone.utc),
+                                   ir_digest=row.ir_digest, applied_at=row.applied_at if row.applied_at.tzinfo else row.applied_at.replace(tzinfo=UTC),
                                    patch=row.patch, scene=row.scene_document) for row in rows]
 
 

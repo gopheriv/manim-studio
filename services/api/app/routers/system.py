@@ -10,8 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..ai import llm_is_configured
 from ..db import database_is_ready
-from ..retrieval.knowledge import knowledge_index
 from ..registry import COMPONENT_BY_ID
+from ..retrieval.knowledge import knowledge_index
 
 router = APIRouter()
 

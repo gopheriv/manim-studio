@@ -1,45 +1,17 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-
-def _num(value: float | int) -> str:
-    return repr(float(value))
-
-
-def _vector(point: list[float] | tuple[float, float]) -> str:
-    return f"np.array([{_num(point[0])}, {_num(point[1])}, 0.0])"
-
-
-def _color(value: str) -> str:
-    return f"ManimColor({value!r})"
-
-
-def _var(node_id: str) -> str:
-    if node_id.isascii() and node_id.isalnum():
-        return f"obj_{node_id}"
-    encoded = "".join(
-        char if char.isascii() and char.isalnum()
-        else "_u_" if char == "_"
-        else f"_x{ord(char):x}_"
-        for char in node_id
-    )
-    return f"obj_{encoded}"
-
-
-def _input_id(inputs: dict[str, str | list[str]], key: str) -> str:
-    value = inputs[key]
-    return value[0] if isinstance(value, list) else value
-
-
-def _direction(name: str) -> str:
-    return {
-        "right": "RIGHT", "left": "LEFT", "up": "UP", "down": "DOWN",
-        "upper_right": "UR", "upper_left": "UL", "lower_right": "DR", "lower_left": "DL",
-    }[name]
-
-
-ObjectEmitter = Callable[[dict[str, Any], dict[str, str | list[str]]], str]
+from .emit import (  # noqa: F401  (re-exported for app.compiler and rendering)
+    ObjectEmitter,
+    _color,
+    _direction,
+    _input_id,
+    _num,
+    _var,
+    _vector,
+)
 
 
 def _geometry_emitters() -> dict[str, ObjectEmitter]:
@@ -216,14 +188,14 @@ def _layout_emitters() -> dict[str, ObjectEmitter]:
 
 GEOMETRY_OBJECT_EMITTERS = _geometry_emitters()
 LAYOUT_OBJECT_EMITTERS = _layout_emitters()
-from .text_compiler import TEXT_OBJECT_EMITTERS
-from .plotting_compiler import PLOTTING_OBJECT_EMITTERS
-from .statistics_compiler import STATISTICS_OBJECT_EMITTERS
-from .network_compiler import NETWORK_OBJECT_EMITTERS
-from .three_d_compiler import THREE_D_OBJECT_EMITTERS
 from .algebra_compiler import ALGEBRA_OBJECT_EMITTERS
-from .reactive_compiler import REACTIVE_OBJECT_EMITTERS
+from .network_compiler import NETWORK_OBJECT_EMITTERS
 from .physics_compiler import PHYSICS_OBJECT_EMITTERS
+from .plotting_compiler import PLOTTING_OBJECT_EMITTERS
+from .reactive_compiler import REACTIVE_OBJECT_EMITTERS
+from .statistics_compiler import STATISTICS_OBJECT_EMITTERS
+from .text_compiler import TEXT_OBJECT_EMITTERS
+from .three_d_compiler import THREE_D_OBJECT_EMITTERS
 
 OBJECT_EMITTERS: dict[str, ObjectEmitter] = {
     **GEOMETRY_OBJECT_EMITTERS, **LAYOUT_OBJECT_EMITTERS, **TEXT_OBJECT_EMITTERS,

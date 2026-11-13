@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..registry import COLOR, _node, _p, _port
+from .builders import COLOR, _node, _p, _port
 
 
 def _text(component_id: str, name: str, description: str, kind: str,
