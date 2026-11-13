@@ -119,6 +119,18 @@ class RenderCacheTests(unittest.TestCase):
             second = render_identity("two", ir_digest="1", compiler="v1", profile={"frameRate": 12})
         self.assertNotEqual(first.cache_key(), second.cache_key())
 
+    def test_compiler_version_fingerprints_modules_in_subpackages(self) -> None:
+        import app.render_identity as identity_module
+
+        root = Path(identity_module.__file__).parent
+        hashed: list[str] = []
+        with patch.object(identity_module, "content_hash", side_effect=lambda path: hashed.append(path.relative_to(root).as_posix()) or "0"):
+            identity_module.compiler_version()
+        self.assertIn("compiler.py", hashed)
+        self.assertIn("catalog/compiler.py", hashed)
+        self.assertIn("catalog/physics_compiler.py", hashed)
+        self.assertFalse(any("__pycache__" in name for name in hashed))
+
     def test_resource_content_changes_invalidate_even_when_size_and_timestamp_match(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             resource = Path(directory) / "font.bin"

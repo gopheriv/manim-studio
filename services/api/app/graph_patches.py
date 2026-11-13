@@ -14,7 +14,7 @@ from .compiler import compile_analysis
 from .ir import migrate_editor_scene
 from .schemas import (ComponentSearchResult, GraphEdge, GraphNode, GraphRequest, MathFinding, NodeGraph,
                       ProjectDocument, RetrievalEvidence, SceneConfig, SceneDocument, StrictModel, TimelineEvent, ValidationIssue)
-from .visual_contract import FrameSample, VisualFinding
+from .visual.contract import FrameSample, VisualFinding
 
 
 class AddNode(StrictModel):

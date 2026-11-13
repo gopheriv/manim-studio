@@ -14,7 +14,7 @@ API_ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(API_ROOT))
 
-from app.knowledge import KnowledgeIndex, _example_records, _installed_api_records, _records_from_seed, _registry_records
+from app.retrieval.knowledge import KnowledgeIndex, _example_records, _installed_api_records, _records_from_seed, _registry_records
 from app.registry import COMPONENT_BY_ID
 
 
@@ -44,7 +44,7 @@ def _dcg(grades: list[int]) -> float:
 def run_benchmark(index: KnowledgeIndex, version: str, cases: list[dict]) -> dict:
     records = {record.id: record for record in index.records}
     rows = []
-    with patch("app.knowledge._configured_semantic_adapters", return_value=None):
+    with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
         for case in cases:
             requested_version = case.get("manimVersion", version)
             started = perf_counter()

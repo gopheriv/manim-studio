@@ -87,7 +87,7 @@ npm run typecheck
 npm run build
 npm run e2e
 cd services/api
-uv run python -m app.catalog_release
+uv run python -m app.catalog.release
 ```
 
 To change a backend dependency, edit `services/api/pyproject.toml` and run `uv lock`. If you need a plain requirements file for another tool, run `uv export --frozen --no-dev -o requirements.txt` from `services/api`.

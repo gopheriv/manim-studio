@@ -6,11 +6,11 @@ from decimal import Decimal
 from typing import Any
 
 from .registry import COMPONENT_BY_ID
-from .catalog_animation import ANIMATION_GROUP_KINDS
-from .catalog_animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS, PROPERTY_ANIMATIONS, SEQUENCE_PREAMBLE, motion_expression
-from .catalog_compiler import OBJECT_EMITTERS
-from .catalog_physics_compiler import PHYSICS_PREAMBLE
-from .catalog_reactive_compiler import REACTIVE_PREAMBLE
+from .catalog.animation import ANIMATION_GROUP_KINDS
+from .catalog.animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS, PROPERTY_ANIMATIONS, SEQUENCE_PREAMBLE, motion_expression
+from .catalog.compiler import OBJECT_EMITTERS
+from .catalog.physics_compiler import PHYSICS_PREAMBLE
+from .catalog.reactive_compiler import REACTIVE_PREAMBLE
 from .ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_imported_ir
 from .schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue
 from .render_identity import compiler_version

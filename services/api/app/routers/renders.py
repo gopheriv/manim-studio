@@ -14,7 +14,7 @@ from ..api_support import parse_project_id, parse_render_id
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
-from ..knowledge import knowledge_index
+from ..retrieval.knowledge import knowledge_index
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderSubmission, RenderSubmissionConflict, job_response
 from ..schemas import (
@@ -23,7 +23,7 @@ from ..schemas import (
 )
 from ..storage import get_project
 from ..telemetry import record
-from ..vision_review import (
+from ..visual.vision_review import (
     VisionArtifactUnavailable,
     VisionReview,
     VisionReviewConflict,
@@ -32,7 +32,7 @@ from ..vision_review import (
     review_state,
     run_review,
 )
-from ..visual_repair import VisualRepairRequest, propose_visual_repair
+from ..visual.repair import VisualRepairRequest, propose_visual_repair
 
 router = APIRouter()
 

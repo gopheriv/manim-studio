@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from app.compiler import compile_graph
 from app.graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, apply_graph_patch
-from app.math_verification import verify_symbolic_claims
+from app.verification.math import verify_symbolic_claims
 from app.registry import COMPONENT_BY_ID
 from app.schemas import GraphNode, RenderJobResponse, SymbolicClaim
 from app.render_identity import ArtifactManifest
@@ -271,7 +271,7 @@ def run(client: TestClient, cases: list[dict], *, render: bool = False, progress
     logger.propagate = False
     logger.addHandler(capture)
     try:
-        with patch("app.knowledge._configured_semantic_adapters", return_value=None):
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
             rows = []
             for case in cases:
                 if progress:

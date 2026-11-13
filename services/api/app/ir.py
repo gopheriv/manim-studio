@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, Field, JsonValue
 
-from .math_verification import symbolic_claim
+from .verification.math import symbolic_claim
 from .registry import COMPONENT_BY_ID
 from .schemas import GraphEdge, GraphNode, GraphRequest, NodeGraph, SceneConfig, StrictModel, SymbolicClaim, TimelineEvent, ValidationIssue
 from .telemetry import stage

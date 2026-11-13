@@ -20,13 +20,13 @@ from app.main import app
 from app.main import render_manager as api_render_manager
 from app.registry import COMPONENTS, COMPONENT_BY_ID
 from app.artifact_storage import S3ArtifactStore
-from app.knowledge import KnowledgeIndex, knowledge_index
+from app.retrieval.knowledge import KnowledgeIndex, knowledge_index
 from app.db import session_scope
 from app.models import RenderJobRecord
 from app.rendering import RenderManager
 from app.schemas import GeneratedGraphAddition, RepairEdits, NodeExplanationContent, NodeGraph, ProjectAsset, ProjectDocument, SceneConfig
 from app.storage import save_project
-from app.upstream_docs import UpstreamDocsLoadResult
+from app.retrieval.upstream_docs import UpstreamDocsLoadResult
 
 
 class ApiTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class ApiTests(unittest.TestCase):
             pages_skipped=1,
         )
         with patch("app.routers.ai.load_upstream_api_records", return_value=result), \
-                patch("app.knowledge.installed_manim_version", return_value="0.21.0"), \
+                patch("app.retrieval.knowledge.installed_manim_version", return_value="0.21.0"), \
                 patch.dict(os.environ, {"OPENAI_API_KEY": "", "MANIM_STUDIO_QDRANT_URL": ""}):
             response = self.client.post("/api/ai/reindex", json={"includeUpstream": True, "maxPages": 10})
 
@@ -473,7 +473,7 @@ class ApiTests(unittest.TestCase):
                 })
 
         with patch("app.routers.ai.configured_provider", return_value=ProjectionProvider()), \
-                patch("app.knowledge._configured_semantic_adapters", return_value=None):
+                patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
             for prompt in ("Drop a perpendicular to resolve a vector in another direction",
                            "Изобрази проекцию вектора на заданное направление"):
                 with self.subTest(prompt=prompt):
@@ -505,7 +505,7 @@ class ApiTests(unittest.TestCase):
         provider = Mock()
         provider.generate.return_value = addition
         with patch("app.routers.ai.knowledge_index", KnowledgeIndex([])), \
-                patch("app.knowledge._configured_semantic_adapters", return_value=None), \
+                patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None), \
                 patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/proposals", json={
                 "mode": "generate", "prompt": "physics.kinematic_path", "graph": {"nodes": [], "edges": []},

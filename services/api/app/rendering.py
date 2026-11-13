@@ -35,7 +35,7 @@ from .schemas import (ActiveRenderStage, NodeGraph, RenderJobResponse, RenderReq
 from .storage import data_root
 from .telemetry import elapsed_ms, record as record_telemetry, stage
 from .proposal_runs import link_candidate_render
-from .visual_contract import VisualReport, VisualStatus
+from .visual.contract import VisualReport, VisualStatus
 
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 _source_map_adapter = TypeAdapter(list[SourceMapEntry])
@@ -851,9 +851,9 @@ class RenderManager:
         if not ir_digest or not source.is_file():
             return without_capture
         try:
-            from .label_assessment import annotation_nodes
-            from .layout_assessment import MAX_LAYOUT_OBJECTS, layout_nodes
-            from .visual_assessment import sample_plan
+            from .visual.labels import annotation_nodes
+            from .visual.layout import MAX_LAYOUT_OBJECTS, layout_nodes
+            from .visual.assessment import sample_plan
 
             ir = AnimationSceneIR.model_validate_json(source.read_bytes())
             if ir.digest() != ir_digest or ir.backend.scene_class != "Scene":
@@ -890,7 +890,7 @@ class RenderManager:
                               "background": profile.get("background", "#101722")}).encode()
         try:
             result = subprocess.run(
-                [sys.executable, "-m", "app.visual_assessment", str(video.resolve()), str(source.resolve())],
+                [sys.executable, "-m", "app.visual.assessment", str(video.resolve()), str(source.resolve())],
                 cwd=Path(__file__).resolve().parents[1], env=self._renderer_environment(),
                 input=payload, capture_output=True, check=True, timeout=min(timeout, self.timeout_seconds),
             )

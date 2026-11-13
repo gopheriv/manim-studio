@@ -24,7 +24,7 @@ from pydantic import Field
 
 from .schemas import StrictModel, preset_pixel_dimensions
 from .resource_fingerprints import content_hash, resource_group, resource_hashes as _hash_files
-from .visual_contract import VisualReport
+from .visual.contract import VisualReport
 
 
 def canonical_hash(value: Any) -> str:
@@ -34,7 +34,9 @@ def canonical_hash(value: Any) -> str:
 
 def compiler_version() -> str:
     root = Path(__file__).parent
-    sources = {path.name: content_hash(path) for path in sorted(root.glob("*.py"))}
+    # Include subpackages (catalog compilers live in app/catalog) so any compiler change invalidates cached output.
+    sources = {path.relative_to(root).as_posix(): content_hash(path)
+               for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts}
     return "m2m.compiler.v1+" + canonical_hash(sources)
 
 

@@ -7,8 +7,8 @@ from typing import Any
 from uuid import uuid4
 
 from .graph_patches import InvalidPatch
-from .knowledge import KnowledgeIndex, installed_manim_version
-from .knowledge_dependencies import component_dependencies, supports_manim
+from .retrieval.knowledge import KnowledgeIndex, installed_manim_version
+from .retrieval.dependencies import component_dependencies, supports_manim
 from .registry import COMPONENT_BY_ID, missing_port_capabilities
 from .schemas import (CompileResult, GeneratedParameter, GraphEdge, GraphNode, GraphRequest, NodeGraph,
                       RepairEdits, TimelineEvent, ValidationIssue)

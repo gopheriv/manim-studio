@@ -14,7 +14,7 @@ from ..ai import GraphGenerationProvider, ProviderUnavailable, configured_provid
 from ..api_support import animation_engine
 from ..compiler import compile_analysis
 from ..corrective import apply_repair_edits, plan_repair, repair_context, repair_diagnostics
-from ..embeddings import EmbeddingError
+from ..retrieval.embeddings import EmbeddingError
 from ..graph_patches import (
     AIProposalRequest,
     GraphProposalReview,
@@ -25,7 +25,7 @@ from ..graph_patches import (
     propose_patch,
 )
 from ..ir import migrate_editor_scene
-from ..knowledge import evidence_package, installed_manim_version, knowledge_index
+from ..retrieval.knowledge import evidence_package, installed_manim_version, knowledge_index
 from ..proposal_runs import (
     ProposalRun,
     StopProposalRun,
@@ -64,14 +64,14 @@ from ..schemas import (
     ValidationIssue,
 )
 from ..telemetry import record, stage
-from ..upstream_docs import (
+from ..retrieval.upstream_docs import (
     UpstreamDocsError,
     load_cached_upstream_docs_summary,
     load_upstream_api_records,
     save_upstream_docs_cache,
 )
-from ..vector_store import VectorStoreError
-from ..visual_repair import VisualRepairRequest, propose_visual_repair
+from ..retrieval.vector_store import VectorStoreError
+from ..visual.repair import VisualRepairRequest, propose_visual_repair
 from .renders import read_render, render_manifest
 
 router = APIRouter()

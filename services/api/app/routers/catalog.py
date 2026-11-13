@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Response, status
 
 from ..api_support import animation_engine, parse_saved_component_id
 from ..bundled_examples import examples_directory
-from ..knowledge import knowledge_index
+from ..retrieval.knowledge import knowledge_index
 from ..registry import COMPONENT_BY_ID, list_components
 from ..saved_components import delete_component as delete_saved_component
 from ..saved_components import get_component as get_saved_component

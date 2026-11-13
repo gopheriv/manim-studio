@@ -4,11 +4,11 @@ import pytest
 
 from app.graph_patches import InvalidPatch, VisualRepairSource
 from app.ir import IREvent, migrate_editor_scene
-from app.layout_assessment import assess_layout
+from app.visual.layout import assess_layout
 from app.schemas import GraphRequest
-from app.visual_assessment import MAX_SAMPLES, _geometry_findings, _rgb, sample_plan
-from app.visual_contract import FrameSample, NativeLabelFrame, NativeLayoutObject, VisualFinding, VisualReport
-from app.visual_repair import _check_candidate
+from app.visual.assessment import MAX_SAMPLES, _geometry_findings, _rgb, sample_plan
+from app.visual.contract import FrameSample, NativeLabelFrame, NativeLayoutObject, VisualFinding, VisualReport
+from app.visual.repair import _check_candidate
 
 
 def test_candidate_must_retain_label_measurements_and_clear_overlap() -> None:

@@ -437,8 +437,8 @@ with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_dige
             job_dir = Path(data_dir) / "renders" / job_id
             source = (job_dir / "scene.py").read_text(encoding="utf-8")
             self.assertEqual(hashlib.sha256(source.encode()).hexdigest(), manifest["identity"]["sourceHash"])
-            from app.label_assessment import align_trace
-            from app.visual_contract import NativeLabelTrace
+            from app.visual.labels import align_trace
+            from app.visual.contract import NativeLabelTrace
             trace = NativeLabelTrace.model_validate_json((job_dir / "native-labels.json").read_bytes())
             fading = [label for frame in trace.frames if frame.index < 6 for label in frame.labels]
             self.assertTrue(fading)

@@ -21,6 +21,25 @@ isolated ManimCE worker → FFmpeg MP4 → verified shared artifact
 
 The frontend's XYFlow nodes and edges are mapped into the normalized `NodeGraph` request before an API call. Backend schemas do not import React Flow types. The registry is the source of truth for port types, parameters, categories, compiler operation kinds, and mapped documentation symbols. Retrieval indexes attributed seed records, installed ManimCE API docstrings, registry definitions, and examples in memory for BM25; it optionally persists dense vectors in Qdrant and reranks candidates with component metadata. The embedding provider and vector store sit behind small adapters.
 
+## Backend layout
+
+`services/api/app` is organised by responsibility:
+
+| Path | Contents |
+| --- | --- |
+| `main.py` | App factory: middleware, lifespan (render recovery), router registration |
+| `routers/` | HTTP routes: `system`, `catalog`, `ai`, `graphs`, `projects`, `renders` |
+| `api_support.py` | Process-wide `render_manager` and `animation_engine`, request id parsing; routers read the render manager through this module so tests can swap it |
+| `catalog/` | Block families (`algebra`, `physics`, `plotting`, …) and their compiler operations; `release.py` is the release gate |
+| `retrieval/` | Knowledge index, seed records, Russian aliases, embeddings, Qdrant adapter, upstream ManimCE docs |
+| `verification/` | Symbolic, matrix and safe-expression checks; `symbolic_worker` runs in a subprocess |
+| `visual/` | Sampled visual assessment, label/layout checks, visual repair, optional vision review |
+| top level | Registry, validator, compiler, IR, graph patches, proposals, rendering, render cache/identity, storage, Celery tasks |
+
+Rendering, Celery and subprocess entry points (`rendering.py`, `render_tasks.py`, `render_supervisor.py`, `native_label_capture.py`) stay at the top level on purpose: worker task names, subprocess launch paths and `celery -A app.render_tasks.celery_app` refer to them. `render_identity.compiler_version()` fingerprints every module in the package tree, including subpackages, so a compiler change anywhere invalidates cached previews.
+
+## Providers and admission
+
 Model providers implement one structured-output contract behind a configured adapter, so the compiler never depends on a provider's message format. [ADR-011](adr/011-model-gateway.md) Request admission (body size, optional shared token, per-client render and model rate limits) runs before any route handler. [ADR-012](adr/012-rendering-security.md#api-admission-controls) The editor's review, preview, and diagnostic modules map onto these API contracts. [ADR-014](adr/014-editor-integration.md)
 
 ## Graph and compiler flow

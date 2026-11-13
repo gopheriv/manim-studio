@@ -6,15 +6,15 @@ from decimal import Decimal
 from typing import Any
 
 from .registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID, missing_port_capabilities
-from .catalog_algebra import ALGEBRA_INPUT_KINDS, algebra_input_error
-from .catalog_animation import ANIMATION_GROUP_KINDS
-from .catalog_network import NETWORK_OPERATION_KINDS, NETWORK_SOURCE_KINDS, build_network_topology, resolve_network_operation
-from .catalog_physics import QUANTITY_LABELS
-from .catalog_statistics import statistics_parameter_error
-from .catalog_three_d import three_d_parameter_error
-from .math_verification import verify_scene_math
-from .matrix_verification import exact_matrix_rank
-from .safe_expression import InvalidExpression, finite_number as _finite_number, parse_expression
+from .catalog.algebra import ALGEBRA_INPUT_KINDS, algebra_input_error
+from .catalog.animation import ANIMATION_GROUP_KINDS
+from .catalog.network import NETWORK_OPERATION_KINDS, NETWORK_SOURCE_KINDS, build_network_topology, resolve_network_operation
+from .catalog.physics import QUANTITY_LABELS
+from .catalog.statistics import statistics_parameter_error
+from .catalog.three_d import three_d_parameter_error
+from .verification.math import verify_scene_math
+from .verification.matrix import exact_matrix_rank
+from .verification.safe_expression import InvalidExpression, finite_number as _finite_number, parse_expression
 from .schemas import MathFinding, NodeGraph, TimelineEvent, ValidationIssue
 from .temporal import TemporalAnalysis, analyze_timeline, event_end
 

@@ -12,8 +12,8 @@ from app.compiler import compile_graph, compile_ir
 from app.graph_patches import InvalidPatch, PatchApplication, apply_graph_patch, propose_patch
 from app.ir import AnimationSceneIR, migrate_editor_scene
 from app.main import app
-from app.matrix_verification import matrix_finding
-from app.math_verification import verify_symbolic_claims
+from app.verification.matrix import matrix_finding
+from app.verification.math import verify_symbolic_claims
 from app.scene_evaluator import evaluate_scene
 from app.schemas import GraphRequest, ProjectDocument, SymbolicClaim
 from catalog_fixture_utils import execute_construct_without_render
@@ -276,7 +276,7 @@ class MathVerificationTests(unittest.TestCase):
         ])
         self.assertEqual([item.status for item in results], ["unsupported", "verified", "unsupported", "unknown", "disproved"])
         self.assertEqual(results[-1].counterexample, "x = 7")
-        with patch("app.math_verification.subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 6)):
+        with patch("app.verification.math.subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 6)):
             failed, = verify_symbolic_claims([claim("x+7", "7+x")])
         self.assertEqual(failed.status, "error")
 

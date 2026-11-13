@@ -18,7 +18,7 @@ from ..graph_patches import (
     apply_graph_patch,
 )
 from ..ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
-from ..knowledge import knowledge_index
+from ..retrieval.knowledge import knowledge_index
 from ..proposal_runs import read_proposal_run, record_proposal_approval
 from ..rendering import PreviewRenderFailed
 from ..scene_evaluator import EvaluatedScene, evaluate_scene
@@ -31,7 +31,7 @@ from ..schemas import (
 )
 from ..storage import commit_scene_patch, list_scene_patch_revisions
 from ..telemetry import stage
-from ..visual_repair import verify_candidate_manifest, verify_visual_patch
+from ..visual.repair import verify_candidate_manifest, verify_visual_patch
 
 router = APIRouter()
 

@@ -185,16 +185,16 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("control.repeat", "Repeat", "Control", "Repeat a transient emphasis animation the selected number of times within its timeline duration.", "control_repeat", {"count": _p("integer", 2, min=2, max=12)}, inputs=[_port("animation", "Animation", "animation", required=True)], outputs=[], tags=["repeat", "loop", "cycle", "emphasis"]),
 ]
 
-from .catalog_algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS, VERIFIABLE_MATRIX_KINDS
-from .catalog_animation import ANIMATION_COMPONENTS, ANIMATION_MANIM_SYMBOLS, ANIMATION_TAGGED_FILES
-from .catalog_expansion import EXPANDED_MANIM_SYMBOLS, EXPANSION_COMPONENTS
-from .catalog_network import NETWORK_COMPONENTS, NETWORK_MANIM_SYMBOLS
-from .catalog_physics import PHYSICS_COMPONENTS, PHYSICS_MANIM_SYMBOLS
-from .catalog_plotting import PLOTTING_COMPONENTS, PLOTTING_MANIM_SYMBOLS
-from .catalog_reactive import REACTIVE_COMPONENTS, REACTIVE_MANIM_SYMBOLS
-from .catalog_statistics import STATISTICS_COMPONENTS, STATISTICS_MANIM_SYMBOLS
-from .catalog_text import TEXT_COMPONENTS, TEXT_MANIM_SYMBOLS
-from .catalog_three_d import THREE_D_COMPONENTS, THREE_D_MANIM_SYMBOLS
+from .catalog.algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS, VERIFIABLE_MATRIX_KINDS
+from .catalog.animation import ANIMATION_COMPONENTS, ANIMATION_MANIM_SYMBOLS, ANIMATION_TAGGED_FILES
+from .catalog.expansion import EXPANDED_MANIM_SYMBOLS, EXPANSION_COMPONENTS
+from .catalog.network import NETWORK_COMPONENTS, NETWORK_MANIM_SYMBOLS
+from .catalog.physics import PHYSICS_COMPONENTS, PHYSICS_MANIM_SYMBOLS
+from .catalog.plotting import PLOTTING_COMPONENTS, PLOTTING_MANIM_SYMBOLS
+from .catalog.reactive import REACTIVE_COMPONENTS, REACTIVE_MANIM_SYMBOLS
+from .catalog.statistics import STATISTICS_COMPONENTS, STATISTICS_MANIM_SYMBOLS
+from .catalog.text import TEXT_COMPONENTS, TEXT_MANIM_SYMBOLS
+from .catalog.three_d import THREE_D_COMPONENTS, THREE_D_MANIM_SYMBOLS
 
 COMPONENTS.extend(EXPANSION_COMPONENTS)
 COMPONENTS.extend(TEXT_COMPONENTS)

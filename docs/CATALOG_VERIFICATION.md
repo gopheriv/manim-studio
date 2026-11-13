@@ -58,7 +58,7 @@ Run these commands from the repository root in PowerShell.
 ```powershell
 Push-Location services/api
 python -m pytest
-python -m app.catalog_release
+python -m app.catalog.release
 Pop-Location
 npm test
 npm run build

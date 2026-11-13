@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Protocol, TypeVar
 
-from .catalog_animation import ANIMATION_GROUP_KINDS
+from .catalog.animation import ANIMATION_GROUP_KINDS
 from .schemas import TimelineEvent, ValidationIssue
 
 

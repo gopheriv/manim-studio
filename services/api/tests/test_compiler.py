@@ -5,7 +5,7 @@ import importlib.util
 import unittest
 
 from app.compiler import compile_graph
-from app.catalog_animation import ANIMATION_GROUP_KINDS
+from app.catalog.animation import ANIMATION_GROUP_KINDS
 from app.registry import COMPONENTS, COMPONENT_BY_ID, qualifying_component_count
 from app.schemas import NodeGraph, SceneConfig, TimelineEvent
 from app.validator import validate_graph

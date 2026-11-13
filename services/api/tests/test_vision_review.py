@@ -18,8 +18,8 @@ from app.db import session_scope
 from app.main import app
 from app.models import RenderJobRecord
 from app.render_identity import ArtifactManifest
-from app.vision_review import select_frames
-from app.visual_contract import FrameSample, VisualFinding, VisualReport
+from app.visual.vision_review import select_frames
+from app.visual.contract import FrameSample, VisualFinding, VisualReport
 
 
 @pytest.fixture
