@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.0.0",
+  "cases": [
+    {
+      "id": "circle-create",
+      "prompt": "Draw a Circle with radius 1.5 using a Create animation that starts at 0 and lasts 1 second.",
+      "nodes": [{"component": "geometry.circle", "parameters": {"radius": 1.5}}],
+      "events": [{"component": "animation.create", "start": 0, "duration": 1}],
+      "connections": [{"source": "geometry.circle", "target": "animation.create", "handle": "object"}]
+    },
+    {
+      "id": "parabola-translation",
+      "prompt": "Draw axes and plot y = x**2. Reveal the curve with Create, then shift that same curve straight up by two units to show y = x**2 + 2. Use Shift with zero horizontal offset.",
+      "nodes": [{"component": "animation.shift", "parameters": {"x": 0, "y": 2}}],
+      "events": [{"component": "animation.create"}, {"component": "animation.shift"}],
+      "connections": [
+        {"source": "geometry.axes", "target": "geometry.function_graph", "handle": "axes"},
+        {"source": "geometry.function_graph", "target": "animation.shift", "handle": "object"}
+      ],
+      "expression": {"component": "geometry.function_graph", "expected": "x**2"}
+    },
+    {
+      "id": "cubic-derivative-proof",
+      "prompt": "Plot the cubic y = x**3 on axes and reveal it with Create. Use Verify Expression to check that the derivative of that cubic is 3*x**2 on the real domain. Connect the plot's expression to the proof input.",
+      "events": [{"component": "animation.create"}],
+      "connections": [{"source": "geometry.function_graph", "target": "control.verify_expression", "handle": "function"}],
+      "proof": {"operation": "derivative", "expression": "x**3", "expected": "3*x**2"}
+    },
+    {
+      "id": "russian-vector-projection",
+      "prompt": "Изобрази проекцию вектора на заданное направление. Спроецируй вектор (3, 4) на направление (2, 0), используя проекцию вектора и два блока Vector Value. Покажи результат анимацией Create.",
+      "nodes": [
+        {"component": "algebra.vector_value", "parameters": {"coordinates": [3, 4]}},
+        {"component": "algebra.vector_value", "parameters": {"coordinates": [2, 0]}}
+      ],
+      "events": [{"component": "animation.create"}],
+      "connections": [
+        {"source": "algebra.vector_value", "target": "algebra.project_vector", "handle": "vector", "parameters": {"coordinates": [3, 4]}},
+        {"source": "algebra.vector_value", "target": "algebra.project_vector", "handle": "direction", "parameters": {"coordinates": [2, 0]}},
+        {"source": "algebra.project_vector", "target": "animation.create", "handle": "object"}
+      ]
+    },
+    {
+      "id": "extend-existing-circle",
+      "prompt": "After the existing circle is drawn, animate that same circle one unit to the right using Shift. Start the shift at 1 second, make it last 1 second, and keep the original circle and animation unchanged.",
+      "graph": {
+        "nodes": [
+          {"id": "original", "componentId": "geometry.circle", "parameters": {"radius": 1.25}},
+          {"id": "draw", "componentId": "animation.create"}
+        ],
+        "edges": [{"id": "draw-circle", "source": "original", "target": "draw"}]
+      },
+      "timeline": [{"id": "original-reveal", "nodeId": "draw", "start": 0, "duration": 1}],
+      "nodes": [{"component": "animation.shift", "parameters": {"x": 1, "y": 0}}],
+      "events": [{"component": "animation.shift", "start": 1, "duration": 1}],
+      "connections": [{"source": "geometry.circle", "sourceId": "original", "target": "animation.shift", "handle": "object"}]
+    }
+  ]
+}

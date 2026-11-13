@@ -1,0 +1,23 @@
+# ADR-012 Rendering security
+
+**Status** Accepted for local development and the supplied Compose deployment.
+
+Scene graphs, project imports, uploaded assets, retrieved documents, and model responses are untrusted inputs. The execution boundary begins with validated graph operations. Registry schemas constrain component references, parameters, and typed ports. The compiler lowers accepted operations into fixed Manim emitters, and the expression parser accepts a restricted mathematical grammar. AI proposals pass through the same validation and require explicit approval before becoming saved revisions.
+
+Local development runs generated Manim code in a child process under the developer's account. A job directory, an allowlisted environment, a timeout, and the render supervisor bound the execution path. Compose adds a separate non-root Celery worker with an internal network, dropped capabilities, a read-only root, `no-new-privileges`, and process and memory limits. The worker's init process reaps orphaned supervisors. The API and worker share the render volume so the API can serve verified artifacts and recover queued jobs.
+
+Keeping Manim in the API process would couple render failures and resource usage to request handling. Per-job containers or VMs would provide a stronger filesystem and process boundary, with additional scheduling and artifact transfer requirements. Compose provides isolation at the worker boundary. The shared render volume and internal service network remain part of that worker's trust boundary. Public multi-tenant operation still requires tenant authorization, quotas, rate limits, CPU enforcement, and a stronger per-job isolation boundary.
+
+The supported deployment path is to run Alembic before starting the API and workers and use a volume that supports advisory locks. A worker interruption stops the native child through the supervisor. The queue can recover the original job once, and the API publishes success only after video verification. Drain jobs before changing worker versions. To roll back, restore the previous API and worker together and follow the database migration procedure for that version. [Persistence and recovery](013-persistence-and-render-submissions.md)
+
+## API admission controls
+
+`HostedControls` runs inside request telemetry and CORS, so rejections keep a request ID and remain readable by the browser. It applies these controls to `/api/*` routes:
+
+- **Request size.** Bodies over `MANIM_STUDIO_MAX_REQUEST_BYTES` (default 8 MiB) return 413 before the handler. The check covers declared lengths and counts chunked bodies. Asset uploads are exempt because they stream to storage under `MANIM_STUDIO_MAX_ASSET_BYTES`.
+- **Shared token.** When `MANIM_STUDIO_API_TOKEN` is set, every route except `/api/health` and CORS preflight requires `Authorization: Bearer <token>`, compared in constant time. Missing or wrong credentials return 401. The bundled web client does not send this token, so the gate suits automation clients or a front proxy that authenticates users and adds the header. It is a single shared secret, not user identity.
+- **Rate limits.** `MANIM_STUDIO_RATE_LIMITS`, for example `render=20/60,ai=10/60`, limits POST requests per client address in a sliding window. The `render` class covers render submission, native preview frames, and candidate renders. The `ai` class covers generation, repair, proposals, explanations, suggestions, reindexing, repair candidates, vision review, and visual repair. A rejected request returns 429 with `Retry-After`. The limiter keeps its state in each API process and uses the socket peer address. Behind a proxy every client shares that address unless the proxy enforces its own limits. Rate limits are off by default.
+
+Rejections emit an `admission_rejected` record with a reason and route class, without paths, bodies, or credentials. None of these controls provides per-user accounts, project ownership, or tenant isolation. Those remain requirements for public multi-tenant hosting.
+
+The Linux Compose smoke test checked the worker's user, read-only root, init, effective capabilities, `no-new-privileges`, and internal network. It verified that a terminated prefork child recovered through the same worker container and produced an MP4 with a matching manifest hash. Compiler and API regressions cover unsafe expressions, unsupported operations, asset location ownership, and cross-scene patch conflicts. Hosted identity, quotas, and tenant isolation remain open verification requirements. [Compose verification](../INTELLIGENCE_ENGINE_BASELINE.md#live-broker-and-worker-recovery)

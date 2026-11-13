@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from app.embeddings import EmbeddingError, OpenAIEmbeddingProvider
+from app.retrieval.embeddings import EmbeddingError, OpenAIEmbeddingProvider
 
 
 class EmbeddingProviderTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class EmbeddingProviderTests(unittest.TestCase):
             api_key="embedding-test-key", model="text-embedding-test", dimensions=2,
             base_url="https://api.example.test/v1",
         )
-        with patch("app.embeddings.urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("app.retrieval.embeddings.urllib.request.urlopen", side_effect=fake_urlopen):
             vectors = provider.embed(["first text", "second text"])
 
         body = json.loads(captured["request"].data.decode("utf-8"))
@@ -56,13 +56,13 @@ class EmbeddingProviderTests(unittest.TestCase):
                 return json.dumps({"data": [{"index": 0, "embedding": [1.0]}]}).encode("utf-8")
 
         provider = OpenAIEmbeddingProvider(api_key="test", dimensions=2)
-        with patch("app.embeddings.urllib.request.urlopen", return_value=FakeResponse()):
+        with patch("app.retrieval.embeddings.urllib.request.urlopen", return_value=FakeResponse()):
             with self.assertRaisesRegex(EmbeddingError, "unexpected dimension"):
                 provider.embed(["text"])
 
     def test_provider_is_disabled_without_key(self) -> None:
         with patch.dict(os.environ, {"OPENAI_API_KEY": "", "MANIM_STUDIO_EMBEDDING_PROVIDER": "openai"}):
-            from app.embeddings import configured_embedding_provider
+            from app.retrieval.embeddings import configured_embedding_provider
             self.assertIsNone(configured_embedding_provider())
 
 

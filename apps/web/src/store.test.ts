@@ -50,6 +50,28 @@ describe('studio graph state', () => {
     expect(useStudio.getState().timeline).toHaveLength(0);
   });
 
+  it('restores a deleted node and its connections with one undo', () => {
+    const circleId = useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    const createId = useStudio.getState().addNode(create, { x: 300, y: 0 });
+    useStudio.getState().connect({ source: circleId, target: createId, sourceHandle: 'object', targetHandle: 'object' });
+    const edgeId = useStudio.getState().edges[0].id;
+    useStudio.getState().removeNodes([createId], [edgeId]);
+    expect(useStudio.getState().edges).toHaveLength(0);
+    useStudio.getState().undo();
+    expect(useStudio.getState().nodes.map((node) => node.id)).toEqual([circleId, createId]);
+    expect(useStudio.getState().edges.map((edge) => edge.id)).toEqual([edgeId]);
+    expect(useStudio.getState().timeline).toHaveLength(1);
+  });
+
+  it('removes a selected connection on its own', () => {
+    const circleId = useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    const createId = useStudio.getState().addNode(create, { x: 300, y: 0 });
+    useStudio.getState().connect({ source: circleId, target: createId, sourceHandle: 'object', targetHandle: 'object' });
+    useStudio.getState().removeNodes([], [useStudio.getState().edges[0].id]);
+    expect(useStudio.getState().nodes).toHaveLength(2);
+    expect(useStudio.getState().edges).toHaveLength(0);
+  });
+
   it('adds Delay to the timeline but keeps Sequence as a graph constraint', () => {
     const delayId = useStudio.getState().addNode(delay, { x: 0, y: 0 });
     const sequenceId = useStudio.getState().addNode(sequence, { x: 320, y: 0 });

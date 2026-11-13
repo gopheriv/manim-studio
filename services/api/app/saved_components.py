@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -30,7 +30,7 @@ def _from_record(record: SavedComponentRecord) -> SavedComponentDocument:
 
 
 def save_component(component: SavedComponentCreate) -> SavedComponentDocument:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     component_id = str(uuid4())
     payload = component.model_dump(mode="json", by_alias=True)
     payload.update({

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import unittest
@@ -20,12 +21,17 @@ class DatabaseMigrationTests(unittest.TestCase):
             config = Config(str(api_root / "alembic.ini"))
             config.set_main_option("script_location", str(api_root / "migrations"))
             config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
-            with patch.dict(os.environ, {"DATABASE_URL": url, "MANIM_STUDIO_AUTO_CREATE_SCHEMA": "false"}):
+            application_logger = logging.getLogger("manim_studio.migration_test")
+            with (patch.dict(os.environ, {"DATABASE_URL": url, "MANIM_STUDIO_AUTO_CREATE_SCHEMA": "false"}),
+                  self.assertLogs(application_logger, level="INFO") as captured):
                 command.upgrade(config, "head")
+                application_logger.info("Migration completed")
+            self.assertEqual([item.getMessage() for item in captured.records], ["Migration completed"])
             engine = create_engine(url)
             try:
                 names = set(inspect(engine).get_table_names())
-                self.assertTrue({"alembic_version", "projects", "render_jobs", "saved_components", "project_revisions"}.issubset(names))
+                self.assertTrue({"alembic_version", "projects", "render_jobs", "saved_components", "project_revisions",
+                                 "proposal_runs"}.issubset(names))
             finally:
                 engine.dispose()
 

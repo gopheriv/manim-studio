@@ -3,12 +3,43 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from app.knowledge import KnowledgeIndex, knowledge_index
 from app.registry import COMPONENT_BY_ID
+from app.retrieval.knowledge import KnowledgeIndex, KnowledgeRecord, knowledge_index
+from scripts.benchmark_retrieval import FIXTURES, builtin_index, load_cases, run_benchmark
 
 
 class KnowledgeRetrievalTests(unittest.TestCase):
+    def test_graded_bilingual_retrieval_keeps_registry_and_evidence_coverage(self) -> None:
+        version, cases = load_cases(FIXTURES / "rag_bilingual_eval.json")
+        result = run_benchmark(builtin_index(), version, cases)
+        overall = result["overall"]
+        self.assertGreaterEqual(overall["recall"]["5"], .95, result["cases"])
+        for language, metrics in result["languages"].items():
+            with self.subTest(language=language):
+                self.assertGreaterEqual(metrics["recall"]["5"], .95)
+        self.assertEqual(overall["incompatibleResults"], 0)
+        self.assertEqual(overall["ambiguousViolations"], 0)
+        self.assertEqual(overall["emptyQueriesPassed"], overall["emptyQueries"])
+        self.assertEqual(overall["evidenceHits"], overall["expectedEvidence"])
+        self.assertEqual(overall["groundedRelevant"], overall["retrievedRelevant"])
+
+    def test_russian_inflections_match_the_text_of_a_local_record(self) -> None:
+        record = KnowledgeRecord("fixture:grove", "saved_component", "Кипарисовая роща", "Композиция с кипарисами.",
+                                 ("geometry.circle",), (), "Fixture composition", "repo://fixture", "1", None, ("0.21.0",))
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
+            result, = KnowledgeIndex([record]).search_components("кипарисов", manim_version="0.21.0")
+        self.assertEqual(result["component"]["id"], "geometry.circle")
+        self.assertEqual(result["evidence"][0]["recordId"], record.id)
+
+    def test_reordered_russian_terms_match_a_specific_operation(self) -> None:
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
+            inverse, *_ = KnowledgeIndex([]).search_components("Вычисли для этой матрицы обратную", manim_version="0.21.0")
+        self.assertEqual(inverse["component"]["id"], "algebra.matrix_inverse")
+        self.assertEqual(inverse["matchKind"], "ranked")
+        self.assertIn("обратная матрица", inverse["matchedTerms"])
+
     def test_evaluation_queries_recall_supported_components(self) -> None:
         evaluation_path = Path(__file__).parent / "fixtures" / "rag_eval.json"
         dataset = json.loads(evaluation_path.read_text(encoding="utf-8"))
@@ -55,6 +86,30 @@ class KnowledgeRetrievalTests(unittest.TestCase):
         self.assertTrue(all(result["component"]["category"] == "Physics" for result in physics))
         self.assertEqual(knowledge_index.search_components("projectile under gravity", 10, manim_version="0.22.0"), [])
 
+    def test_exact_function_graph_lookup_expands_compatible_axes_without_document_hits(self) -> None:
+        index = KnowledgeIndex([])
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
+            exact = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.21.0")
+            expanded = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.21.0",
+                                               include_dependencies=True)
+            incompatible = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.22.0",
+                                                   include_dependencies=True)
+            filtered = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.21.0",
+                                               include_dependencies=True, category="Graphs")
+        self.assertEqual([item["component"]["id"] for item in exact], ["geometry.function_graph"])
+        self.assertEqual([(item["component"]["id"], item["matchKind"]) for item in expanded], [
+            ("geometry.function_graph", "exact"), ("geometry.axes", "dependency"),
+        ])
+        axes = expanded[0]["dependencies"][0]
+        self.assertEqual(axes["portId"], "axes")
+        self.assertFalse(axes["required"])
+        self.assertEqual(axes["requiredCapabilities"], ["coordinate_system"])
+        self.assertIn({"componentId": "geometry.axes", "portId": "object"}, axes["providers"])
+        self.assertNotIn({"componentId": "geometry.circle", "portId": "object"}, axes["providers"])
+        self.assertEqual(expanded[1]["evidence"][0]["recordId"], "registry:geometry.axes")
+        self.assertEqual(incompatible, [])
+        self.assertEqual([item["component"]["id"] for item in filtered], ["geometry.function_graph"])
+
     def test_known_error_queries_return_validated_fix_evidence(self) -> None:
         cases = [
             ("unsafe Python call in function graph expression", {"geometry.function_graph"}),
@@ -87,7 +142,7 @@ class KnowledgeRetrievalTests(unittest.TestCase):
 
         index = KnowledgeIndex()
         from unittest.mock import patch
-        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
             results = index.search_components("quantum tunneling", limit=12)
 
         circle = next(result for result in results if result["component"]["id"] == "geometry.circle")
@@ -120,7 +175,7 @@ class KnowledgeRetrievalTests(unittest.TestCase):
         index = KnowledgeIndex()
         vector_store = FakeVectorStore()
         from unittest.mock import patch
-        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), vector_store)):
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), vector_store)):
             self.assertEqual(index.sync_semantic_index(), len(index.records))
         self.assertEqual(len(vector_store.records), len(index.records))
 
@@ -138,18 +193,19 @@ class KnowledgeRetrievalTests(unittest.TestCase):
 
         index = KnowledgeIndex()
         from unittest.mock import patch
-        with patch("app.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
+        with patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=(FakeEmbeddings(), FakeVectorStore())):
             self.assertEqual(index.sync_semantic_index(), 0)
 
     def test_unknown_component_references_are_rejected_during_indexing(self) -> None:
-        seed_path = Path(__file__).parents[1] / "app" / "knowledge_seed.json"
+        seed_path = Path(__file__).parents[1] / "app" / "retrieval" / "knowledge_seed.json"
         payload = json.loads(seed_path.read_text(encoding="utf-8"))
         payload["records"][0]["componentIds"].append("python.run_anything")
         temporary_seed = Path(__file__).with_name("invalid_knowledge_seed.json")
         try:
             temporary_seed.write_text(json.dumps(payload), encoding="utf-8")
             from unittest.mock import patch
-            import app.knowledge as knowledge_module
+
+            import app.retrieval.knowledge as knowledge_module
 
             with patch.object(knowledge_module, "_SEED_PATH", temporary_seed):
                 with self.assertRaisesRegex(ValueError, "unknown component IDs"):

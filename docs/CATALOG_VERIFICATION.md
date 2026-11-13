@@ -1,6 +1,6 @@
 # Math2Motion catalog verification
 
-The built-in registry has **319 qualifying operations** and **one compatibility alias**, `control.delay`, for 320 registered IDs. The baseline had 59 qualifying operations, so the expansion adds 260. The checks use Manim Community **0.21.0** with the Cairo renderer.
+This catalog expansion verified **319 qualifying operations** and **one compatibility alias**, `control.delay`, for 320 registered IDs. The baseline had 59 qualifying operations, so the expansion added 260. The checks used Manim Community **0.21.0** with the Cairo renderer. Six later verification blocks bring the current registry to 326 IDs. [Mathematical verification](adr/004-mathematical-verification.md)
 
 | Family | Qualifying operations |
 | --- | ---: |
@@ -58,7 +58,7 @@ Run these commands from the repository root in PowerShell.
 ```powershell
 Push-Location services/api
 python -m pytest
-python -m app.catalog_release
+python -m app.catalog.release
 Pop-Location
 npm test
 npm run build

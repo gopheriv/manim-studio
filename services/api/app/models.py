@@ -62,6 +62,27 @@ class RenderJobRecord(Base):
 Index("ix_render_jobs_project_created", RenderJobRecord.project_id, RenderJobRecord.created_at)
 
 
+class RenderSubmissionRecord(Base):
+    __tablename__ = "render_submissions"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    job_id: Mapped[str] = mapped_column(String(36), ForeignKey("render_jobs.id", ondelete="CASCADE"), nullable=False, unique=True)
+
+
+class ProposalRunRecord(Base):
+    __tablename__ = "proposal_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    context: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    failure_status: Mapped[int | None]
+
+
 class SavedComponentRecord(Base):
     __tablename__ = "saved_components"
 

@@ -29,7 +29,7 @@ async function fitGraph(page: Page) {
   await page.locator('.react-flow__controls-zoomout').click();
 }
 
-const out = (page: Page, name: string) => node(page, name).locator('.react-flow__handle.source');
+const out = (page: Page, name: string) => node(page, name).locator('.react-flow__handle.source').first();
 const input = (page: Page, name: string, handle = 'object') => node(page, name).locator(`.react-flow__handle.target[data-handleid="${handle}"]`);
 
 async function saveAndReload(page: Page) {

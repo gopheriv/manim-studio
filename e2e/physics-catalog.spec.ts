@@ -21,9 +21,9 @@ test('finds typed force blocks and exports the resultant at the edited endpoint'
   await page.locator('.react-flow__controls-fitview').click();
   const forceInput = node(page, 'Net Force').locator('.react-flow__handle.target[data-handleid="forces"]');
   const previous = await edges(page).count();
-  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source'), forceInput);
+  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), forceInput);
   await expect(edges(page)).toHaveCount(previous);
-  await connect(page, node(page, 'Force Vector').locator('.react-flow__handle.source'), forceInput);
+  await connect(page, node(page, 'Force Vector').locator('.react-flow__handle.source').first(), forceInput);
   await expect(edges(page)).toHaveCount(previous + 1);
 
   await example.selectOption({ label: 'Physics · Add two forces' });

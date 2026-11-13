@@ -3,9 +3,10 @@ from __future__ import annotations
 import importlib.util
 import unittest
 
+from catalog_fixture_utils import execute_construct_without_render
+
 from app.compiler import compile_graph
 from app.schemas import NodeGraph, SceneConfig, TimelineEvent
-from catalog_fixture_utils import execute_construct_without_render
 
 
 def composed_fixture():

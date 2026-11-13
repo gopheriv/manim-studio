@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "96cad542-eaf9-485e-8e71-43715a291d50",
+  "name": "Linear Algebra · Verify a matrix inverse",
+  "graph": {
+    "nodes": [
+      {"id": "matrix", "componentId": "algebra.matrix_value", "parameters": {"entries": [[2,1],[0,1]]}, "position": {"x": 110, "y": 140}},
+      {"id": "inverse", "componentId": "algebra.matrix_inverse", "position": {"x": 385, "y": 140}},
+      {"id": "proof", "componentId": "control.verify_matrix", "parameters": {"expected": [["1/2","-1/2"],["0","1"]]}, "position": {"x": 660, "y": 70}},
+      {"id": "show", "componentId": "animation.write", "position": {"x": 660, "y": 245}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 660, "y": 405}}
+    ],
+    "edges": [
+      {"id": "matrix-input", "source": "matrix", "sourceHandle": "matrix", "target": "inverse", "targetHandle": "matrix"},
+      {"id": "verify-result", "source": "inverse", "sourceHandle": "calculation", "target": "proof", "targetHandle": "calculation"},
+      {"id": "show-result", "source": "inverse", "target": "show"}
+    ]
+  },
+  "timeline": [
+    {"id": "reveal", "nodeId": "show", "start": 0, "duration": 1.5},
+    {"id": "hold-result", "nodeId": "hold", "start": 1.5, "duration": 0.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 20},
+  "createdAt": "2026-11-12T00:00:00Z",
+  "updatedAt": "2026-11-12T00:00:00Z"
+}

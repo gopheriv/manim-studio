@@ -16,7 +16,8 @@ class AnimationEngine(Protocol):
 
     def validate(self, graph: NodeGraph, timeline: list[TimelineEvent]) -> ValidationOutcome: ...
 
-    def compile(self, graph: NodeGraph, timeline: list[TimelineEvent], scene: SceneConfig) -> CompileResult: ...
+    def compile(self, graph: NodeGraph, timeline: list[TimelineEvent], scene: SceneConfig, *,
+                project_id: str | None = None, scene_id: str | None = None) -> CompileResult: ...
 
     def render_command(self, source: Path, media_dir: Path, quality: str) -> list[str]: ...
 
@@ -27,8 +28,9 @@ class ManimCEEngine:
     def validate(self, graph: NodeGraph, timeline: list[TimelineEvent]) -> ValidationOutcome:
         return validate_graph(graph, timeline)
 
-    def compile(self, graph: NodeGraph, timeline: list[TimelineEvent], scene: SceneConfig) -> CompileResult:
-        return compile_graph(graph, timeline, scene)
+    def compile(self, graph: NodeGraph, timeline: list[TimelineEvent], scene: SceneConfig, *,
+                project_id: str | None = None, scene_id: str | None = None) -> CompileResult:
+        return compile_graph(graph, timeline, scene, project_id=project_id, scene_id=scene_id)
 
     def render_command(self, source: Path, media_dir: Path, quality: str) -> list[str]:
         quality_flags = {"preview": "-ql", "production": "-qh"}

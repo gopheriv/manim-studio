@@ -60,7 +60,13 @@ services:
       context: .
       dockerfile: Dockerfile.api
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     environment:
       <<: *database-environment
       MANIM_STUDIO_RENDER_QUEUE: celery
@@ -79,9 +85,17 @@ services:
       MANIM_STUDIO_LLM_PROVIDER: ${MANIM_STUDIO_LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       MANIM_STUDIO_LLM_MODEL: ${MANIM_STUDIO_LLM_MODEL:-}
+      MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS: ${MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS:-650}
+      MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS: ${MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS:-4600}
+      MANIM_STUDIO_PROPOSAL_COST_LIMIT_USD: ${MANIM_STUDIO_PROPOSAL_COST_LIMIT_USD:-}
+      MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION: ${MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION:-}
+      MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION: ${MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION:-}
+      MANIM_STUDIO_CANDIDATE_RENDER_SECONDS: ${MANIM_STUDIO_CANDIDATE_RENDER_SECONDS:-240}
       MANIM_STUDIO_OPENAI_BASE_URL: ${MANIM_STUDIO_OPENAI_BASE_URL:-https://api.openai.com/v1}
       MANIM_STUDIO_OLLAMA_URL: ${MANIM_STUDIO_OLLAMA_URL:-http://host.docker.internal:11434}
       MANIM_STUDIO_OLLAMA_TIMEOUT_SECONDS: ${MANIM_STUDIO_OLLAMA_TIMEOUT_SECONDS:-300}
+      MANIM_STUDIO_VISION_PROVIDER: ${MANIM_STUDIO_VISION_PROVIDER:-openai}
+      MANIM_STUDIO_VISION_MODEL: ${MANIM_STUDIO_VISION_MODEL:-}
       MANIM_STUDIO_EMBEDDING_PROVIDER: ${MANIM_STUDIO_EMBEDDING_PROVIDER:-openai}
       MANIM_STUDIO_EMBEDDING_MODEL: ${MANIM_STUDIO_EMBEDDING_MODEL:-text-embedding-3-small}
       MANIM_STUDIO_EMBEDDING_DIMENSIONS: ${MANIM_STUDIO_EMBEDDING_DIMENSIONS:-1536}
@@ -116,6 +130,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     command: ["celery", "-A", "app.render_tasks.celery_app", "worker", "--loglevel=INFO", "--concurrency=1", "--prefetch-multiplier=1", "-Q", "manim-renders"]
+    init: true
     environment:
       <<: *database-environment
       MANIM_STUDIO_REDIS_URL: redis://redis:6379/0
@@ -154,13 +169,21 @@ services:
       context: .
       dockerfile: Dockerfile.web
     ports:
-      - "5173:5173"
-    environment:
-      MANIM_STUDIO_API_TARGET: http://api:8000
+      - "5173:8080"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
     networks:
       - studio-internal
+      - studio-egress
 
 networks:
   studio-internal:

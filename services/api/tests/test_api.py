@@ -1,28 +1,31 @@
 from __future__ import annotations
 
-import os
 import io
+import json
+import os
 import tempfile
 import unittest
-from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import patch
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from app.artifact_storage import S3ArtifactStore
+from app.db import session_scope
 from app.main import app
 from app.main import render_manager as api_render_manager
-from app.registry import COMPONENTS, COMPONENT_BY_ID
-from app.artifact_storage import S3ArtifactStore
-from app.knowledge import knowledge_index
-from app.db import session_scope
 from app.models import RenderJobRecord
+from app.registry import COMPONENT_BY_ID, COMPONENTS
 from app.rendering import RenderManager
-from app.schemas import GeneratedGraphAddition, GraphRepairResponse, NodeExplanationContent, NodeGraph, ProjectAsset, ProjectDocument, SceneConfig
+from app.retrieval.knowledge import KnowledgeIndex, knowledge_index
+from app.retrieval.upstream_docs import UpstreamDocsLoadResult
+from app.schemas import GeneratedGraphAddition, NodeExplanationContent, NodeGraph, ProjectAsset, ProjectDocument, RepairEdits, SceneConfig
 from app.storage import save_project
-from app.upstream_docs import UpstreamDocsLoadResult
 
 
 class ApiTests(unittest.TestCase):
@@ -102,8 +105,8 @@ class ApiTests(unittest.TestCase):
             pages_failed=1,
             pages_skipped=1,
         )
-        with patch("app.main.load_upstream_api_records", return_value=result), \
-                patch("app.knowledge.installed_manim_version", return_value="0.21.0"), \
+        with patch("app.routers.ai.load_upstream_api_records", return_value=result), \
+                patch("app.retrieval.knowledge.installed_manim_version", return_value="0.21.0"), \
                 patch.dict(os.environ, {"OPENAI_API_KEY": "", "MANIM_STUDIO_QDRANT_URL": ""}):
             response = self.client.post("/api/ai/reindex", json={"includeUpstream": True, "maxPages": 10})
 
@@ -123,6 +126,16 @@ class ApiTests(unittest.TestCase):
         self.assertIn("physics.projectile_path", ids)
         self.assertIn("animation.move_along_path", ids)
         self.assertTrue(all(result["retrievalMode"] == "bm25" for result in response.json()))
+
+    def test_unknown_qualified_component_requests_do_not_call_the_generator(self) -> None:
+        with patch("app.routers.ai.configured_provider") as provider:
+            for name in ("animation.bezier_flock", "geometry.кватернионный_фрактал"):
+                with self.subTest(name=name):
+                    search = self.client.post("/api/ai/search-components", json={"query": name})
+                    generation = self.client.post("/api/ai/generate-graph", json={"prompt": name})
+                    self.assertEqual(search.json(), [])
+                    self.assertEqual(generation.status_code, 422, generation.text)
+        provider.assert_not_called()
 
     def test_saved_graph_components_are_validated_persisted_retrieved_and_deleted(self) -> None:
         self.addCleanup(knowledge_index.reload)
@@ -228,7 +241,7 @@ class ApiTests(unittest.TestCase):
                     "caveats": [],
                 })
 
-        with patch("app.main.configured_provider", return_value=FakeProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=FakeProvider()):
             response = self.client.post("/api/ai/explain-node", json={
                 "componentId": "geometry.circle",
                 "parameters": {"radius": 2},
@@ -267,7 +280,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("ManimColor('#203040')", response.json()["code"])
 
     def test_preview_frame_returns_compiled_playhead_image_and_timing(self) -> None:
-        with patch("app.main.render_manager.preview_frame", return_value=(b"\x89PNG\r\n\x1a\nframe", 1234)) as preview:
+        with patch("app.api_support.render_manager.preview_frame", return_value=(b"\x89PNG\r\n\x1a\nframe", 1234)) as preview:
             response = self.client.post("/api/graphs/preview-frame", json={
                 "graph": {
                     "nodes": [
@@ -287,7 +300,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Create(", preview.call_args.args[0])
 
     def test_preview_frame_rejects_invalid_graph_before_rendering(self) -> None:
-        with patch("app.main.render_manager.preview_frame") as preview:
+        with patch("app.api_support.render_manager.preview_frame") as preview:
             response = self.client.post("/api/graphs/preview-frame", json={
                 "graph": {"nodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": -1}}]},
                 "timeline": [],
@@ -334,7 +347,7 @@ class ApiTests(unittest.TestCase):
                 })
 
         base = {"graph": {"nodes": [], "edges": []}, "timeline": [], "projectId": "project-a", "sceneId": "scene-a"}
-        with patch("app.main.configured_provider", return_value=CircleProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=CircleProvider()):
             proposed = self.client.post("/api/ai/proposals", json={**base, "mode": "generate", "prompt": "Draw and animate a circle"})
         self.assertEqual(proposed.status_code, 200, proposed.text)
         preview = proposed.json()
@@ -348,6 +361,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(applied.status_code, 200, applied.text)
         self.assertEqual(applied.json()["ir_digest"], preview["ir_digest"])
         self.assertEqual(applied.json()["graph"], preview["graph"])
+
+    def test_generated_nodes_that_reuse_existing_ids_are_renamed(self) -> None:
+        class ReusingProvider:
+            def generate(self, prompt, candidates, graph, timeline, evidence):
+                return GeneratedGraphAddition.model_validate({
+                    "nodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": []},
+                              {"id": "draw", "componentId": "animation.create", "parameters": []}],
+                    "edges": [{"source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
+                    "timeline": [{"nodeId": "draw", "start": 1, "duration": 1}],
+                    "summary": "Draw another circle.",
+                })
+
+        existing = {
+            "graph": {"nodes": [{"id": "circle", "componentId": "geometry.circle"},
+                                {"id": "draw", "componentId": "animation.create"}],
+                      "edges": [{"id": "e1", "source": "circle", "target": "draw"}]},
+            "timeline": [{"id": "t1", "nodeId": "draw", "start": 0, "duration": 1}],
+        }
+        with patch("app.routers.ai.configured_provider", return_value=ReusingProvider()):
+            response = self.client.post("/api/ai/generate-graph", json={**existing, "prompt": "Draw and animate a circle"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual([node["id"] for node in payload["graph"]["nodes"]], ["circle", "draw", "circle-2", "draw-2"])
+        self.assertIn(("circle-2", "draw-2"), [(edge["source"], edge["target"]) for edge in payload["graph"]["edges"]])
+        self.assertEqual([event["nodeId"] for event in payload["timeline"]], ["draw", "draw-2"])
 
     def test_approved_saved_scene_proposals_record_revision_lineage(self) -> None:
         from app.graph_patches import propose_patch
@@ -401,7 +439,7 @@ class ApiTests(unittest.TestCase):
                     "summary": "Draw a new circle.",
                 })
 
-        with patch("app.main.configured_provider", return_value=FakeProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=FakeProvider()):
             response = self.client.post("/api/ai/generate-graph", json={"prompt": "draw and animate a circle"})
         self.assertEqual(response.status_code, 200, response.text)
         payload = response.json()
@@ -433,42 +471,215 @@ class ApiTests(unittest.TestCase):
                     "summary": "Project a vector onto a direction.",
                 })
 
-        with patch("app.main.configured_provider", return_value=ProjectionProvider()):
-            response = self.client.post("/api/ai/generate-graph", json={
-                "prompt": "Drop a perpendicular to resolve a vector in another direction",
+        with patch("app.routers.ai.configured_provider", return_value=ProjectionProvider()), \
+                patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None):
+            for prompt in ("Drop a perpendicular to resolve a vector in another direction",
+                           "Изобрази проекцию вектора на заданное направление"):
+                with self.subTest(prompt=prompt):
+                    response = self.client.post("/api/ai/generate-graph", json={"prompt": prompt})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(len(response.json()["graph"]["edges"]), 3)
+
+    def test_kinematic_proposal_expands_typed_inputs_and_preserves_sent_evidence(self) -> None:
+        typed_inputs = {"position": "physics.position", "velocity": "physics.velocity",
+                        "acceleration": "physics.acceleration"}
+        addition = GeneratedGraphAddition.model_validate({
+            "nodes": [
+                {"id": handle, "componentId": component} for handle, component in typed_inputs.items()
+            ] + [
+                {"id": "path", "componentId": "physics.kinematic_path"},
+                {"id": "dot", "componentId": "geometry.dot"},
+                {"id": "motion", "componentId": "animation.move_along_path"},
+            ],
+            "edges": [
+                {"source": handle, "sourceHandle": handle, "target": "path", "targetHandle": handle}
+                for handle in typed_inputs
+            ] + [
+                {"source": "dot", "sourceHandle": "object", "target": "motion", "targetHandle": "object"},
+                {"source": "path", "sourceHandle": "object", "target": "motion", "targetHandle": "path"},
+            ],
+            "timeline": [{"nodeId": "motion", "start": 0, "duration": 2}],
+            "summary": "Animate a dot with typed initial conditions.",
+        })
+        provider = Mock()
+        provider.generate.return_value = addition
+        with patch("app.routers.ai.knowledge_index", KnowledgeIndex([])), \
+                patch("app.retrieval.knowledge._configured_semantic_adapters", return_value=None), \
+                patch("app.routers.ai.configured_provider", return_value=provider):
+            response = self.client.post("/api/ai/proposals", json={
+                "mode": "generate", "prompt": "physics.kinematic_path", "graph": {"nodes": [], "edges": []},
+                "timeline": [], "scene": {},
             })
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(len(response.json()["graph"]["edges"]), 3)
+        payload = response.json()
+        _, catalog, _, _, evidence = provider.generate.call_args.args
+        path = next(item for item in catalog if item["id"] == "physics.kinematic_path")
+        self.assertEqual({item["portId"]: item["providers"][0]["componentId"] for item in path["dependencies"]},
+                         typed_inputs)
+        evidence_ids = [item["recordId"] for item in evidence]
+        self.assertTrue({f"registry:{item}" for item in typed_inputs.values()}.issubset(evidence_ids))
+        self.assertEqual(payload["patch"]["evidence_ids"], evidence_ids)
+        self.assertEqual(len(payload["graph"]["edges"]), 5)
+        self.assertEqual(payload["timeline"][0]["nodeId"], "motion")
 
-    def test_graph_repair_returns_only_a_valid_replacement_graph(self) -> None:
-        class FakeProvider:
-            def repair(self, prompt, candidates, graph, timeline, issues, retrieval_evidence):
-                assert "animation input is not connected" in issues
-                assert any(component["id"] == "animation.create" for component in candidates)
-                return GraphRepairResponse.model_validate({
-                    "graph": {
-                        "schemaVersion": "1.0.0",
-                        "nodes": [
-                            {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": 1.2}, "position": {"x": 150, "y": 80}},
-                            {"id": "draw", "componentId": "animation.create", "parameters": {}, "position": {"x": 430, "y": 80}},
-                        ],
-                        "edges": [{"id": "circle-draw", "source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
-                    },
-                    "timeline": [{"id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1.2}],
-                    "summary": "Connected the circle to Create.",
-                })
+    def test_generation_corrects_one_unknown_component_without_rewriting_the_base(self) -> None:
+        provider = Mock()
+        provider.generate.return_value = GeneratedGraphAddition.model_validate({
+            "nodes": [{"id": "shape", "componentId": "fabricated.circle"},
+                      {"id": "reveal", "componentId": "animation.create"}],
+            "edges": [{"source": "shape", "target": "reveal", "sourceHandle": "object", "targetHandle": "object"}],
+            "timeline": [{"nodeId": "reveal", "start": 0.5, "duration": 1}],
+            "summary": "Draw a circle after the wait.",
+        })
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "shape", "componentId": "geometry.circle"}], "summary": "Use the registered Circle block.",
+        })
+        base_event = {"id": "base-wait", "nodeId": "wait", "start": 0, "duration": .5, "easing": "linear"}
+        body = {"mode": "generate", "prompt": "Draw a circle after the existing wait.",
+                "graph": {"nodes": [{"id": "wait", "componentId": "animation.wait"}], "edges": []},
+                "timeline": [base_event], "scene": {}}
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            response = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        provider.generate.assert_called_once()
+        provider.repair.assert_called_once()
+        _, candidates, graph, _, issues, evidence, scope = provider.repair.call_args.args
+        self.assertEqual(issues[0].node_id, "shape")
+        self.assertIn("geometry.circle", scope["replacementComponents"]["shape"])
+        self.assertNotIn("wait", scope["replacementComponents"])
+        self.assertTrue(all(component["id"] in COMPONENT_BY_ID for component in candidates))
+        self.assertLessEqual(len(candidates), 24)
+        self.assertTrue(any(node.component_id == "fabricated.circle" for node in graph.nodes))
+        result = response.json()
+        self.assertEqual(result["timeline"][0], base_event)
+        self.assertEqual([node["componentId"] for node in result["graph"]["nodes"]], ["animation.wait", "geometry.circle", "animation.create"])
+        self.assertTrue({item["recordId"] for item in evidence}.issubset(result["patch"]["evidence_ids"]))
+        self.assertLessEqual(len(result["patch"]["evidence_ids"]), 24)
 
-        with patch("app.main.configured_provider", return_value=FakeProvider()):
+        provider.repair.reset_mock()
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "wait", "componentId": "animation.create"}], "summary": "Rewrite the base.",
+        })
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            failed = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(failed.status_code, 422, failed.text)
+        self.assertIn("generation.component_not_retrieved", {issue["code"] for issue in failed.json()["detail"]})
+        provider.repair.assert_called_once()
+
+    def test_graph_repair_retrieves_a_producer_for_the_diagnosed_port(self) -> None:
+        provider = Mock()
+        provider.repair.return_value = RepairEdits.model_validate({
+            "addNodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": [{"name": "radius", "value": 1.2}]}],
+            "connections": [{"source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
+            "summary": "Connected a circle to Create.",
+        })
+        event = {"id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1, "easing": "linear"}
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/repair-graph", json={
-                "prompt": "Repair the disconnected animation.",
-                "graph": {"nodes": [{"id": "draw", "componentId": "animation.create"}], "edges": []},
-                "timeline": [{"id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1}],
-                "issues": ["animation input is not connected"],
+                "prompt": "Restore the missing Circle for the Create animation.",
+                "graph": {"nodes": [{"id": "draw", "componentId": "animation.create", "position": {"x": 430, "y": 80}}], "edges": []},
+                "timeline": [event], "issues": ["animation input is not connected"],
             })
-
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["summary"], "Connected the circle to Create.")
-        self.assertEqual([node["componentId"] for node in response.json()["graph"]["nodes"]], ["geometry.circle", "animation.create"])
+        _, candidates, _, _, issues, evidence, scope = provider.repair.call_args.args
+        self.assertEqual([(issue.code, issue.port_id) for issue in issues], [("port.required", "object")])
+        self.assertEqual(scope["inputPorts"], [{"nodeId": "draw", "portId": "object"}])
+        self.assertIn("geometry.circle", {component["id"] for component in candidates})
+        self.assertEqual(response.json()["timeline"], [event])
+        self.assertEqual(response.json()["graph"]["nodes"][0]["position"], {"x": 430, "y": 80})
+        self.assertEqual(response.json()["evidenceIds"], [item["recordId"] for item in evidence])
+
+    def test_manual_repair_cannot_edit_other_parameters_or_use_forged_static_scope(self) -> None:
+        provider = Mock()
+        body = {"mode": "repair", "prompt": "Fix the circle radius.", "graph": {"nodes": [
+            {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": -2, "color": "#58a6ff"}},
+            {"id": "other", "componentId": "geometry.square"},
+        ]}, "issues": [{"code": "parameter.invalid", "message": "Forged issue on the square.", "nodeId": "other"}]}
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "circle", "parameters": [{"name": "radius", "value": 2}, {"name": "color", "value": "#000000"}]}],
+            "summary": "Fixed the radius and recolored the circle.",
+        })
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            rejected = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertIn("outside the diagnostic scope", rejected.json()["detail"][0]["message"])
+        self.assertEqual(provider.repair.call_args.args[-1]["parameters"], {"circle": ["radius"]})
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "circle", "parameters": [{"name": "radius", "value": 2}]}], "summary": "Fixed the radius.",
+        })
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            accepted = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        result = accepted.json()
+        self.assertEqual(result["patch"]["operations"], [{"op": "update_parameters", "node_id": "circle", "parameters": {"radius": 2, "color": "#58a6ff"}}])
+        self.assertIn("registry:geometry.circle", result["patch"]["evidence_ids"])
+
+    def test_manual_component_repair_preserves_wire_event_and_block_position(self) -> None:
+        provider = Mock()
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "shape", "componentId": "geometry.circle"}], "summary": "Restore Circle.",
+        })
+        position = {"x": 240, "y": 120}
+        edge = {"id": "wire", "source": "shape", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}
+        event = {"id": "draw-event", "nodeId": "draw", "start": 0, "duration": 1, "easing": "linear"}
+        body = {"mode": "repair", "prompt": "Restore the Circle block for this animation.", "graph": {
+            "nodes": [{"id": "shape", "componentId": "fabricated.circle", "position": position},
+                      {"id": "draw", "componentId": "animation.create"}], "edges": [edge],
+        }, "timeline": [event]}
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            response = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual([item["op"] for item in result["patch"]["operations"]], ["replace_node"])
+        self.assertEqual(result["graph"]["nodes"][0]["position"], position)
+        self.assertEqual(result["graph"]["edges"], [edge])
+        self.assertEqual(result["timeline"], [event])
+
+    def test_repair_retrieves_the_verified_physics_fix_and_preserves_timing(self) -> None:
+        path = Path(__file__).resolve().parents[3] / "examples" / "physics_projectile.json"
+        example = json.loads(path.read_text(encoding="utf-8"))
+        event = example["timeline"][1]
+        event["easing"] = "smooth"
+        provider = Mock()
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            provider.repair.return_value = RepairEdits.model_validate({
+                "events": [{"eventId": event["id"], "nodeId": event["nodeId"], "start": event["start"], "duration": 1, "easing": "linear"}],
+                "summary": "Set linear easing and shorten the event.",
+            })
+            body = {"mode": "repair", "prompt": "Use physical time for the projectile.",
+                    "graph": example["graph"], "timeline": example["timeline"], "scene": example["scene"]}
+            rejected = self.client.post("/api/ai/proposals", json=body)
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+            provider.repair.return_value.events[0].duration = event["duration"]
+            response = self.client.post("/api/ai/proposals", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["timeline"][1], {**event, "easing": "linear"})
+        self.assertEqual([item["op"] for item in result["patch"]["operations"]], ["update_timing"])
+        self.assertEqual(result["repairEvidence"][0]["recordId"], "studio-0.1-known-fix-physics-easing")
+
+    def test_runtime_repair_uses_current_source_map_parameter_scope(self) -> None:
+        body = {"graph": {"nodes": [{"id": "curve", "componentId": "geometry.function_graph",
+                                     "parameters": {"expression": "1/0"}}]}}
+        compiled = self.client.post("/api/graphs/compile", json=body).json()
+        self.assertTrue(compiled["valid"], compiled)
+        entry = next(item for item in compiled["sourceMap"] if item["nodeId"] == "curve" and "expression" in item["parameters"])
+        runtime = {"code": "render.runtime", "nodeId": "curve", "operation": entry["operation"],
+                   "sourceLine": entry["startLine"], "message": "The renderer reported ZeroDivisionError.",
+                   "parameters": ["forged-parameter"]}
+        provider = Mock()
+        provider.repair.return_value = RepairEdits.model_validate({
+            "nodes": [{"nodeId": "curve", "parameters": [{"name": "expression", "value": "x**2"}]}],
+            "summary": "Restore a defined expression.",
+        })
+        with patch("app.routers.ai.configured_provider", return_value=provider):
+            stale = self.client.post("/api/ai/repair-graph", json={**body, "issues": [{**runtime, "sourceLine": 10000}]})
+            self.assertEqual(stale.status_code, 422, stale.text)
+            provider.repair.assert_not_called()
+            result = self.client.post("/api/ai/repair-graph", json={**body, "issues": [runtime]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(provider.repair.call_args.args[-1]["parameters"]["curve"], sorted(entry["parameters"]))
+        self.assertEqual(result.json()["graph"]["nodes"][0]["parameters"]["expression"], "x**2")
 
     def test_project_round_trip_uses_database_persistence(self) -> None:
         project_id = str(uuid4())
@@ -513,6 +724,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(reopened["scenes"]), 1)
         cannot_remove_last = self.client.delete(f"/api/projects/{project_id}/scenes/{first_scene_id}")
         self.assertEqual(cannot_remove_last.status_code, 409)
+
+    def test_oversized_asset_upload_reports_a_readable_limit(self) -> None:
+        project_id = str(uuid4())
+        created = self.client.post("/api/projects", json={
+            "id": project_id, "name": "Asset limit", "graph": {"nodes": [], "edges": []},
+        })
+        self.assertEqual(created.status_code, 201, created.text)
+        with patch.dict(os.environ, {"MANIM_STUDIO_MAX_ASSET_BYTES": str(1024 * 1024)}):
+            uploaded = self.client.post(
+                f"/api/projects/{project_id}/assets",
+                files={"file": ("large.bin", b"x" * (1024 * 1024 + 1), "application/octet-stream")},
+            )
+        self.assertEqual(uploaded.status_code, 413)
+        self.assertEqual(uploaded.json()["detail"], "large.bin is larger than the 1 MB upload limit.")
+        self.assertEqual(self.client.get(f"/api/projects/{project_id}/assets").json(), [])
 
     def test_legacy_project_update_preserves_scenes_and_assets_and_ignores_forged_assets(self) -> None:
         project_id = str(uuid4())
@@ -655,7 +881,7 @@ class ApiTests(unittest.TestCase):
              patch("app.celery_app.celery_app.control.revoke") as revoke:
             job = manager.create(NodeGraph(), [], SceneConfig(), "# generated", None)
             job_id = job.id
-            send_task.assert_called_once_with("manim_studio.render_job", args=[job_id], task_id=job_id)
+            send_task.assert_called_once_with("manim_studio.render_job", args=[job_id], task_id=job_id, retry=False)
             reopened = RenderManager(queue_mode="worker").get(job_id)
             self.assertEqual(reopened.status if reopened else None, "queued")
             cancelled = manager.cancel(job_id)
@@ -663,6 +889,154 @@ class ApiTests(unittest.TestCase):
             revoke.assert_called_once_with(job_id, terminate=False)
             worker_result = RenderManager(queue_mode="worker").run_queued(job_id)
             self.assertEqual(worker_result.status if worker_result else None, "cancelled")
+
+    def test_render_submissions_replay_after_concurrent_requests_and_manager_restart(self) -> None:
+        manager = RenderManager(queue_mode="celery")
+        body = {
+            "graph": {"nodes": [{"id": "circle", "componentId": "geometry.circle"},
+                                {"id": "draw", "componentId": "animation.create"}],
+                      "edges": [{"id": "target", "source": "circle", "target": "draw"}]},
+            "timeline": [{"nodeId": "draw", "start": 0, "duration": 1}],
+            "sceneId": "circle-scene", "revision": "v1",
+        }
+        headers = {"Idempotency-Key": str(uuid4())}
+        barrier = Barrier(2, timeout=30)
+        create = manager.create
+
+        def concurrent_create(*args, **kwargs):
+            barrier.wait()
+            return create(*args, **kwargs)
+
+        with patch("app.api_support.render_manager", manager), patch.object(manager, "create", side_effect=concurrent_create), \
+             patch("app.celery_app.celery_app.send_task") as send_task, ThreadPoolExecutor(max_workers=2) as executor:
+            requests = [executor.submit(self.client.post, "/api/renders", json=body, headers=headers) for _ in range(2)]
+            first, second = [future.result(timeout=40) for future in requests]
+            self.assertEqual(first.status_code, 202, first.text)
+            self.assertEqual(second.status_code, 202, second.text)
+            job_id = first.json()["id"]
+            self.assertEqual(second.json()["id"], job_id)
+            send_task.assert_called_once_with("manim_studio.render_job", args=[job_id], task_id=job_id, retry=False)
+        self.assertEqual([item.name for item in manager.root.iterdir()], [job_id])
+
+        reopened = RenderManager(queue_mode="worker")
+        reopened.cancel(job_id)  # The replay returns current status from the database.
+        with patch("app.api_support.render_manager", reopened), patch("app.routers.renders.compile_analysis") as compile_scene, \
+             patch("app.celery_app.celery_app.send_task") as send_task:
+            replay = self.client.post("/api/renders", json=body, headers=headers)
+            self.assertEqual(replay.status_code, 202, replay.text)
+            self.assertEqual((replay.json()["id"], replay.json()["status"]), (job_id, "cancelled"))
+            conflict = self.client.post("/api/renders", json={**body, "revision": "v2"}, headers=headers)
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            invalid = self.client.post("/api/renders", json=body, headers={"Idempotency-Key": "short"})
+            self.assertEqual(invalid.status_code, 422, invalid.text)
+            compile_scene.assert_not_called()
+            send_task.assert_not_called()
+
+    def test_celery_retries_persist_across_manager_restart_and_stop_at_the_limit(self) -> None:
+        from kombu.exceptions import OperationalError
+
+        def age_retry(job_id):
+            with session_scope() as session:
+                session.get(RenderJobRecord, job_id).updated_at = datetime.now(UTC) - timedelta(seconds=30)
+
+        manager = RenderManager(queue_mode="celery")
+        reopened = RenderManager(queue_mode="celery")
+        with patch("app.celery_app.celery_app.send_task", side_effect=[OperationalError("unavailable"), None]) as send:
+            job = manager.create(NodeGraph(), [], SceneConfig(), "# generated")
+            self.assertEqual(reopened.get(job.id).status, "queued")
+            self.assertIn("reconnect", reopened.get(job.id).message)
+            reopened.recover_queued()
+            send.assert_called_once()
+            age_retry(job.id)
+            reopened.recover_queued()
+            reopened.recover_queued()
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args_list[0], send.call_args_list[1])
+        with session_scope() as session:
+            record = session.get(RenderJobRecord, job.id)
+            self.assertEqual(record.task_id, job.id)
+            self.assertIs(record.request_data["dispatchConfirmed"], True)
+
+        with patch.object(manager, "_dispatch_celery"):
+            legacy = manager.create(NodeGraph(), [], SceneConfig(), "# generated")
+        with session_scope() as session:
+            # The previous API wrote the task ID before sending it to the broker.
+            session.get(RenderJobRecord, legacy.id).task_id = legacy.id
+        with patch("app.celery_app.celery_app.send_task") as send:
+            reopened.recover_queued()
+            reopened.recover_queued()
+            send.assert_called_once_with("manim_studio.render_job", args=[legacy.id], task_id=legacy.id, retry=False)
+
+        with patch("app.celery_app.celery_app.send_task", side_effect=OperationalError("unavailable")) as send:
+            exhausted = manager.create(NodeGraph(), [], SceneConfig(), "# generated")
+            for _ in range(6):
+                age_retry(exhausted.id)
+                reopened.recover_queued()
+            self.assertEqual(send.call_count, 5)
+            self.assertEqual(reopened.get(exhausted.id).status, "failed")
+
+    def test_local_recovery_waits_for_native_cleanup_and_honors_the_attempt_limit(self) -> None:
+        from app.render_cache import cache_lock
+        from app.rendering import _EXECUTION_LOCK, _NATIVE_LOCK
+
+        manager = RenderManager(queue_mode="local")
+        self.addCleanup(manager.executor.shutdown)
+        with patch.object(manager, "_submit_local"):
+            job = manager.create(NodeGraph(), [], SceneConfig(), "# generated")
+        with session_scope() as session:
+            record = session.get(RenderJobRecord, job.id)
+            record.status = "running"
+            record.request_data = {**record.request_data, "renderAttempts": 2}
+
+        for key in (_EXECUTION_LOCK, _NATIVE_LOCK):
+            with cache_lock(manager.root / job.id, key, 0) as held, patch.object(manager, "_submit_local") as submit:
+                self.assertTrue(held)
+                manager.recover_queued()
+                submit.assert_not_called()
+        with patch("app.rendering.subprocess.Popen") as launch:
+            manager.recover_queued()
+            manager.executor.shutdown()
+            manager.recover_queued()
+            launch.assert_not_called()
+        self.assertEqual(manager.get(job.id).status, "failed")
+        self.assertIn("interrupted again", manager.get(job.id).message)
+
+    def test_celery_recovery_republishes_an_abandoned_attempt_once(self) -> None:
+        from app.render_cache import cache_lock
+        from app.rendering import _DISPATCH_LOCK, _EXECUTION_LOCK, _NATIVE_LOCK
+
+        manager = RenderManager(queue_mode="celery")
+        with patch("app.celery_app.celery_app.send_task"):
+            job = manager.create(NodeGraph(), [], SceneConfig(), "# generated")
+
+        def interrupt(attempt):
+            with session_scope() as session:
+                record = session.get(RenderJobRecord, job.id)
+                record.status = "running"
+                record.request_data = {**record.request_data, "renderAttempts": attempt, "dispatchAttempts": 2}
+
+        interrupt(1)
+        for key in (_EXECUTION_LOCK, _NATIVE_LOCK, _DISPATCH_LOCK):
+            with cache_lock(manager.root / job.id, key, 0) as held:
+                self.assertTrue(held)
+                manager.recover_queued()
+                self.assertEqual(manager.get(job.id).status, "running")
+
+        with patch("app.celery_app.celery_app.send_task") as publish:
+            manager.recover_queued()
+            restarted = manager.get(job.id)
+            self.assertEqual((restarted.stage, restarted.attempt), ("queued", 1))
+            publish.assert_not_called()
+            manager.recover_queued()
+            manager.recover_queued()
+            publish.assert_called_once_with("manim_studio.render_job", args=[job.id], task_id=job.id, retry=False)
+
+        interrupt(2)
+        with patch("app.celery_app.celery_app.send_task") as publish:
+            manager.recover_queued()
+            manager.recover_queued()
+            self.assertEqual(manager.get(job.id).stage, "failed")
+            publish.assert_not_called()
 
     def test_s3_artifact_is_streamed_by_the_download_endpoint(self) -> None:
         manager = RenderManager(queue_mode="celery")
@@ -691,33 +1065,72 @@ class ApiTests(unittest.TestCase):
 
     def test_render_worker_persists_verified_output_through_s3_adapter(self) -> None:
         from app.artifact_storage import S3ArtifactStore
+        from app.render_identity import RenderEnvironment, RenderIdentity, VideoVerification, content_hash
 
         s3_client = Mock()
         manager = RenderManager(queue_mode="celery", artifact_store=S3ArtifactStore("studio-artifacts", s3_client))
+        project = self.client.post("/api/projects", json={"name": "Render provenance"}).json()
         with patch("app.celery_app.celery_app.send_task", side_effect=lambda *args, **kwargs: SimpleNamespace(id=kwargs["task_id"])):
-            queued = manager.create(NodeGraph(), [], SceneConfig(), "# generated", None)
+            queued = manager.create(NodeGraph(), [], SceneConfig(), "# generated", project["id"])
+        self.assertEqual(self.client.delete(f"/api/projects/{project['id']}").status_code, 204)
+        rendering = Event()
+        finish = Event()
 
         class FinishedProcess:
             returncode = 0
+            stdin = None
 
             @staticmethod
             def poll() -> int:
                 return 0
 
         def render_to_mp4(command, **kwargs):
+            rendering.set()
+            if not finish.wait(timeout=20):
+                raise TimeoutError("The duplicate delivery did not return while the original held the lock.")
             media_dir = Path(command[command.index("--media_dir") + 1])
             output = media_dir / "videos" / "scene" / "480p30" / "GeneratedScene.mp4"
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"\x00\x00\x00\x18ftyp" + b"0" * 1024)
             return FinishedProcess()
 
-        with patch("app.rendering.subprocess.Popen", side_effect=render_to_mp4):
-            completed = manager.run_queued(queued.id)
+        environment = RenderEnvironment(fingerprint="0" * 64, engineVersion="0.21.0",
+                                        dependencies={}, resources={}, cacheable=True, findings=[])
+        identity = RenderIdentity(sourceHash="1" * 64, compilerVersion="fixture", renderProfile={}, environment=environment)
+
+        def prepare(*args, **kwargs):
+            current = manager.get(queued.id)
+            self.assertEqual((current.status, current.stage, current.attempt), ("running", "preparing", 1))
+            return identity
+
+        def verification(path, _timeout):
+            current = manager.get(queued.id)
+            self.assertEqual((current.status, current.stage), ("running", "verifying"))
+            self.assertIsNone(manager.artifact_location(queued.id))
+            return VideoVerification(sha256=content_hash(path), sizeBytes=path.stat().st_size,
+                                     codec="h264", width=854, height=480, frameRate="30/1", duration=.2)
+        with patch("app.rendering.subprocess.Popen", side_effect=render_to_mp4) as launch, \
+                patch("app.rendering.render_identity", side_effect=prepare), \
+                patch("app.rendering.capture_environment", return_value=environment), \
+                patch("app.rendering.verify_video", side_effect=verification), ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(manager.run_queued, queued.id)
+            try:
+                self.assertTrue(rendering.wait(timeout=10))
+                duplicate = RenderManager(queue_mode="worker").run_queued(queued.id)
+                self.assertEqual((duplicate.status, duplicate.stage), ("running", "running"))
+            finally:
+                finish.set()
+            completed = result.result(timeout=15)
+            launch.assert_called_once()
 
         self.assertEqual(completed.status if completed else None, "succeeded")
-        s3_client.upload_file.assert_called_once()
-        upload_args = s3_client.upload_file.call_args
-        self.assertEqual(upload_args.args[1:], ("studio-artifacts", f"renders/{queued.id}/output.mp4"))
+        self.assertEqual(completed.stage, "completed")
+        self.assertEqual([call.args[1:] for call in s3_client.upload_file.call_args_list], [
+            ("studio-artifacts", f"renders/{queued.id}/output.mp4"),
+            ("studio-artifacts", f"renders/{queued.id}/manifest.json"),
+        ])
+        self.assertTrue(manager.manifest(queued.id).verification.decoded)
+        self.assertEqual(manager.manifest(queued.id).project_id, project["id"])
         with session_scope() as session:
             record = session.get(RenderJobRecord, queued.id)
             self.assertEqual(record.artifact_path if record else None, f"s3://studio-artifacts/renders/{queued.id}/output.mp4")

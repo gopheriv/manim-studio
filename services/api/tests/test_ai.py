@@ -10,13 +10,14 @@ from unittest.mock import patch
 from app.ai import (
     CodexCliProvider,
     OllamaProvider,
-    ProviderUnavailable,
     OpenAIResponsesProvider,
+    ProviderUnavailable,
+    _readable_provider_detail,
     configured_provider,
     llm_is_configured,
 )
 from app.registry import COMPONENT_BY_ID
-from app.schemas import NodeGraph
+from app.schemas import NodeGraph, ValidationIssue
 
 
 class OpenAIResponsesProviderTests(unittest.TestCase):
@@ -93,18 +94,11 @@ class OpenAIResponsesProviderTests(unittest.TestCase):
         self.assertEqual(body["text"]["format"]["schema"]["properties"]["nodes"]["items"]["properties"]["componentId"]["enum"], ["geometry.circle"])
         self.assertEqual(result.summary, "Create a circle.")
 
-    def test_repair_returns_a_full_schema_constrained_graph(self) -> None:
+    def test_repair_returns_bounded_schema_constrained_edits(self) -> None:
         output = {
-            "graph": {
-                "schemaVersion": "1.0.0",
-                "nodes": [
-                    {"id": "circle", "componentId": "geometry.circle", "parameters": [{"name": "radius", "value": 1.5}], "position": {"x": 180, "y": 90}},
-                    {"id": "draw", "componentId": "animation.create", "parameters": [], "position": {"x": 480, "y": 90}},
-                ],
-                "edges": [{"id": "circle-draw", "source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
-            },
-            "timeline": [{"id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1.2, "easing": "linear"}],
-            "summary": "Restored the missing object connection.",
+            "nodes": [{"nodeId": "circle", "componentId": None, "parameters": [{"name": "radius", "value": 1.5}], "removeParameters": []}],
+            "addNodes": [], "connections": [], "disconnect": [], "events": [], "removeEvents": [],
+            "summary": "Fixed the radius.",
         }
 
         class FakeResponse:
@@ -117,16 +111,20 @@ class OpenAIResponsesProviderTests(unittest.TestCase):
             provider = OpenAIResponsesProvider()
             with patch("app.ai.urllib.request.urlopen", side_effect=lambda request, timeout: (captured.update(request=request) or FakeResponse())):
                 repaired = provider.repair(
-                    "Fix the missing edge", [COMPONENT_BY_ID["geometry.circle"], COMPONENT_BY_ID["animation.create"]],
-                    NodeGraph(), [], ["animation input is not connected"], [],
+                    "Fix the radius", [COMPONENT_BY_ID["geometry.circle"]],
+                    NodeGraph(), [], [ValidationIssue(code="parameter.invalid", message="Invalid radius.", nodeId="circle")],
+                    [], {"parameters": {"circle": ["radius"]}},
                 )
 
         request_body = json.loads(captured["request"].data.decode("utf-8"))
-        self.assertEqual(request_body["text"]["format"]["name"], "manim_graph_repair")
+        self.assertEqual(request_body["text"]["format"]["name"], "manim_repair_edits")
         self.assertTrue(request_body["text"]["format"]["strict"])
-        self.assertEqual(repaired.graph.nodes[0].parameters, {"radius": 1.5})
-        self.assertEqual(repaired.timeline[0].node_id, "draw")
-        self.assertEqual(repaired.summary, "Restored the missing object connection.")
+        schema = request_body["text"]["format"]["schema"]
+        self.assertNotIn("graph", schema["properties"])
+        self.assertEqual(schema["properties"]["nodes"]["maxItems"], 12)
+        self.assertEqual(json.loads(request_body["input"][1]["content"])["editableScope"], {"parameters": {"circle": ["radius"]}})
+        self.assertEqual(repaired.nodes[0].parameters[0].value, 1.5)
+        self.assertEqual(repaired.summary, "Fixed the radius.")
 
 
 class CodexCliProviderTests(unittest.TestCase):
@@ -139,13 +137,9 @@ class CodexCliProviderTests(unittest.TestCase):
                 "summary": "Create a circle.",
             },
             {
-                "graph": {
-                    "schemaVersion": "1.0.0",
-                    "nodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": [], "position": {"x": 0, "y": 0}}],
-                    "edges": [],
-                },
-                "timeline": [],
-                "summary": "Keep the valid graph.",
+                "nodes": [{"nodeId": "circle", "componentId": None, "parameters": [{"name": "radius", "value": 1.5}], "removeParameters": []}],
+                "addNodes": [], "connections": [], "disconnect": [], "events": [], "removeEvents": [],
+                "summary": "Fixed the radius.",
             },
             {"explanation": "Creates a circle.", "parameterNotes": [], "caveats": []},
         ]
@@ -187,7 +181,7 @@ class CodexCliProviderTests(unittest.TestCase):
                 [{"recordId": "manim-api-circle", "excerpt": "Circle is a Manim mobject."}],
             )
             repaired = provider.repair(
-                "Keep the valid graph", [COMPONENT_BY_ID["geometry.circle"]], NodeGraph(), [], [], [],
+                "Fix the radius", [COMPONENT_BY_ID["geometry.circle"]], NodeGraph(), [], [], [], {},
             )
             explained = provider.explain_node(
                 COMPONENT_BY_ID["geometry.circle"], {"radius": 1}, "Explain this block.", [],
@@ -195,7 +189,7 @@ class CodexCliProviderTests(unittest.TestCase):
 
         self.assertIsInstance(provider, CodexCliProvider)
         self.assertEqual(generated.summary, "Create a circle.")
-        self.assertEqual(repaired.summary, "Keep the valid graph.")
+        self.assertEqual(repaired.summary, "Fixed the radius.")
         self.assertEqual(explained.explanation, "Creates a circle.")
         self.assertEqual(len(captured), 3)
         self.assertEqual([kwargs["timeout"] for _, kwargs in captured], [75, 75, 75])
@@ -227,13 +221,9 @@ class OllamaProviderTests(unittest.TestCase):
                 "summary": "Create a circle.",
             },
             {
-                "graph": {
-                    "schemaVersion": "1.0.0",
-                    "nodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": [], "position": {"x": 0, "y": 0}}],
-                    "edges": [],
-                },
-                "timeline": [],
-                "summary": "Keep the valid graph.",
+                "nodes": [{"nodeId": "circle", "componentId": None, "parameters": [{"name": "radius", "value": 1.5}], "removeParameters": []}],
+                "addNodes": [], "connections": [], "disconnect": [], "events": [], "removeEvents": [],
+                "summary": "Fixed the radius.",
             },
             {"explanation": "Creates a circle.", "parameterNotes": [], "caveats": []},
         ]
@@ -258,11 +248,11 @@ class OllamaProviderTests(unittest.TestCase):
         }, clear=True), patch("app.ai.urllib.request.urlopen", side_effect=fake_urlopen):
             provider = configured_provider()
             generated = provider.generate("Draw a circle", [COMPONENT_BY_ID["geometry.circle"]], NodeGraph(), [], [])
-            repaired = provider.repair("Keep the valid graph", [COMPONENT_BY_ID["geometry.circle"]], NodeGraph(), [], [], [])
+            repaired = provider.repair("Fix the radius", [COMPONENT_BY_ID["geometry.circle"]], NodeGraph(), [], [], [], {})
             explained = provider.explain_node(COMPONENT_BY_ID["geometry.circle"], {"radius": 1}, "Explain it", [])
 
         self.assertEqual(generated.summary, "Create a circle.")
-        self.assertEqual(repaired.summary, "Keep the valid graph.")
+        self.assertEqual(repaired.summary, "Fixed the radius.")
         self.assertEqual(explained.explanation, "Creates a circle.")
         self.assertEqual(len(captured), 3)
         for request, timeout in captured:
@@ -277,5 +267,17 @@ class OllamaProviderTests(unittest.TestCase):
             self.assertGreater(timeout, 60)
 
 
+class ProviderErrorDetailTests(unittest.TestCase):
+    def test_provider_detail_strips_terminal_escapes_and_truncates(self) -> None:
+        raw = "Expected values to be strictly equal:\n\n\x1b[32mactual\x1b[39m \x1b[31mexpected\x1b[39m " + "x" * 400
+        detail = _readable_provider_detail(raw)
+        self.assertNotIn("\x1b", detail)
+        self.assertNotIn("\n", detail)
+        self.assertTrue(detail.startswith("Expected values to be strictly equal: actual expected"))
+        self.assertLessEqual(len(detail), 200)
+        self.assertTrue(detail.endswith("…"))
+
+
 if __name__ == "__main__":
     unittest.main()
+

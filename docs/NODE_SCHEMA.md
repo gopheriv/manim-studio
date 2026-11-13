@@ -19,3 +19,14 @@ Each definition has a fixed `kind` mapped to compiler logic. `manimSymbols` maps
 ## Parameter validation
 
 The backend fills registered defaults, rejects unknown fields and non-finite values, validates numeric limits and collection dimensions, and applies operation-specific constraints. Colors use six-digit hex values. Function expressions and formula strings are validated before becoming generated source.
+
+## Mathematical verification
+
+- `control.verify_expression` takes a `symbolic_expression` connection from Function Graph or uses its local expression. Its expected expression, operation, and domain determine the claim.
+- `control.verify_point` takes the `geometry_point` output from Dot and the `geometry_reference` output from Circle or Line. It checks the authored dot center before timeline animation.
+- `control.verify_tangent` takes the Function Graph's `symbolic_expression` output and the Line's `tangent_segment` output. The graph needs explicit Axes or Number Plane. The `at_x` value is in the graph's data coordinates and the line endpoints are in scene coordinates.
+- `control.verify_force` takes `force`, `mass`, and `acceleration` inputs in SI units and verifies the constant-force relationship on both axes.
+- `control.verify_matrix` takes the `matrix_calculation` output from a supported algebra diagram and checks a table of exact expected entries.
+- `control.verify_path_position` takes an `analytic_trajectory` output. It checks the `expected` two-dimensional position in meters at `time` physical seconds, using an absolute Euclidean `tolerance` in meters.
+
+The Code panel shows the outcome, assumptions, and counterexample or measured error when available. [Mathematical verification](adr/004-mathematical-verification.md)

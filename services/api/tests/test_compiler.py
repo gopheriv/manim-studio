@@ -4,14 +4,15 @@ import ast
 import importlib.util
 import unittest
 
-from app.compiler import compile_graph
-from app.catalog_animation import ANIMATION_GROUP_KINDS
-from app.registry import COMPONENTS, COMPONENT_BY_ID, qualifying_component_count
-from app.schemas import NodeGraph, SceneConfig, TimelineEvent
-from app.validator import validate_graph
 from catalog_fixture_utils import execute_construct_without_render, object_fixture
 from test_animation_catalog import grouped_fixture
 from test_reactive_catalog import composed_fixture
+
+from app.catalog.animation import ANIMATION_GROUP_KINDS
+from app.compiler import compile_graph
+from app.registry import COMPONENT_BY_ID, COMPONENTS, qualifying_component_count
+from app.schemas import NodeGraph, SceneConfig, TimelineEvent
+from app.validator import validate_graph
 
 
 def graph(nodes: list[dict], edges: list[dict] | None = None) -> NodeGraph:
@@ -178,7 +179,41 @@ class CompilerTests(unittest.TestCase):
                                       "sourceHandle": "scene", "targetHandle": "scene"})
                     timeline = [event("action")]
                 elif component["executionBehavior"] == "control":
-                    if component["kind"] == "wait":
+                    if component["kind"] == "control_verify_matrix":
+                        nodes = [{"id": "control", "componentId": component["id"]},
+                                 {"id": "matrix", "componentId": "algebra.matrix_value"},
+                                 {"id": "transpose", "componentId": "algebra.matrix_transpose"}]
+                        edges = [{"id": "matrix-transpose", "source": "matrix", "target": "transpose",
+                                  "sourceHandle": "matrix", "targetHandle": "matrix"},
+                                 {"id": "checked-result", "source": "transpose", "target": "control",
+                                  "sourceHandle": "calculation", "targetHandle": "calculation"}]
+                        timeline = []
+                    elif component["kind"] == "control_verify_expression":
+                        nodes = [{"id": "control", "componentId": component["id"]}]
+                        edges, timeline = [], []
+                    elif component["kind"] == "control_verify_tangent":
+                        nodes = [{"id": "control", "componentId": component["id"]},
+                                 {"id": "axes", "componentId": "geometry.axes", "parameters": {"y_min": -3, "y_max": 3}},
+                                 {"id": "graph", "componentId": "geometry.function_graph"},
+                                 {"id": "line", "componentId": "geometry.line"}]
+                        edges = [{"id": "axes-graph", "source": "axes", "target": "graph", "targetHandle": "axes"},
+                                 {"id": "graph-control", "source": "graph", "target": "control",
+                                  "sourceHandle": "expression", "targetHandle": "function"},
+                                 {"id": "line-control", "source": "line", "target": "control",
+                                  "sourceHandle": "line", "targetHandle": "line"}]
+                        timeline = []
+                    elif component["kind"] in {"control_verify_point", "control_verify_force", "control_verify_path_position"}:
+                        providers = ({"point": "geometry.dot", "reference": "geometry.circle"}
+                                     if component["kind"] == "control_verify_point" else
+                                     {"trajectory": "physics.projectile_path"}
+                                     if component["kind"] == "control_verify_path_position" else
+                                     {"force": "physics.force", "mass": "physics.mass", "acceleration": "physics.gravity"})
+                        nodes = [{"id": "control", "componentId": component["id"]},
+                                 *({"id": handle, "componentId": provider} for handle, provider in providers.items())]
+                        edges = [{"id": f"{handle}-control", "source": handle, "target": "control",
+                                  "sourceHandle": handle, "targetHandle": handle} for handle in providers]
+                        timeline = []
+                    elif component["kind"] == "wait":
                         nodes = [{"id": "delay", "componentId": component["id"]}]
                         edges = []
                         timeline = [event("delay", 0, 0.25)]
@@ -730,7 +765,9 @@ class CompilerTests(unittest.TestCase):
             {"id": "b-shape", "source": "shape", "target": "b"},
         ])
         result = validate_graph(scene, [event("a", 0, 2), event("b", 1, 2)])
-        self.assertTrue(any(issue.code == "timeline.partial_overlap" for issue in result.issues))
+        issue = next(issue for issue in result.issues if issue.code == "timeline.resource_conflict")
+        self.assertEqual((issue.target_id, issue.start, issue.end), ("shape", 1, 2))
+        self.assertTrue(issue.resolution)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import type { SceneConfig, TimelineEvent } from './types';
+
 export type SceneRevisionIdentity = {
   projectId: string;
   sceneId: string;
@@ -28,6 +30,12 @@ function hash(value: string): string {
 
 export function sceneRevision(projectId: string, sceneId: string, graph: unknown, timeline: unknown, scene: unknown): string {
   return hash(canonical({ projectId, sceneId, graph, timeline, scene }));
+}
+
+export function proposalRecoveryRevision(projectId: string, sceneId: string, graph: unknown, timeline: TimelineEvent[], scene: SceneConfig): string {
+  const normalizedTimeline = timeline.map((event) => ({ ...event, easing: event.easing ?? 'linear' }));
+  const normalizedScene = { ...scene, pixelWidth: scene.pixelWidth ?? null, pixelHeight: scene.pixelHeight ?? null };
+  return sceneRevision(projectId, sceneId, graph, normalizedTimeline, normalizedScene);
 }
 
 export function sameSceneRevision(left: SceneRevisionIdentity | null | undefined, right: SceneRevisionIdentity | null | undefined): boolean {

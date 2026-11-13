@@ -32,7 +32,7 @@ type StudioState = {
   addNode: (component: ComponentDefinition, position: { x: number; y: number }) => string;
   updateParameter: (nodeId: string, name: string, value: unknown) => void;
   connect: (connection: Connection) => void;
-  removeNodes: (ids: string[]) => void;
+  removeNodes: (ids: string[], edgeIds?: string[]) => void;
   markSaved: (project: ProjectDocument) => void;
   loadProject: (project: ProjectDocument) => void;
   applyGeneratedGraph: (graph: ProjectDocument['graph'], timeline: TimelineEvent[], scene?: SceneConfig) => void;
@@ -285,10 +285,12 @@ export const useStudio = create<StudioState>((set, get) => ({
     };
   }),
   connect: (connection) => get().setEdges(addEdge({ ...connection, id: crypto.randomUUID(), type: 'smoothstep', animated: true }, get().edges)),
-  removeNodes: (ids) => set((state) => {
-    if (!state.nodes.some((node) => ids.includes(node.id))) return state;
+  removeNodes: (ids, edgeIds = []) => set((state) => {
+    const removedEdgeIds = new Set(edgeIds);
+    if (!state.nodes.some((node) => ids.includes(node.id)) && !state.edges.some((edge) => removedEdgeIds.has(edge.id))) return state;
     const nodes = state.nodes.filter((node) => !ids.includes(node.id));
-    const edges = state.edges.filter((edge) => !ids.includes(edge.source) && !ids.includes(edge.target));
+    // One history entry covers the nodes and every connection removed with them.
+    const edges = state.edges.filter((edge) => !removedEdgeIds.has(edge.id) && !ids.includes(edge.source) && !ids.includes(edge.target));
     return {
       ...historyBeforeChange(state),
       nodes,
@@ -310,13 +312,15 @@ export const useStudio = create<StudioState>((set, get) => ({
       updatedAt: project.updatedAt,
     } satisfies SceneDocument];
     const active = scenes.find((scene) => scene.id === project.activeSceneId) ?? scenes[0];
+    const scene = { ...defaultScene, ...active.rendererConfig };
+    const timeline = active.timeline ?? [];
     const normalized: ProjectDocument = {
       ...project,
       scenes,
       activeSceneId: active.id,
       graph: active.graph,
-      timeline: active.timeline,
-      scene: active.rendererConfig,
+      timeline,
+      scene,
     };
     const componentMap = new Map(get().components.map((component) => [component.id, component]));
     const nodes: StudioNode[] = active.graph.nodes.map((node) => {
@@ -325,7 +329,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       return {
         id: node.id,
         type: 'studio',
-        position: node.position,
+        position: { x: node.position?.x ?? 0, y: node.position?.y ?? 0 },
         data: {
           componentId: component.id,
           name: component.name,
@@ -333,14 +337,20 @@ export const useStudio = create<StudioState>((set, get) => ({
           description: component.description,
           kind: component.kind,
           executionBehavior: component.executionBehavior,
-          parameters: node.parameters,
+          parameters: node.parameters ?? {},
           inputs: component.inputs,
           outputs: component.outputs,
         },
       };
     });
-    const edges: StudioEdge[] = active.graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', animated: true }));
-    set({ nodes, edges, timeline: active.timeline, scene: active.rendererConfig, project: normalized, dirty: false,
+    const edges: StudioEdge[] = (active.graph.edges ?? []).map((edge) => ({
+      ...edge,
+      sourceHandle: edge.sourceHandle ?? 'object',
+      targetHandle: edge.targetHandle ?? 'object',
+      type: 'smoothstep',
+      animated: true,
+    }));
+    set({ nodes, edges, timeline, scene, project: normalized, dirty: false,
       selectedNodeId: null, historyPast: [], historyFuture: [], clipboard: null, pasteCount: 0 });
   },
   applyGeneratedGraph: (graph, timeline, scene) => {
@@ -454,11 +464,11 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
 }));
 
-export function toProjectDocument(state: StudioState, name?: string): ProjectDocument {
+export function toProjectDocument(state: StudioState, name?: string, project = state.project): ProjectDocument {
   const now = new Date().toISOString();
   const graph = projectGraph(state.nodes, state.edges);
-  const sceneId = state.project?.activeSceneId ?? state.project?.scenes?.[0]?.id ?? crypto.randomUUID();
-  const previousScenes = state.project?.scenes ?? [];
+  const sceneId = project?.activeSceneId ?? project?.scenes?.[0]?.id ?? project?.id ?? crypto.randomUUID();
+  const previousScenes = project?.scenes ?? [];
   const previousActive = previousScenes.find((scene) => scene.id === sceneId);
   const activeScene: SceneDocument = {
     id: sceneId,
@@ -466,22 +476,22 @@ export function toProjectDocument(state: StudioState, name?: string): ProjectDoc
     graph,
     timeline: state.timeline,
     rendererConfig: state.scene,
-    createdAt: previousActive?.createdAt ?? state.project?.createdAt ?? now,
+    createdAt: previousActive?.createdAt ?? project?.createdAt ?? now,
     updatedAt: now,
   };
   const scenes = [activeScene, ...previousScenes.filter((scene) => scene.id !== sceneId)];
   return {
     schemaVersion: '1.0.0',
-    id: state.project?.id ?? crypto.randomUUID(),
-    name: (name ?? state.project?.name ?? 'Untitled Scene').trim() || 'Untitled Scene',
+    id: project?.id ?? crypto.randomUUID(),
+    name: (name ?? project?.name ?? 'Untitled Scene').trim() || 'Untitled Scene',
     graph,
     timeline: state.timeline,
     scene: state.scene,
     scenes,
     activeSceneId: sceneId,
-    assets: state.project?.assets ?? [],
-    sourceVersion: state.project?.sourceVersion ?? '1.0.0',
-    createdAt: state.project?.createdAt ?? now,
+    assets: project?.assets ?? [],
+    sourceVersion: project?.sourceVersion ?? '1.0.0',
+    createdAt: project?.createdAt ?? now,
     updatedAt: now,
   };
 }

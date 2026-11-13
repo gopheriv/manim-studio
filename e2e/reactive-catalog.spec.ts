@@ -15,9 +15,9 @@ test('only animates mutable trackers and exports the measured path of a calculat
   await page.locator('.react-flow__controls-fitview').click();
   const trackerInput = node(page, 'Interpolate Moving Points').locator('.react-flow__handle.target[data-handleid="tracker"]');
   const previous = await edges(page).count();
-  await connect(page, node(page, 'Tracked Parametric Point').locator('.react-flow__handle.source'), trackerInput);
+  await connect(page, node(page, 'Tracked Parametric Point').locator('.react-flow__handle.source').first(), trackerInput);
   await expect(edges(page)).toHaveCount(previous);
-  await connect(page, calc.locator('.react-flow__handle.source'), trackerInput);
+  await connect(page, calc.locator('.react-flow__handle.source').first(), trackerInput);
   await expect(edges(page)).toHaveCount(previous + 1);
 
   await example.selectOption({ label: 'Trackers · Trace a moving point' });

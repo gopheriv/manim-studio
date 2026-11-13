@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 
-from app.knowledge import KnowledgeIndex
-from app.vector_store import QdrantVectorStore, VectorStoreError
+from app.retrieval.knowledge import KnowledgeIndex
+from app.retrieval.vector_store import QdrantVectorStore, VectorStoreError
 
 
 class FakeVectorStore(QdrantVectorStore):

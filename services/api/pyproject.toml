@@ -1,0 +1,88 @@
+[project]
+name = "manim-studio-api"
+version = "0.1.0"
+description = "FastAPI service that validates, compiles and renders Manim Studio scenes."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.162.2",
+    "uvicorn[standard]==0.41.0",
+    "pydantic==2.13.3",
+    "manim==0.21.0",
+    "sympy==1.14.0",
+    "SQLAlchemy==2.1.8",
+    "alembic==1.20.1",
+    "celery[redis]==5.7.0",
+    "psycopg[binary]==3.3.6",
+    "boto3==1.43.126",
+    "python-multipart==0.0.33",
+    "snowballstemmer==3.1.1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx==0.28.1",
+    "pytest==9.1.1",
+    "hypothesis==6.170.15",
+    "ruff==0.15.20",
+]
+
+[tool.uv]
+# The API runs from this folder (`app` package on the path); it is not built as a wheel.
+package = false
+# Transitive versions verified by the full backend, e2e and QA runs (Nov 2026).
+# numpy 2.5 breaks ManimCE 0.21 vector math; upgrade these deliberately with a full test run.
+constraint-dependencies = [
+    "annotated-doc==0.0.4",
+    "annotated-types==0.7.0",
+    "anyio==4.13.0",
+    "av==17.0.1",
+    "beautifulsoup4==4.14.3",
+    "botocore==1.43.126",
+    "certifi==2026.4.22",
+    "click==8.5.0",
+    "cloup==3.0.9",
+    "decorator==5.2.1",
+    "httptools==0.8.0",
+    "idna==3.13",
+    "iniconfig==2.3.0",
+    "manimpango==0.6.1",
+    "mapbox-earcut==2.0.0",
+    "markdown-it-py==4.0.0",
+    "markupsafe==3.0.3",
+    "networkx==3.6.1",
+    "numpy==2.4.4",
+    "pillow==12.2.0",
+    "pluggy==1.6.0",
+    "prompt-toolkit==3.0.52",
+    "pycairo==1.29.0",
+    "pyglet==2.1.14",
+    "pygments==2.20.0",
+    "python-dotenv==1.2.2",
+    "scipy==1.17.1",
+    "soupsieve==2.8.3",
+    "starlette==1.3.1",
+    "tqdm==4.67.3",
+    "typing-extensions==4.15.0",
+    "typing-inspection==0.4.2",
+    "tzdata==2026.2",
+    "urllib3==2.6.3",
+    "watchdog==6.0.0",
+    "watchfiles==1.2.0",
+    "wcwidth==0.8.1",
+    "websockets==16.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+# Correctness-focused rules; style is left to review until the codebase is reformatted.
+select = ["E9", "F", "B", "UP", "I"]
+# B905: zip() calls rely on documented equal-length inputs; strict= would change failure behaviour.
+ignore = ["B008", "B905", "UP040", "UP047"]

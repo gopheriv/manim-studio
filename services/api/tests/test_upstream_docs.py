@@ -6,7 +6,7 @@ import unittest
 import zlib
 from unittest.mock import patch
 
-from app.upstream_docs import (
+from app.retrieval.upstream_docs import (
     UpstreamDocsError,
     UpstreamDocsLoadResult,
     load_cached_upstream_docs,
@@ -109,7 +109,7 @@ class UpstreamDocsTests(unittest.TestCase):
                 return self.inventory
             return self.html
 
-        with patch("app.upstream_docs._MAX_INDEXED_TEXT_CHARS", 1):
+        with patch("app.retrieval.upstream_docs._MAX_INDEXED_TEXT_CHARS", 1):
             result = load_upstream_api_records(self.version, fetcher=fetcher, max_pages=10, retrieved_at="2026-11-09")
 
         self.assertEqual(result.pages_discovered, 2)
@@ -164,7 +164,7 @@ class UpstreamDocsTests(unittest.TestCase):
         self.assertEqual(load_cached_upstream_docs("0.20.0"), [])
 
     def test_cached_official_records_are_loaded_into_hybrid_component_evidence(self) -> None:
-        from app.knowledge import KnowledgeIndex
+        from app.retrieval.knowledge import KnowledgeIndex
 
         with tempfile.TemporaryDirectory() as data_dir, patch.dict("os.environ", {"MANIM_STUDIO_DATA_DIR": data_dir}):
             result = UpstreamDocsLoadResult(
@@ -188,7 +188,7 @@ class UpstreamDocsTests(unittest.TestCase):
                 pages_skipped=0,
             )
             save_upstream_docs_cache(result)
-            with patch("app.knowledge.installed_manim_version", return_value=self.version):
+            with patch("app.retrieval.knowledge.installed_manim_version", return_value=self.version):
                 index = KnowledgeIndex()
 
         results = index.search_components("official circle radius measured in scene units", limit=5, manim_version=self.version)

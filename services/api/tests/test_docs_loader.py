@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from app.docs_loader import load_installed_api_records
-from app.registry import COMPONENTS, COMPONENT_BY_ID
+from app.registry import COMPONENT_BY_ID, COMPONENTS
+from app.retrieval.docs_loader import load_installed_api_records
 
 
 class InstalledManimDocsLoaderTests(unittest.TestCase):
     def test_unavailable_or_broken_manim_import_leaves_curated_corpus_usable(self) -> None:
-        with patch("app.docs_loader.importlib.import_module", side_effect=OSError("Cairo is unavailable")):
+        with patch("app.retrieval.docs_loader.importlib.import_module", side_effect=OSError("Cairo is unavailable")):
             records = load_installed_api_records(
                 [{**COMPONENT_BY_ID["geometry.circle"], "manimSymbols": ["Circle"]}],
                 version="0.21.0",

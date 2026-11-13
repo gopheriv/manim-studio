@@ -14,9 +14,14 @@
     "build": "npm run build --workspace @manim-studio/web",
     "typecheck": "npm run typecheck --workspace @manim-studio/web",
     "test": "npm run test --workspace @manim-studio/web",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "lint": "npm run lint --workspace @manim-studio/web",
+    "e2e:smoke": "playwright test e2e/parabola-lesson.spec.ts e2e/workspace-recovery.spec.ts e2e/ai-proposal.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

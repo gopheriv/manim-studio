@@ -3,16 +3,25 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import select, update
 
 from .db import database_url, session_scope
-from .graph_patches import (CommittedScenePatch, CommitScenePatch, InvalidPatch, PatchApplication,
-                            PatchConflict, ScenePatchRevision, apply_graph_patch)
+from .graph_patches import (
+    CommitScenePatch,
+    CommittedScenePatch,
+    InvalidPatch,
+    PatchApplication,
+    PatchConflict,
+    ScenePatchRevision,
+    apply_graph_patch,
+)
 from .models import ProjectRecord, ProjectRevisionRecord
+from .proposal_runs import record_proposal_approval
 from .schemas import ProjectDocument, SceneDocument
 
 _legacy_lock = threading.Lock()
@@ -135,7 +144,8 @@ def list_projects() -> list[ProjectDocument]:
         return [_canonical_project(ProjectDocument.model_validate(record.document)) for record in records]
 
 
-def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch) -> CommittedScenePatch:
+def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch, *,
+                       verify: Callable[[PatchApplication], None] | None = None) -> CommittedScenePatch:
     """Atomically update the saved scene and append its approved revision."""
     _import_legacy_projects()
     with session_scope() as session:
@@ -150,11 +160,14 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
             raise PatchConflict("The saved project changed. Reopen it and request a new proposal.")
         if not request.patch.operations:
             raise InvalidPatch("An empty proposal does not create a saved revision.")
-        candidate = apply_graph_patch(PatchApplication(
+        application = PatchApplication(
             graph=scene.graph, timeline=scene.timeline, scene=scene.renderer_config,
-            projectId=project_id, sceneId=scene_id, patch=request.patch,
-        ))
-        now = datetime.now(timezone.utc)
+            projectId=project_id, sceneId=scene_id, patch=request.patch, proposalRunId=request.proposal_run_id,
+        )
+        if verify is not None:
+            verify(application)
+        candidate = apply_graph_patch(application)
+        now = datetime.now(UTC)
         next_scene = scene.model_copy(update={"graph": candidate.graph, "timeline": candidate.timeline,
                                               "renderer_config": candidate.scene, "updated_at": now})
         next_project = project.model_copy(update={
@@ -175,6 +188,7 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
         ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(1))
         revision = ScenePatchRevision(id=str(uuid4()), parent_id=parent_id, base_revision=request.patch.base_revision,
                                       ir_digest=candidate.ir_digest, applied_at=now, patch=request.patch, scene=next_scene)
+        record_proposal_approval(session, application, candidate.ir_digest, committed_revision_id=revision.id)
         session.add(ProjectRevisionRecord(
             id=revision.id, project_id=project_id, scene_id=scene_id, parent_id=parent_id,
             base_revision=revision.base_revision, ir_digest=revision.ir_digest, applied_at=now,
@@ -182,6 +196,7 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
             scene_document=next_scene.model_dump(mode="json", by_alias=True),
         ))
     return CommittedScenePatch(graph=candidate.graph, timeline=candidate.timeline, scene=candidate.scene,
+                               mathFindings=candidate.math_findings,
                                ir_digest=candidate.ir_digest, project=next_project, revision=revision)
 
 
@@ -198,7 +213,7 @@ def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatc
             ProjectRevisionRecord.project_id == project_id, ProjectRevisionRecord.scene_id == scene_id,
         ).order_by(ProjectRevisionRecord.applied_at.desc(), ProjectRevisionRecord.id.desc()).limit(30))
         return [ScenePatchRevision(id=row.id, parent_id=row.parent_id, base_revision=row.base_revision,
-                                   ir_digest=row.ir_digest, applied_at=row.applied_at if row.applied_at.tzinfo else row.applied_at.replace(tzinfo=timezone.utc),
+                                   ir_digest=row.ir_digest, applied_at=row.applied_at if row.applied_at.tzinfo else row.applied_at.replace(tzinfo=UTC),
                                    patch=row.patch, scene=row.scene_document) for row in rows]
 
 

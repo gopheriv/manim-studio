@@ -22,9 +22,9 @@ test('browses data blocks and renders an edited histogram through the editor', a
   await page.locator('.react-flow__controls-fitview').click();
   const target = node(page, 'Histogram').locator('.react-flow__handle.target[data-handleid="axes"]');
   const count = await edges(page).count();
-  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source'), target);
+  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(count);
-  await connect(page, node(page, 'Axes').locator('.react-flow__handle.source'), target);
+  await connect(page, node(page, 'Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(count + 1);
 
   await example.selectOption({ label: 'Statistics · Bin observations' });
