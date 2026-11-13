@@ -48,7 +48,10 @@ def renderer_environment() -> dict[str, str]:
         "MPLCONFIGDIR", "LANG", "LC_ALL", "LC_CTYPE",
     }
     environment = {name: value for name, value in os.environ.items() if name in allowed}
-    environment.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", COLUMNS="200")
+    # UTF-8 mode: Manim writes straight into render.log, which the API reads as UTF-8. Without it, Windows
+    # renderers emit the ANSI code page (e.g. cp1251), garbling non-ASCII paths and messages in the Logs panel.
+    environment.update(PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", COLUMNS="200",
+                       PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     return environment
 
 

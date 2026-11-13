@@ -1152,6 +1152,9 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("MANIM_STUDIO_S3_SECRET_ACCESS_KEY", environment)
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", environment)
         self.assertEqual(environment["PYTHONUNBUFFERED"], "1")
+        # Renderer output lands in render.log, which the API reads as UTF-8 on every platform.
+        self.assertEqual(environment["PYTHONUTF8"], "1")
+        self.assertEqual(environment["PYTHONIOENCODING"], "utf-8")
 
     def test_project_render_history_is_durable_and_survives_project_deletion(self) -> None:
         project_id = str(uuid4())
