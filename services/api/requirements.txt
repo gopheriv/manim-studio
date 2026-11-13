@@ -2,9 +2,11 @@ fastapi==0.162.2
 uvicorn[standard]==0.41.0
 pydantic==2.13.3
 manim==0.21.0
+sympy==1.14.0
 SQLAlchemy==2.1.8
 alembic==1.20.1
 celery[redis]==5.7.0
 psycopg[binary]==3.3.6
 boto3==1.43.126
 python-multipart==0.0.33
+snowballstemmer==3.1.1

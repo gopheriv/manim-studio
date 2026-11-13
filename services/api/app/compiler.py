@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Any
 
 from .registry import COMPONENT_BY_ID
 from .catalog_animation import ANIMATION_GROUP_KINDS
-from .catalog_animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS, SEQUENCE_PREAMBLE, motion_expression
+from .catalog_animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS, PROPERTY_ANIMATIONS, SEQUENCE_PREAMBLE, motion_expression
 from .catalog_compiler import OBJECT_EMITTERS
 from .catalog_physics_compiler import PHYSICS_PREAMBLE
 from .catalog_reactive_compiler import REACTIVE_PREAMBLE
 from .ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_imported_ir
-from .schemas import CompileResult, NodeGraph, SceneConfig, TimelineEvent, ValidationIssue
+from .schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue
+from .render_identity import compiler_version
+from .telemetry import stage
+from .temporal import REMOVERS, event_end, timeline_windows
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,8 @@ class AnimationIR:
     easing: str
     repeat_count: int = 1
     children: tuple[AnimationIR, ...] = ()
+    event_id: str | None = None
+    property_disjoint: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,8 @@ class SceneIR:
     objects: tuple[ObjectIR, ...]
     animations: tuple[AnimationIR, ...]
     scene_class: str
+    project_id: str | None = None
+    scene_id: str | None = None
 
 
 EASING_RATE_FUNCTIONS = {
@@ -124,7 +132,8 @@ def _lower_scene(ir: AnimationSceneIR, parameters: dict[str, dict[str, Any]]) ->
                 parameters=parameters[node_id], inputs=inputs,
                 start=event.start if event else 0.0, duration=event.duration if event else 1.0,
                 easing=event.easing if event else "linear", repeat_count=repeat_counts.get(node_id, 1),
-                children=tuple(animation_nodes[child] for child in steps))
+                children=tuple(animation_nodes[child] for child in steps), event_id=event.id if event else None,
+                property_disjoint=bool(event and event.composition_policy == "property_disjoint"))
         elif behavior == "control":
             continue
         else:
@@ -141,7 +150,7 @@ def _lower_scene(ir: AnimationSceneIR, parameters: dict[str, dict[str, Any]]) ->
         "pixelHeight": scene_values["pixel_height"],
     })
     return SceneIR(config=validated_scene_config, objects=tuple(object_nodes), animations=animations,
-                   scene_class=ir.backend.scene_class)
+                   scene_class=ir.backend.scene_class, project_id=ir.project_id, scene_id=ir.scene_id)
 
 
 def _expr_to_numpy(expression: str) -> str:
@@ -390,6 +399,13 @@ def _animation_expression(animation: AnimationIR, by_id: dict[str, Any]) -> str 
     inputs = animation.inputs
     run_time = f"run_time={_num(animation.duration)}"
     rate_func = f"rate_func={EASING_RATE_FUNCTIONS[animation.easing]}"
+    if animation.property_disjoint:
+        obj = _var(_input_id(inputs, "object"))
+        if kind in {"shift", "move_to"}:
+            position = f"np.array([{_num(p['x'])}, {_num(p['y'])}, 0.0])"
+            return f"_PropertyMove({obj}, {position}, relative={kind == 'shift'}, {run_time}, {rate_func})"
+        if kind == "motion_animate_style":
+            return f"_PropertyStyle({obj}, {_color(p['color'])}, {_num(p['fill_opacity'])}, {run_time}, {rate_func})"
     if kind in ANIMATION_GROUP_KINDS:
         children = []
         for child in animation.children:
@@ -476,7 +492,24 @@ def _animation_expression(animation: AnimationIR, by_id: dict[str, Any]) -> str 
     raise ValueError(f"No animation generator for registered kind '{kind}'.")
 
 
-def _generate_code(ir: SceneIR) -> str:
+def _needs_timed_group(group: list[AnimationIR]) -> bool:
+    return group[0].start != group[-1].start or any(item.property_disjoint for item in group)
+
+
+def _timed_branch(animation: AnimationIR, start: Decimal, end: Decimal, objects: dict[str, ObjectIR]) -> str:
+    delay = Decimal(str(animation.start)) - start
+    remaining = end - event_end(animation)
+    action = _animation_expression(animation, objects)
+    steps = []
+    if delay:
+        steps.append(f"Wait(run_time={_num(float(delay))})")
+    steps.append(_sequence_step(animation, action) if action else f"Wait(run_time={_num(animation.duration)})")
+    if remaining:
+        steps.append(f"Wait(run_time={_num(float(remaining))})")
+    return f"Succession({', '.join(steps)})" if len(steps) > 1 else steps[0]
+
+
+def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
     three_d_view = any(obj.kind.startswith("three_d_") for obj in ir.objects) or any(
         animation.kind.startswith("camera_") for animation in ir.animations
     )
@@ -501,50 +534,79 @@ def _generate_code(ir: SceneIR) -> str:
             before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
             lines[before_class:before_class] = [*preamble.splitlines(), "", ""]
     all_animations = tuple(_animation_tree(ir.animations))
-    if any(animation.kind == "animation_succession" for animation in all_animations):
+    event_groups = timeline_windows(ir.animations)
+    if any(_needs_timed_group(group) for group in event_groups) or any(
+            animation.kind == "animation_succession" for animation in all_animations):
         before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
         lines[before_class:before_class] = [*SEQUENCE_PREAMBLE.splitlines(), "", ""]
+    if any(animation.property_disjoint for animation in ir.animations):
+        before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
+        lines[before_class:before_class] = [*PROPERTY_ANIMATIONS.splitlines(), "", ""]
     if three_d_view:
         lines.append("        self.set_camera_orientation(phi=65 * DEGREES, theta=-45 * DEGREES)")
+    source_map: list[SourceMapEntry] = []
+
+    def mark(item: AnimationIR | ObjectIR, line: int, event_id: str | None = None) -> None:
+        source_map.append(SourceMapEntry(startLine=line, endLine=line, nodeId=item.node_id, eventId=event_id,
+            projectId=ir.project_id, sceneId=ir.scene_id, operation=item.kind,
+            parameters=tuple(sorted(key for key in item.parameters if not key.startswith("__")))))
+
+    def mark_animation(item: AnimationIR) -> None:
+        for child in _animation_tree((item,)):
+            mark(child, len(lines), child.event_id or item.event_id)
+
     object_map = {obj.node_id: obj for obj in ir.objects}
     for obj in ir.objects:
         lines.append(f"        {_var(obj.node_id)} = {_object_expression(obj, obj.inputs)}")
+        mark(obj, len(lines))
 
     introduced: set[str] = set()
     consumed: set[str] = set()
+    first_primary: dict[str, str] = {}
     leaves = [animation for animation in all_animations if not animation.children]
     for animation in leaves:
+        if "object" in animation.inputs:
+            first_primary.setdefault(_input_id(animation.inputs, "object"), animation.kind)
         if animation.kind in {"create", "write", "fade_in", "grow", "camera_fixed_in_frame", "camera_fixed_orientation"} | MOTION_INTRODUCERS:
             if "object" in animation.inputs:
                 introduced.add(_input_id(animation.inputs, "object"))
         if animation.kind in {"transform", "replacement_transform", "transform_matching_tex"} | MOTION_TARGETS and "target" in animation.inputs:
             consumed.add(_input_id(animation.inputs, "target"))
+            first_primary.setdefault(_input_id(animation.inputs, "target"), "@target")
         if animation.kind == "move_along_path" and "path" in animation.inputs:
             consumed.add(_input_id(animation.inputs, "path"))
     used_objects = {source for animation in leaves for value in animation.inputs.values()
                     for source in (value if isinstance(value, list) else [value])}
-    initially_visible = sorted(used_objects - introduced - consumed)
+    initially_visible = sorted((used_objects - introduced - consumed) |
+                               {node_id for node_id, kind in first_primary.items()
+                                if kind not in {"create", "write", "fade_in", "grow", "camera_fixed_in_frame",
+                                                "camera_fixed_orientation", "@target"} | MOTION_INTRODUCERS})
     if initially_visible:
         lines.append(f"        self.add({', '.join(_var(node_id) for node_id in initially_visible)})")
 
-    event_groups: list[list[AnimationIR]] = []
-    for animation in ir.animations:
-        if event_groups and event_groups[-1][0].start == animation.start:
-            event_groups[-1].append(animation)
-        else:
-            event_groups.append([animation])
     current_time = 0.0
     for group in event_groups:
         start = group[0].start
         if start > current_time:
             lines.append(f"        self.wait({_num(start - current_time)})")
-        play_items: list[str] = []
+        if _needs_timed_group(group):
+            end = max(event_end(event) for event in group)
+            lines.append("        self.play(AnimationGroup(")
+            for event in group:
+                lines.append(f"            {_timed_branch(event, Decimal(str(start)), end, object_map)},")
+                mark_animation(event)
+            lines.append("            lag_ratio=0,")
+            lines.append("        ))")
+            current_time = float(end)
+            continue
+        play_items: list[tuple[AnimationIR, str]] = []
         play_durations: list[float] = []
         camera_move: AnimationIR | None = None
         ambient_rotation: AnimationIR | None = None
         for animation in group:
             if animation.kind == "camera_set_orientation":
                 lines.append(f"        self.set_camera_orientation({_camera_parameters(animation.parameters)})")
+                mark_animation(animation)
                 continue
             if animation.kind == "camera_move":
                 camera_move = animation
@@ -555,37 +617,49 @@ def _generate_code(ir: SceneIR) -> str:
             if animation.kind in {"camera_fixed_in_frame", "camera_fixed_orientation"}:
                 method = "add_fixed_in_frame_mobjects" if animation.kind == "camera_fixed_in_frame" else "add_fixed_orientation_mobjects"
                 lines.append(f"        self.{method}({_var(_input_id(animation.inputs, 'object'))})")
+                mark_animation(animation)
                 continue
             expression = _animation_expression(animation, object_map)
             if expression is not None:
-                play_items.append(expression)
+                play_items.append((animation, expression))
                 play_durations.append(animation.duration)
         if ambient_rotation:
             p = ambient_rotation.parameters
             lines.append(f"        self.begin_ambient_camera_rotation(rate={_num(p['degrees_per_second'])} * DEGREES, about={p['axis']!r})")
+            mark_animation(ambient_rotation)
         if camera_move:
-            added = f", added_anims=[{', '.join(play_items)}]" if play_items else ""
+            added = f", added_anims=[{', '.join(expression for _, expression in play_items)}]" if play_items else ""
             rate = EASING_RATE_FUNCTIONS[camera_move.easing]
             lines.append(f"        self.move_camera({_camera_parameters(camera_move.parameters)}{added}, "
                          f"run_time={_num(camera_move.duration)}, rate_func={rate})")
+            mark_animation(camera_move)
+            for item, _ in play_items:
+                mark_animation(item)
             play_durations.append(camera_move.duration)
         elif play_items:
             if len(play_items) == 1:
-                lines.append(f"        self.play({play_items[0]})")
+                item, expression = play_items[0]
+                lines.append(f"        self.play({expression})")
+                mark_animation(item)
             else:
                 lines.append("        self.play(AnimationGroup(")
-                lines.extend(f"            {item}," for item in play_items)
+                for item, expression in play_items:
+                    lines.append(f"            {expression},")
+                    mark_animation(item)
                 lines.append("            lag_ratio=0," )
                 lines.append("        ))")
         remaining = max(event.duration for event in group) - max(play_durations, default=0)
         if remaining > 0:
             lines.append(f"        self.wait({_num(remaining)})")
+            for item in group:
+                if item.kind == "wait":
+                    mark_animation(item)
         if ambient_rotation:
             lines.append(f"        self.stop_ambient_camera_rotation(about={ambient_rotation.parameters['axis']!r})")
         current_time = max(current_time, max(event.start + event.duration for event in group))
     if not ir.animations:
         lines.append("        self.wait(0.2)")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", source_map
 
 
 def _camera_parameters(parameters: dict[str, Any]) -> str:
@@ -596,18 +670,25 @@ def _camera_parameters(parameters: dict[str, Any]) -> str:
 
 
 def compile_analysis(analysis: IRAnalysis) -> CompileResult:
+    findings = analysis.validation.math_findings
     if analysis.ir is None:
-        return CompileResult(valid=False, issues=analysis.validation.issues)
-    try:
-        code = _generate_code(_lower_scene(analysis.ir, analysis.validation.parameters))
-    except (KeyError, ValueError, SyntaxError) as error:
-        return CompileResult(valid=False, issues=[ValidationIssue(code="compiler.unsupported", message=str(error))])
-    return CompileResult(valid=True, code=code, issues=[])
+        return CompileResult(valid=False, issues=analysis.validation.issues, mathFindings=findings)
+    with stage("compilation") as observation:
+        try:
+            lowered = _lower_scene(analysis.ir, analysis.validation.parameters)
+            code, source_map = _generate_code(lowered)
+        except (KeyError, ValueError, SyntaxError) as error:
+            observation.update(outcome="invalid", error_type=type(error).__name__)
+            return CompileResult(valid=False, issues=[ValidationIssue(code="compiler.unsupported", message=str(error))],
+                                 mathFindings=findings)
+        return CompileResult(valid=True, code=code, issues=[], sourceMap=source_map, mathFindings=findings,
+                             irDigest=analysis.ir.digest(), compilerVersion=compiler_version(), renderProfile=lowered.config)
 
 
 def compile_ir(ir: AnimationSceneIR) -> CompileResult:
     return compile_analysis(validate_imported_ir(ir))
 
 
-def compile_graph(graph: NodeGraph, timeline: list[TimelineEvent], config: SceneConfig) -> CompileResult:
-    return compile_analysis(migrate_editor_scene(graph, timeline, config))
+def compile_graph(graph: NodeGraph, timeline: list[TimelineEvent], config: SceneConfig, *,
+                  project_id: str | None = None, scene_id: str | None = None) -> CompileResult:
+    return compile_analysis(migrate_editor_scene(graph, timeline, config, project_id=project_id, scene_id=scene_id))

@@ -23,9 +23,9 @@ test('wires a network traversal, saves a different start vertex, and exports the
 
   const graphInput = node(page, 'Breadth First Traversal').locator('.react-flow__handle.target[data-handleid="graph"]');
   const initial = await edges(page).count();
-  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source'), graphInput);
+  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), graphInput);
   await expect(edges(page)).toHaveCount(initial);
-  await connect(page, node(page, 'Undirected Network').locator('.react-flow__handle.source'), graphInput);
+  await connect(page, node(page, 'Undirected Network').locator('.react-flow__handle.source').first(), graphInput);
   await expect(edges(page)).toHaveCount(initial + 1);
 
   await example.selectOption({ label: 'Networks · Visit vertices in layers' });

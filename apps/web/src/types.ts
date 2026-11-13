@@ -49,6 +49,7 @@ export type StudioNodeData = {
   parameters: Record<string, unknown>;
   inputs: PortDefinition[];
   outputs: PortDefinition[];
+  proposalChange?: 'added' | 'modified' | 'removed';
   [key: string]: unknown;
 };
 
@@ -143,11 +144,78 @@ export type ValidationIssue = {
   message: string;
   nodeId?: string | null;
   edgeId?: string | null;
+  portId?: string | null;
+  projectId?: string | null;
+  sceneId?: string | null;
+  eventId?: string | null;
+  relatedEventId?: string | null;
+  targetId?: string | null;
+  property?: string | null;
+  start?: number | null;
+  end?: number | null;
+  resolution?: string | null;
+  sourceLine?: number | null;
+  operation?: string | null;
+  parameters?: string[];
 };
+
+export type SourceMapEntry = {
+  startLine: number;
+  endLine: number;
+  nodeId: string;
+  projectId?: string | null;
+  sceneId?: string | null;
+  eventId?: string | null;
+  operation: string;
+  parameters: string[];
+};
+
+export type MathFinding = {
+  status: 'verified' | 'disproved' | 'unknown' | 'unsupported' | 'error';
+  property: string;
+  expression: string;
+  expected: string;
+  method: string;
+  assumptions: string[];
+  message: string;
+  counterexample?: string | null;
+  nodeId?: string | null;
+  sourceNodeId?: string | null;
+  override: boolean;
+};
+
+export type EvaluatedScene = {
+  mode: 'approximate';
+  supported: boolean;
+  time: number;
+  duration: number;
+  irDigest: string;
+  frameWidth: number;
+  frameHeight: number;
+  background: string;
+  objects: Array<{
+    nodeId: string;
+    paths: Array<Array<[number, number]>>;
+    closed: boolean;
+    position: [number, number];
+    transform: [number, number, number, number, number, number];
+    bounds: [number, number, number, number];
+    color: string;
+    fillOpacity: number;
+    strokeOpacity: number;
+    visible: boolean;
+    framePlacement: 'hidden' | 'inside' | 'crossing' | 'outside';
+  }>;
+  warnings: Array<{ nodeId: string; operation: string; category: 'stateful' | 'unsupported'; message: string }>;
+};
+
+export type RenderStage = 'queued' | 'preparing' | 'running' | 'encoding' | 'verifying' | 'completed' | 'failed' | 'cancelled';
 
 export type RenderJob = {
   id: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  stage?: RenderStage;
+  attempt?: number | null;
   createdAt: string;
   updatedAt: string;
   projectId?: string | null;
@@ -156,7 +224,65 @@ export type RenderJob = {
   sceneName?: string | null;
   message?: string | null;
   artifactUrl?: string | null;
+  manifestUrl?: string | null;
+  visualStatus?: VisualReport['status'] | null;
+  visualFindingCount?: number;
   logsUrl?: string | null;
+  diagnostics?: ValidationIssue[];
+};
+
+export type VisualFinding = {
+  code: 'visual.frame_edge' | 'visual.offscreen' | 'visual.possible_clipping' | 'visual.unexpected_blank'
+    | 'visual.label_clipping' | 'visual.label_overlap' | 'visual.label_small' | 'visual.label_low_contrast'
+    | 'visual.layout_shift' | 'visual.unexpected_scale' | 'visual.object_missing' | 'visual.object_framing';
+  time: number;
+  nodeId?: string | null;
+  relatedNodeId?: string | null;
+  evidence: 'pixels' | 'estimated_geometry' | 'pixels_and_estimate' | 'native_bounds' | 'pixels_and_native_label'
+    | 'native_layout' | 'native_layout_and_estimate';
+  message: string;
+  resolution: string;
+  boundsPx?: [number, number, number, number] | null;
+  relatedBoundsPx?: [number, number, number, number] | null;
+  contrastRatio?: number | null;
+  backdropColor?: string | null;
+  referenceTime?: number | null;
+  referenceBoundsPx?: [number, number, number, number] | null;
+};
+
+export type VisualReport = {
+  schemaVersion: 'm2m.visual.v1';
+  status: 'complete' | 'findings' | 'partial' | 'not_run';
+  irDigest?: string | null;
+  samples: Array<{
+    requestedTime: number; time: number; reasons: string[]; foregroundFraction: number; edges: string[];
+    nativeLabelCount?: number | null; nativeLabelIds?: string[]; labelSizeIds?: string[]; labelContrastIds?: string[];
+    layoutObjectIds?: string[]; measuredObjectIds?: string[]; framedObjectIds?: string[];
+  }>;
+  findings: VisualFinding[];
+  checks: Array<{ name: string; status: 'checked' | 'findings' | 'not_run' | 'incomplete'; detail: string }>;
+  omittedFindings: number;
+};
+
+export type VisionReview = {
+  schemaVersion: 'm2m.vision.v1';
+  jobId: string;
+  irDigest: string;
+  artifactSha256: string;
+  provider: 'openai' | 'ollama';
+  model: string;
+  objective: string;
+  reviewedAt: string;
+  status: 'clear' | 'needs_revision' | 'inconclusive';
+  frames: Array<{ id: string; time: number; reasons: string[]; sha256: string }>;
+  issues: Array<{
+    type: 'clipping' | 'unreadable_label' | 'overlap' | 'missing_object' | 'layout' | 'unexpected_blank' | 'objective_mismatch';
+    frameId: string; time: number; nodeId: string | null; severity: 'low' | 'medium' | 'high'; description: string;
+  }>;
+};
+
+export type VisionReviewState = {
+  provider: VisionReview['provider'] | null; model: string | null; available: boolean; running: boolean; review: VisionReview | null;
 };
 
 export type SearchResult = {
@@ -165,6 +291,15 @@ export type SearchResult = {
   matchedTerms: string[];
   evidence: RetrievalEvidence[];
   retrievalMode: 'bm25' | 'hybrid';
+  matchKind?: 'ranked' | 'exact' | 'dependency' | 'companion';
+  dependencies?: Array<{
+    portId: string;
+    dataType: string;
+    required: boolean;
+    multiple: boolean;
+    requiredCapabilities: string[];
+    providers: Array<{ componentId: string; portId: string }>;
+  }>;
 };
 
 export type RetrievalEvidence = {
@@ -204,6 +339,7 @@ export type GraphRepairResponse = {
 export type GraphPatchOperation =
   | { op: 'add_node'; node: ProjectGraph['nodes'][number] }
   | { op: 'remove_node'; node_id: string }
+  | { op: 'replace_node'; node: ProjectGraph['nodes'][number] }
   | { op: 'update_parameters'; node_id: string; parameters: Record<string, unknown> }
   | { op: 'connect'; edge: ProjectGraph['edges'][number]; index: number }
   | { op: 'disconnect'; edge_id: string }
@@ -212,6 +348,7 @@ export type GraphPatchOperation =
   | { op: 'update_scene_settings'; scene: SceneConfig };
 
 export type GraphPatch = {
+  visualCandidateJobId?: string;
   schema_version: 'm2m.patch.v1';
   base_revision: string;
   project_id: string | null;
@@ -221,8 +358,16 @@ export type GraphPatch = {
   reason: string;
 };
 
-export type GraphPatchResult = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; ir_digest: string };
-export type GraphProposalReview = GraphPatchResult & { patch: GraphPatch; retrievedComponents: SearchResult[] };
+export type GraphPatchResult = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; ir_digest: string; mathFindings?: MathFinding[] };
+export type VisualRepairSource = {
+  jobId: string; finding: VisualFinding; candidateIrDigest: string; changedNodeId: string | null; baselineFindings: VisualFinding[];
+  strategy: 'label' | 'viewport'; baselineSamples: VisualReport['samples'];
+};
+
+export type GraphProposalReview = GraphPatchResult & {
+  patch: GraphPatch; retrievedComponents: SearchResult[]; repairEvidence?: RetrievalEvidence[]; visualRepair?: VisualRepairSource | null;
+  runId?: string;
+};
 export type ScenePatchRevision = {
   id: string; parent_id: string | null; base_revision: string; ir_digest: string;
   applied_at: string; patch: GraphPatch; scene: SceneDocument;

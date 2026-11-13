@@ -6,13 +6,15 @@ import json
 from datetime import datetime
 from difflib import SequenceMatcher
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field, JsonValue
 
 from .compiler import compile_analysis
 from .ir import migrate_editor_scene
-from .schemas import (ComponentSearchResult, GraphEdge, GraphNode, GraphRequest, NodeGraph,
-                      ProjectDocument, SceneConfig, SceneDocument, StrictModel, TimelineEvent, ValidationIssue)
+from .schemas import (ComponentSearchResult, GraphEdge, GraphNode, GraphRequest, MathFinding, NodeGraph,
+                      ProjectDocument, RetrievalEvidence, SceneConfig, SceneDocument, StrictModel, TimelineEvent, ValidationIssue)
+from .visual_contract import FrameSample, VisualFinding
 
 
 class AddNode(StrictModel):
@@ -23,6 +25,11 @@ class AddNode(StrictModel):
 class RemoveNode(StrictModel):
     op: Literal["remove_node"] = "remove_node"
     node_id: str
+
+
+class ReplaceNode(StrictModel):
+    op: Literal["replace_node"] = "replace_node"
+    node: GraphNode
 
 
 class UpdateParameters(StrictModel):
@@ -63,7 +70,7 @@ class UpdateSceneSettings(StrictModel):
 
 
 PatchOperation = Annotated[
-    AddNode | RemoveNode | UpdateParameters | ConnectNodes | DisconnectNodes |
+    AddNode | RemoveNode | ReplaceNode | UpdateParameters | ConnectNodes | DisconnectNodes |
     AddEvent | RemoveEvent | UpdateTiming | UpdateSceneSettings,
     Field(discriminator="op"),
 ]
@@ -77,34 +84,51 @@ class GraphPatch(StrictModel):
     operations: list[PatchOperation] = Field(max_length=256)
     evidence_ids: list[str] = Field(default_factory=list, max_length=24)
     reason: str = Field(min_length=1, max_length=2000)
+    visual_candidate_job_id: UUID | None = Field(default=None, alias="visualCandidateJobId", exclude_if=lambda value: value is None)
 
 
 class GraphPatchResult(GraphRequest):
     ir_digest: str
+    math_findings: list[MathFinding] = Field(default_factory=list, alias="mathFindings")
 
 
 class PatchApplication(GraphRequest):
     project_id: str | None = Field(default=None, alias="projectId", max_length=160)
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
     patch: GraphPatch
+    proposal_run_id: UUID | None = Field(default=None, alias="proposalRunId")
 
 
 class AIProposalRequest(GraphRequest):
     mode: Literal["generate", "repair"]
     prompt: str = Field(max_length=1200)
-    issues: list[str] = Field(default_factory=list, max_length=60)
+    issues: list[str | ValidationIssue] = Field(default_factory=list, max_length=60)
     project_id: str | None = Field(default=None, alias="projectId", max_length=160)
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
+
+
+class VisualRepairSource(StrictModel):
+    job_id: str = Field(alias="jobId")
+    finding: VisualFinding
+    candidate_ir_digest: str = Field(alias="candidateIrDigest")
+    changed_node_id: str | None = Field(alias="changedNodeId")
+    baseline_findings: list[VisualFinding] = Field(alias="baselineFindings", max_length=24)
+    strategy: Literal["label", "viewport"] = "label"
+    baseline_samples: list[FrameSample] = Field(default_factory=list, alias="baselineSamples", max_length=12)
 
 
 class GraphProposalReview(GraphPatchResult):
     patch: GraphPatch
     retrieved_components: list[ComponentSearchResult] = Field(default_factory=list, alias="retrievedComponents")
+    repair_evidence: list[RetrievalEvidence] = Field(default_factory=list, alias="repairEvidence", max_length=24)
+    visual_repair: VisualRepairSource | None = Field(default=None, alias="visualRepair")
+    run_id: UUID | None = Field(default=None, alias="runId", exclude_if=lambda value: value is None)
 
 
 class CommitScenePatch(StrictModel):
     expected_updated_at: datetime = Field(alias="expectedUpdatedAt")
     patch: GraphPatch
+    proposal_run_id: UUID | None = Field(default=None, alias="proposalRunId")
 
 
 class ScenePatchRevision(StrictModel):
@@ -147,11 +171,10 @@ def propose_patch(base: GraphRequest, candidate: GraphRequest, *, reason: str,
                   evidence_ids: list[str] | None = None) -> GraphPatch:
     old_nodes = {node.id: node for node in base.graph.nodes}
     new_nodes = {node.id: node for node in candidate.graph.nodes}
-    replaced = {node_id for node_id, node in old_nodes.items()
-                if node_id not in new_nodes or new_nodes[node_id].component_id != node.component_id}
+    removed = old_nodes.keys() - new_nodes.keys()
     old_edges = {edge.id: edge for edge in base.graph.edges}
     identical_edges = {edge.id for edge in candidate.graph.edges if old_edges.get(edge.id) == edge
-                       and edge.source not in replaced and edge.target not in replaced}
+                       and edge.source not in removed and edge.target not in removed}
     before = [edge.id for edge in base.graph.edges if edge.id in identical_edges]
     after = [edge.id for edge in candidate.graph.edges if edge.id in identical_edges]
     kept = {key for match in SequenceMatcher(a=before, b=after, autojunk=False).get_matching_blocks()
@@ -161,15 +184,15 @@ def propose_patch(base: GraphRequest, candidate: GraphRequest, *, reason: str,
     old_events = {event.id: event for event in base.timeline}
     new_events = {event.id: event for event in candidate.timeline}
     removed_events = {event.id for event in base.timeline if event.id not in new_events
-                      or event.node_id in replaced or new_events[event.id].node_id != event.node_id}
+                      or event.node_id in removed or new_events[event.id].node_id != event.node_id}
     operations.extend(RemoveEvent(event_id=event.id) for event in base.timeline if event.id in removed_events)
-    operations.extend(RemoveNode(node_id=node.id) for node in base.graph.nodes if node.id in replaced)
+    operations.extend(RemoveNode(node_id=node.id) for node in base.graph.nodes if node.id in removed)
     for node in candidate.graph.nodes:
         previous = old_nodes.get(node.id)
-        if previous is None or node.id in replaced:
-            if previous is not None:
-                node = node.model_copy(update={"position": previous.position})
+        if previous is None:
             operations.append(AddNode(node=node))
+        elif previous.component_id != node.component_id:
+            operations.append(ReplaceNode(node=node.model_copy(update={"position": previous.position})))
         elif previous.parameters != node.parameters:
             operations.append(UpdateParameters(node_id=node.id, parameters=node.parameters))
     operations.extend(ConnectNodes(edge=edge, index=index) for index, edge in enumerate(candidate.graph.edges)
@@ -214,6 +237,12 @@ def apply_graph_patch(request: PatchApplication) -> GraphPatchResult:
             require(all(node_id not in (edge.source, edge.target) for edge in edges), f"Disconnect node '{node_id}' before removing it.")
             require(all(event.node_id != node_id for event in events.values()), f"Remove timeline events for node '{node_id}' first.")
             del nodes[node_id]
+        elif isinstance(operation, ReplaceNode):
+            previous = nodes.get(operation.node.id)
+            require(previous is not None, f"Node '{operation.node.id}' does not exist.")
+            assert previous is not None
+            require(operation.node.position == previous.position, "Replacing a block must preserve its position.")
+            nodes[operation.node.id] = operation.node
         elif isinstance(operation, UpdateParameters):
             node_id = operation.node_id
             require(node_id in nodes, f"Node '{node_id}' does not exist.")
@@ -247,4 +276,5 @@ def apply_graph_patch(request: PatchApplication) -> GraphPatchResult:
     compiled = compile_analysis(analysis)
     if analysis.ir is None or not compiled.valid:
         raise InvalidPatch("The proposed edits produce an invalid scene.", compiled.issues)
-    return GraphPatchResult(graph=graph, timeline=timeline, scene=scene, ir_digest=analysis.ir.digest())
+    return GraphPatchResult(graph=graph, timeline=timeline, scene=scene, ir_digest=analysis.ir.digest(),
+                            mathFindings=compiled.math_findings)

@@ -79,6 +79,7 @@
     {
       "id": "studio-0.1-known-fix-function-expression",
       "kind": "known_error_fix",
+      "diagnosticCodes": ["parameter.invalid"],
       "title": "Fixing unsupported function graph expressions",
       "text": "When a function graph expression fails validation with parameter.invalid, check for unsupported Python syntax or names. For supported mathematical expressions, use x, numeric literals, arithmetic operators, powers, and calls to sin, cos, tan, exp, log, sqrt, or abs. Replace unsupported code with a mathematical expression such as x**2 or sin(x); arbitrary Python calls and attribute access are not accepted by the graph validator.",
       "componentIds": ["geometry.function_graph"],
@@ -94,6 +95,7 @@
     {
       "id": "studio-0.1-known-fix-physics-easing",
       "kind": "known_error_fix",
+      "diagnosticCodes": ["timeline.physics_easing"],
       "title": "Keep analytic physics paths on linear easing",
       "text": "The timeline.physics_easing validation error occurs when Move Along Path uses a non-linear easing function while connected to an analytic projectile, kinematic, oscillation, or spring-mass path. Set the timeline easing to linear so playback time follows the path's physical time model. This restriction applies to those analytic physics paths; ordinary animations can use their supported easing functions.",
       "componentIds": ["physics.projectile_path", "physics.kinematic_path", "physics.oscillation_path", "physics.spring_path", "animation.move_along_path"],
@@ -109,13 +111,14 @@
     {
       "id": "studio-0.1-known-fix-timeline-overlap",
       "kind": "known_error_fix",
+      "diagnosticCodes": ["timeline.resource_conflict"],
       "title": "Resolve partially overlapping timeline events",
-      "text": "The timeline.partial_overlap validation error means two timeline events overlap even though they start at different times; that schedule is unsupported. For parallel playback, give events the same start time. For sequential playback, move the later event to the earlier event's end or later, and connect the events to Sequence in the same timeline order.",
-      "componentIds": ["control.sequence", "control.parallel", "animation.create", "animation.fade_in"],
+      "text": "A timeline.resource_conflict means two events write the same object property during an overlapping interval. Move the later event to the earlier event's end or later to sequence the writes. Use independent objects or supported disjoint properties when the actions must run in parallel.",
+      "componentIds": ["control.sequence", "control.parallel", "animation.create", "animation.fade_in", "animation.shift", "animation.move_to"],
       "tags": ["known error", "validated fix", "timeline", "partial overlap", "parallel", "sequence", "animation scheduling"],
       "source": {
-        "title": "Manim Studio validator and compiler regression tests",
-        "url": "repo://services/api/tests/test_compiler.py",
+        "title": "Manim Studio temporal compiler regression tests",
+        "url": "repo://services/api/tests/test_temporal.py",
         "version": "Manim Studio 0.1.0",
         "retrievedAt": null
       },

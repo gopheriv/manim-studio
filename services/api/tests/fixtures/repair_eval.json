@@ -1,0 +1,74 @@
+{
+  "schemaVersion": "1.0.0",
+  "cases": [
+    {
+      "id": "invalid-circle-radius",
+      "prompt": "Fix the circle's invalid radius by setting it to 1.5. Preserve its blue color and the reveal timing.",
+      "graph": {
+        "nodes": [
+          {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": -2, "color": "#58a6ff"}},
+          {"id": "draw", "componentId": "animation.create"}
+        ],
+        "edges": [{"id": "draw-circle", "source": "circle", "target": "draw"}]
+      },
+      "timeline": [{"id": "reveal", "nodeId": "draw", "start": 0, "duration": 0.8}],
+      "repair": {
+        "diagnostic": "parameter.invalid",
+        "nodes": {"circle": {"parameters": {"radius": 1.5, "color": "#58a6ff"}}},
+        "operations": ["update_parameters"]
+      }
+    },
+    {
+      "id": "missing-create-input",
+      "prompt": "Connect the existing circle to the existing Create animation's required object input. Keep the original blocks and event.",
+      "graph": {"nodes": [
+        {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": 1.25}},
+        {"id": "draw", "componentId": "animation.create"}
+      ]},
+      "timeline": [{"id": "reveal", "nodeId": "draw", "start": 0, "duration": 1}],
+      "repair": {
+        "diagnostic": "port.required",
+        "connections": [{"source": "circle", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
+        "operations": ["connect"]
+      }
+    },
+    {
+      "id": "unknown-circle-component",
+      "prompt": "Replace the unregistered circle block with the registered Circle. Keep its position, connection, and existing reveal event.",
+      "graph": {
+        "nodes": [
+          {"id": "circle", "componentId": "fabricated.circle", "position": {"x": 110, "y": 70}},
+          {"id": "draw", "componentId": "animation.create"}
+        ],
+        "edges": [{"id": "draw-circle", "source": "circle", "target": "draw"}]
+      },
+      "timeline": [{"id": "reveal", "nodeId": "draw", "start": 0, "duration": 0.7}],
+      "repair": {
+        "diagnostic": "component.unknown",
+        "nodes": {"circle": {"componentId": "geometry.circle"}},
+        "operations": ["replace_node"]
+      }
+    },
+    {
+      "id": "nonlinear-projectile-time",
+      "prompt": "Use linear easing for the projectile movement so the animation follows physical time. Keep the original duration, path, and dot.",
+      "graph": {
+        "nodes": [
+          {"id": "path", "componentId": "physics.projectile_path", "parameters": {"speed": 5, "angle_degrees": 55, "gravity": 9.81}},
+          {"id": "dot", "componentId": "geometry.dot", "parameters": {"radius": 0.12}},
+          {"id": "travel", "componentId": "animation.move_along_path"}
+        ],
+        "edges": [
+          {"id": "dot-travel", "source": "dot", "target": "travel"},
+          {"id": "path-travel", "source": "path", "target": "travel", "targetHandle": "path"}
+        ]
+      },
+      "timeline": [{"id": "motion", "nodeId": "travel", "start": 0, "duration": 1.2, "easing": "smooth"}],
+      "repair": {
+        "diagnostic": "timeline.physics_easing",
+        "events": {"motion": {"easing": "linear"}},
+        "operations": ["update_timing"]
+      }
+    }
+  ]
+}

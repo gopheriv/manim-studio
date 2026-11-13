@@ -17,6 +17,8 @@ const categoryIcon: Record<string, typeof Circle> = {
 function StudioNodeView({ data, selected }: NodeProps<StudioNode>) {
   const Icon = categoryIcon[data.category] ?? Dot;
   const parameters = Object.entries(data.parameters).slice(0, 2);
+  // Port labels are absolutely positioned rows starting at 60px; keep parameter values below them.
+  const portRows = Math.max(data.inputs.length, data.outputs.length);
   return (
     <article className={`studio-node ${selected ? 'is-selected' : ''}`}>
       <div className={`node-accent accent-${data.category.toLowerCase()}`} />
@@ -28,10 +30,12 @@ function StudioNodeView({ data, selected }: NodeProps<StudioNode>) {
       <header className="node-title-row">
         <span className={`node-icon accent-${data.category.toLowerCase()}`}><Icon size={14} /></span>
         <span className="node-title">{data.name}</span>
-        <span className="node-dots">•••</span>
+        {data.proposalChange
+          ? <span className="proposal-node-label">{data.proposalChange}</span>
+          : <span className="node-dots">•••</span>}
       </header>
       <div className="node-subtitle">{data.category} <span>·</span> {data.componentId}</div>
-      {parameters.length > 0 && <div className="node-params">
+      {parameters.length > 0 && <div className="node-params" style={portRows ? { marginTop: portRows * 22 - 2 } : undefined}>
         {parameters.map(([key, value]) => (
           <div className="node-param" key={key}><span>{key.replaceAll('_', ' ')}</span><b>{typeof value === 'string' ? value : JSON.stringify(value)}</b></div>
         ))}

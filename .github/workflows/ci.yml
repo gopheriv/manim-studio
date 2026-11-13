@@ -42,3 +42,17 @@ jobs:
         run: npm run build
       - name: Run browser render smoke test
         run: npm run e2e
+      - name: Verify proposal decisions in Chromium
+        env:
+          MANIM_STUDIO_E2E_PROPOSALS: '1'
+        run: npx playwright test e2e/proposal-decisions.spec.ts
+
+  compose-render-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify render recovery in the Linux Compose stack
+        run: python3 services/api/scripts/verify_compose_rendering.py

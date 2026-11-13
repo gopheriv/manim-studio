@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "76fdd9ba-fcb4-4989-a2ba-401c4024cde4",
+  "name": "Algebra · Verify a cubic derivative",
+  "graph": {
+    "nodes": [
+      {"id": "axes", "componentId": "geometry.axes", "parameters": {"x_min": -2, "x_max": 2, "y_min": -5, "y_max": 5, "x_length": 7, "y_length": 6}, "position": {"x": 100, "y": 160}},
+      {"id": "cubic", "componentId": "geometry.function_graph", "parameters": {"expression": "x**3", "x_min": -1.65, "x_max": 1.65, "color": "#63d6c7"}, "position": {"x": 360, "y": 160}},
+      {"id": "derivative", "componentId": "control.verify_expression", "parameters": {"operation": "derivative", "expected": "3*x**2"}, "position": {"x": 620, "y": 70}},
+      {"id": "show_axes", "componentId": "animation.create", "position": {"x": 360, "y": 325}},
+      {"id": "show_curve", "componentId": "animation.create", "position": {"x": 620, "y": 235}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 620, "y": 395}}
+    ],
+    "edges": [
+      {"id": "coordinate-system", "source": "axes", "target": "cubic", "targetHandle": "axes"},
+      {"id": "checked-expression", "source": "cubic", "sourceHandle": "expression", "target": "derivative", "targetHandle": "function"},
+      {"id": "draw-axes", "source": "axes", "target": "show_axes"},
+      {"id": "draw-curve", "source": "cubic", "target": "show_curve"}
+    ]
+  },
+  "timeline": [
+    {"id": "axes-draw", "nodeId": "show_axes", "start": 0, "duration": 0.7},
+    {"id": "curve-draw", "nodeId": "show_curve", "start": 0.7, "duration": 1.3},
+    {"id": "hold-scene", "nodeId": "hold", "start": 2, "duration": 0.6}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 20},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

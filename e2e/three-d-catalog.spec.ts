@@ -36,9 +36,9 @@ test('adds 3D coordinate blocks and exports an orbit that visibly moves a statio
   await page.locator('.react-flow__controls-fitview').click();
   const target = node(page, '3D Point').locator('.react-flow__handle.target[data-handleid="axes"]');
   const baseline = await edges(page).count();
-  await connect(page, node(page, 'Axes').locator('.react-flow__handle.source'), target);
+  await connect(page, node(page, 'Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(baseline);
-  await connect(page, node(page, '3D Axes').locator('.react-flow__handle.source'), target);
+  await connect(page, node(page, '3D Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(baseline + 1);
   await categories.getByRole('tab', { name: '3D & Camera' }).click();
   await page.getByRole('tablist', { name: 'Component subcategories' }).getByRole('tab', { name: 'Camera' }).click();

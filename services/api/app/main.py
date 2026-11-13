@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import importlib.util
 import json
@@ -7,35 +8,51 @@ import mimetypes
 import os
 import shutil
 import tempfile
+import threading
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID, uuid4
 from urllib.parse import quote, unquote, urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Response, UploadFile, status
+from fastapi import FastAPI, File, Header, HTTPException, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from .ai import ProviderUnavailable, configured_provider, llm_is_configured
+from .ai import GraphGenerationProvider, ProviderUnavailable, configured_provider, llm_is_configured
 from .bundled_examples import examples_directory
-from .compiler import compile_ir
-from .db import database_is_ready
+from .compiler import compile_analysis, compile_ir
+from .corrective import apply_repair_edits, plan_repair, repair_context, repair_diagnostics
+from .db import database_is_ready, session_scope
 from .embeddings import EmbeddingError
 from .engine import get_engine
 from .graph_patches import (AIProposalRequest, CommittedScenePatch, CommitScenePatch, GraphPatchResult,
                             GraphProposalReview, InvalidPatch, PatchApplication, PatchConflict,
                             ScenePatchRevision, apply_graph_patch, propose_patch)
 from .ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
-from .knowledge import installed_manim_version, knowledge_index
+from .knowledge import evidence_package, installed_manim_version, knowledge_index
 from .registry import COMPONENT_BY_ID, list_components
-from .rendering import RenderManager, RenderQueueUnavailable, job_response
+from .scene_evaluator import EvaluatedScene, evaluate_scene
+from .hosted_controls import HostedControls
+from .telemetry import RequestTelemetry, record, stage
+from .proposal_runs import (ProposalRun, StopProposalRun, finish_proposal_run, proposal_checkpoint,
+                            read_proposal_run, record_proposal_approval, reject_proposal_run, stop_proposal_run,
+                            store_candidate_repair, track_proposal_run)
+from .rendering import (PreviewRenderFailed, RenderManager, RenderQueueUnavailable, RenderSubmission,
+                        RenderSubmissionConflict, job_response)
+from .render_identity import ArtifactManifest
+from .visual_repair import VisualRepairRequest, propose_visual_repair, verify_candidate_manifest, verify_visual_patch
+from .vision_review import (VisionArtifactUnavailable, VisionReview, VisionReviewConflict, VisionReviewRequest,
+                            VisionReviewState, review_state, run_review)
 from .schemas import (
     CompileResult,
     ComponentSearchResult,
     AnimationSuggestionResponse,
     CreateSceneRequest,
     ExplainNodeRequest,
+    GeneratedGraphAddition,
     GraphRequest,
     GraphGenerationResponse,
     GraphRepairRequest,
@@ -49,8 +66,10 @@ from .schemas import (
     NodeExplanationResponse,
     ProjectDocument,
     ProjectAsset,
+    SceneCompileRequest,
     SceneConfig,
     PreviewFrameRequest,
+    RepairEdits,
     RenderJobResponse,
     RenderRequest,
     SceneDocument,
@@ -61,6 +80,7 @@ from .schemas import (
     SavedComponentSummary,
     TimelineEvent,
     ValidationResult,
+    ValidationIssue,
 )
 from .vector_store import VectorStoreError
 from .upstream_docs import (
@@ -75,20 +95,45 @@ from .saved_components import get_component as get_saved_component
 from .saved_components import list_components as list_saved_components
 from .saved_components import save_component as persist_saved_component
 
+render_manager = RenderManager()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    stop = threading.Event()
+    recovery = asyncio.create_task(asyncio.to_thread(render_manager.recover_until_stopped, stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await recovery
+
+
 app = FastAPI(
     title="Manim Studio API",
     version="0.1.0",
     description="Validated graph compilation and local ManimCE rendering for Manim Studio.",
+    lifespan=lifespan,
 )
+# Inside telemetry so rejections keep a request ID, and inside CORS so browsers can read them.
+app.add_middleware(HostedControls)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
-render_manager = RenderManager()
+app.add_middleware(RequestTelemetry)
 animation_engine = get_engine()
+
+
+def _readable_size(size_bytes: int) -> str:
+    for unit, scale in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if size_bytes >= scale:
+            return f"{size_bytes / scale:.3g} {unit}"
+    return f"{size_bytes} bytes"
 
 
 def _project_id(value: str) -> str:
@@ -222,10 +267,13 @@ def remove_saved_component(component_id: str) -> Response:
 
 @app.post("/api/ai/search-components", response_model=list[ComponentSearchResult])
 def search(request: SearchRequest) -> list[dict[str, object]]:
-    return knowledge_index.search_components(
-        request.query, request.limit, category=request.category, tags=request.tags,
-        manim_version=request.manim_version,
-    )
+    with stage("retrieval", operation="search") as observation:
+        matches = knowledge_index.search_components(
+            request.query, request.limit, category=request.category, tags=request.tags,
+            manim_version=request.manim_version, include_dependencies=request.include_dependencies,
+        )
+        observation["candidates"] = len(matches)
+    return matches
 
 
 @app.post("/api/ai/suggest-animation", response_model=AnimationSuggestionResponse)
@@ -304,81 +352,47 @@ def reindex_knowledge(request: ReindexRequest | None = None) -> KnowledgeIndexSt
 
 @app.post("/api/ai/generate-graph", response_model=GraphGenerationResponse)
 def generate_graph(request: GenerateGraphRequest) -> GraphGenerationResponse:
-    matched = knowledge_index.search_components(request.prompt, limit=12)
+    existing_components = tuple(dict.fromkeys(node.component_id for node in request.graph.nodes))
+    proposal_checkpoint("retrieving")
+    with stage("retrieval", operation="generation") as observation:
+        matched = knowledge_index.generation_candidates(request.prompt, existing_components)
+        observation["candidates"] = len(matched)
     if not matched:
         raise HTTPException(status_code=422, detail="The component registry found no relevant blocks for this request.")
 
     candidate_ids = {result["component"]["id"] for result in matched}
-    candidate_defs = [result["component"] for result in matched]
-    retrieval_evidence = [evidence for result in matched for evidence in result["evidence"]][:24]
+    candidate_defs = [{**result["component"], "dependencies": result["dependencies"]} for result in matched]
+    # Reserve evidence slots for a single corrective attempt. Both stages fit
+    # in the saved proposal's provenance budget.
+    retrieval_evidence = evidence_package(matched, limit=16)
 
-    def add_related(component_id: str) -> None:
-        if component_id in COMPONENT_BY_ID and component_id not in candidate_ids and len(candidate_defs) < 24:
-            candidate_ids.add(component_id)
-            candidate_defs.append(COMPONENT_BY_ID[component_id])
-
-    object_matches = [result["component"] for result in matched
-                      if any(port["type"] == "mobject" for port in result["component"]["outputs"])]
-    if object_matches:
-        add_related("animation.create")
-    if any(result["component"]["executionBehavior"] == "scene" for result in matched):
-        add_related("scene.create")
-    if any(component["category"] == "Text" for component in object_matches):
-        add_related("animation.write")
-    if any(component["id"] == "geometry.function_graph" for component in object_matches):
-        add_related("geometry.axes")
-    if any(component["id"] in {"physics.projectile_path", "physics.kinematic_path", "physics.oscillation_path", "physics.spring_path"}
-           for component in object_matches):
-        add_related("geometry.dot")
-        add_related("animation.move_along_path")
-    prompt_terms = set(request.prompt.casefold().replace("-", " ").split())
-    if prompt_terms & {"move", "shift", "translate", "raise", "transform", "morph"}:
-        add_related("animation.shift")
-        add_related("animation.transform")
-
-    preferred_providers = (
-        "geometry.axes", "three_d.axes", "plot.polar_plane", "plot.number_line", "typography.math_terms",
-        "network.graph", "reactive.scalar_tracker", "scene.create", "physics.mass", "physics.force",
-    )
-    provider_defs = [COMPONENT_BY_ID[item] for item in preferred_providers]
-    provider_defs.extend(COMPONENT_BY_ID.values())
-
-    def provides(candidate: dict, port: dict) -> bool:
-        required = set(port.get("requiresCapabilities", []))
-        return any(output["type"] == port["type"] and required.issubset(output.get("capabilities", []))
-                   for output in candidate["outputs"])
-
-    index = 0
-    while index < len(candidate_defs) and len(candidate_defs) < 24:
-        component = candidate_defs[index]
-        index += 1
-        for port in component["inputs"]:
-            if not port["required"] or (port["type"] == "mobject" and not port.get("requiresCapabilities")):
-                continue
-            if any(candidate["id"] != component["id"] and provides(candidate, port) for candidate in candidate_defs):
-                continue
-            companion = next((candidate for candidate in provider_defs
-                              if candidate["id"] != component["id"] and provides(candidate, port)), None)
-            if companion:
-                add_related(companion["id"])
-
+    proposal_checkpoint("proposing")
     try:
-        provider = configured_provider()
-        addition = provider.generate(request.prompt, candidate_defs, request.graph, request.timeline, retrieval_evidence)
+        with stage("model_generation", operation="generation"):
+            provider = configured_provider()
+            proposal_checkpoint("proposing")
+            addition = provider.generate(request.prompt, candidate_defs, request.graph, request.timeline, retrieval_evidence)
     except ProviderUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
+    proposal_checkpoint("validating")
+    record("generation_draft", nodes=len(addition.nodes),
+           unregistered_nodes=sum(node.component_id not in COMPONENT_BY_ID for node in addition.nodes),
+           unretrieved_nodes=sum(node.component_id not in candidate_ids for node in addition.nodes))
     existing_ids = {node.id for node in request.graph.nodes}
+    if len({node.id for node in addition.nodes}) != len(addition.nodes):
+        raise HTTPException(status_code=422, detail="The model returned duplicate node IDs. Request the proposal again.")
+    addition = _rekey_colliding_nodes(addition, existing_ids)
     generated_ids = {node.id for node in addition.nodes}
-    if len(generated_ids) != len(addition.nodes) or existing_ids.intersection(generated_ids):
-        raise HTTPException(status_code=422, detail="Generated node IDs must be unique and must not replace existing nodes.")
 
     new_nodes: list[GraphNode] = []
+    issues: list[ValidationIssue] = []
     rightmost = max((node.position.x for node in request.graph.nodes), default=120)
     start_x = rightmost + 250
     for index, generated in enumerate(addition.nodes):
         if generated.component_id not in candidate_ids:
-            raise HTTPException(status_code=422, detail=f"Generated component '{generated.component_id}' was not retrieved for this request.")
+            issues.append(ValidationIssue(code="generation.component_not_retrieved", nodeId=generated.id,
+                                          message=f"Generated component '{generated.component_id}' was not retrieved for this request."))
         parameters: dict[str, object] = {}
         for parameter in generated.parameters:
             if parameter.name in parameters:
@@ -405,6 +419,9 @@ def generate_graph(request: GenerateGraphRequest) -> GraphGenerationResponse:
         if edge.source not in all_node_ids or edge.target not in all_node_ids:
             raise HTTPException(status_code=422, detail="Generated connections must reference existing or newly generated node IDs.")
 
+    if len(all_node_ids) > 300 or len(request.graph.edges) + len(addition.edges) > 600 or len(request.timeline) + len(addition.timeline) > 300:
+        raise HTTPException(status_code=422, detail="The generated addition exceeds the scene size limits.")
+
     graph = NodeGraph.model_validate({
         "schemaVersion": request.graph.schema_version,
         "nodes": [node.model_dump(by_alias=True) for node in request.graph.nodes + new_nodes],
@@ -422,74 +439,301 @@ def generate_graph(request: GenerateGraphRequest) -> GraphGenerationResponse:
             "easing": event.easing,
         }) for event in addition.timeline
     ]
-    compiled = animation_engine.compile(graph, timeline, SceneConfig())
+    draft = GraphRequest(graph=graph, timeline=timeline, scene=request.scene)
+    base = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+    if not issues:
+        issues = animation_engine.compile(graph, timeline, request.scene).issues
+    repair_evidence = []
+    summary = addition.summary
+    if issues:
+        try:
+            draft, summary, repair_evidence = _request_local_repair(
+                provider, draft, issues, request.prompt, protected=base, evidence_limit=8,
+            )
+            # Repairs must obey the same append-only generation timing rule.
+            base_event_ids = {event.id for event in base.timeline}
+            if any(event.id not in base_event_ids and event.start < existing_end
+                   and not (simultaneous_requested and event.start in existing_starts) for event in draft.timeline):
+                raise InvalidPatch("The repaired animation would change the existing timeline schedule.")
+        except ProviderUnavailable as error:
+            raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in issues]) from error
+        except InvalidPatch as error:
+            diagnostics = list(dict.fromkeys(issue.model_dump_json(by_alias=True) for issue in [*issues, *error.issues]))
+            raise HTTPException(status_code=422, detail=[json.loads(item) for item in diagnostics]) from error
+    evidence_ids = list(dict.fromkeys(item["recordId"] for item in [*retrieval_evidence, *repair_evidence]))
+    return GraphGenerationResponse(graph=draft.graph, timeline=draft.timeline, summary=summary,
+                                   retrievedComponents=matched, evidenceIds=evidence_ids, repairEvidence=repair_evidence)
+
+
+def _rekey_colliding_nodes(addition: GeneratedGraphAddition, existing_ids: set[str]) -> GeneratedGraphAddition:
+    """Give generated nodes that reuse an existing node ID a fresh ID.
+
+    Models often reuse natural IDs such as ``circle`` when the scene already has
+    one. Generation is append-only, so a reused ID names the new node: its edges
+    and timeline events follow the rename and existing nodes stay untouched.
+    """
+    taken = existing_ids | {node.id for node in addition.nodes}
+    renamed: dict[str, str] = {}
+    for node in addition.nodes:
+        if node.id not in existing_ids:
+            continue
+        suffix = 2
+        while (candidate := f"{node.id[:76]}-{suffix}") in taken:
+            suffix += 1
+        renamed[node.id] = candidate
+        taken.add(candidate)
+    if not renamed:
+        return addition
+    return addition.model_copy(update={
+        "nodes": [node.model_copy(update={"id": renamed.get(node.id, node.id)}) for node in addition.nodes],
+        "edges": [edge.model_copy(update={"source": renamed.get(edge.source, edge.source),
+                                          "target": renamed.get(edge.target, edge.target)}) for edge in addition.edges],
+        "timeline": [event.model_copy(update={"node_id": renamed.get(event.node_id, event.node_id)})
+                     for event in addition.timeline],
+    })
+
+
+def _request_local_repair(provider: GraphGenerationProvider, scene: GraphRequest, issues: list[ValidationIssue],
+                          prompt: str, *, protected: GraphRequest | None = None,
+                          evidence_limit: int = 24) -> tuple[GraphRequest, str, list[dict]]:
+    proposal_checkpoint("repairing")
+    with stage("retrieval", operation="repair") as observation:
+        plan = plan_repair(knowledge_index, scene, issues, prompt, protected=protected, evidence_limit=evidence_limit)
+        observation["candidates"] = len(plan.candidates)
+    repair = getattr(provider, "repair", None)
+    if not callable(repair):
+        raise ProviderUnavailable("The configured LLM provider does not support targeted repairs.")
+    graph, timeline = repair_context(scene, plan)
+    scope = {**plan.scope(), "timelineEnd": max((event.start + event.duration for event in scene.timeline), default=0)}
+    proposal_checkpoint("repairing")
+    with stage("model_generation", operation="repair"):
+        edits = repair(prompt, plan.candidates, graph, timeline, plan.issues, plan.evidence, scope)
+    proposal_checkpoint("validating")
+    if not isinstance(edits, RepairEdits):
+        raise InvalidPatch("The provider did not return a valid repair edit list.")
+    candidate = apply_repair_edits(scene, plan, edits)
+    repaired_nodes = {node.id: node.component_id for node in candidate.graph.nodes}
+    if any(repaired_nodes.get(node_id) not in choices for node_id, choices in plan.replacements.items()):
+        raise InvalidPatch("The repair left a diagnosed unsupported component in the scene.", issues)
+    compiled = animation_engine.compile(candidate.graph, candidate.timeline, candidate.scene)
     if not compiled.valid:
-        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
-    return GraphGenerationResponse(graph=graph, timeline=timeline, summary=addition.summary, retrievedComponents=matched)
+        raise InvalidPatch("The local repair still has compiler errors.", compiled.issues)
+    return candidate, edits.summary, plan.evidence
 
 
 @app.post("/api/ai/repair-graph", response_model=GraphRepairResponse)
 def repair_graph(request: GraphRepairRequest) -> GraphRepairResponse:
-    repair_prompt = request.prompt.strip() or "Repair the current graph so it validates and compiles while preserving its intended animation."
-    retrieval_query = f"{repair_prompt} {' '.join(request.issues)}"
-    matched = knowledge_index.search_components(retrieval_query, limit=12)
-    retrieval_evidence = [evidence for result in matched for evidence in result["evidence"]][:24]
+    prompt = request.prompt.strip() or "Repair the current graph while preserving its intended animation."
+    proposal_checkpoint("validating")
+    compiled = animation_engine.compile(request.graph, request.timeline, request.scene)
+    issues = repair_diagnostics(compiled, request.issues)
+    if not issues:
+        raise HTTPException(status_code=422, detail="The current scene has no compiler or source-mapped runtime diagnostic to repair.")
     try:
-        provider = configured_provider()
-        repaired = provider.repair(
-            retrieval_query, list_components(), request.graph, request.timeline,
-            request.issues, retrieval_evidence,
-        )
+        candidate, summary, evidence = _request_local_repair(configured_provider(), request, issues, prompt)
     except ProviderUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
-
-    node_ids = [node.id for node in repaired.graph.nodes]
-    if len(node_ids) != len(set(node_ids)):
-        raise HTTPException(status_code=422, detail="The repaired graph contains duplicate node IDs.")
-    validation = animation_engine.validate(repaired.graph, repaired.timeline)
-    if not validation.valid:
-        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in validation.issues])
-    compiled = animation_engine.compile(repaired.graph, repaired.timeline, SceneConfig())
-    if not compiled.valid:
-        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
-    return repaired
+    except InvalidPatch as error:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
+    return GraphRepairResponse(graph=candidate.graph, timeline=candidate.timeline, summary=summary,
+                               evidenceIds=[item["recordId"] for item in evidence], evidence=evidence)
 
 
 @app.post("/api/ai/proposals", response_model=GraphProposalReview)
-def ai_proposal(request: AIProposalRequest) -> GraphProposalReview:
+def ai_proposal(request: AIProposalRequest,
+                run_id: Annotated[UUID | None, Header(alias="X-Proposal-Run-ID")] = None) -> GraphProposalReview:
+    with track_proposal_run(str(run_id) if run_id else None, request):
+        review = _build_ai_proposal(request)
+        if run_id is not None:
+            review = review.model_copy(update={"run_id": run_id})
+        finish_proposal_run(review)
+        return review
+
+
+@app.get("/api/ai/proposal-runs/{run_id}", response_model=ProposalRun)
+def proposal_run_status(run_id: UUID) -> ProposalRun:
+    run = read_proposal_run(str(run_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="Proposal run not found.")
+    if run.candidate_render_job_id:
+        job = render_manager.get(run.candidate_render_job_id)
+        if job is not None:
+            run.candidate_render = job_response(job)
+    return run
+
+
+@app.post("/api/ai/proposal-runs/{run_id}/stop", response_model=ProposalRun)
+def stop_ai_proposal(run_id: UUID, request: StopProposalRun) -> ProposalRun:
+    run = stop_proposal_run(str(run_id), request.status)
+    if run.status == request.status and run.candidate_render_job_id:
+        render_manager.cancel(run.candidate_render_job_id)
+    return run
+
+
+@app.post("/api/ai/proposal-runs/{run_id}/reject", response_model=ProposalRun)
+def reject_ai_proposal(run_id: UUID) -> ProposalRun:
+    try:
+        run = reject_proposal_run(str(run_id))
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if run.candidate_render_job_id:
+        render_manager.cancel(run.candidate_render_job_id)
+    return run
+
+
+@app.post("/api/ai/proposal-runs/{run_id}/render", response_model=RenderJobResponse, status_code=202)
+def render_proposal_candidate(run_id: UUID) -> RenderJobResponse:
+    run = proposal_run_status(run_id)
+    if run.status != "ready_for_review" or run.proposal is None:
+        raise HTTPException(status_code=409, detail="This proposal run is no longer available for review.")
+    if run.candidate_render_job_id:
+        return read_render(run.candidate_render_job_id)
+    if importlib.util.find_spec("manim") is None:
+        raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+    proposal = run.proposal
+    analysis = migrate_editor_scene(proposal.graph, proposal.timeline, proposal.scene,
+                                    project_id=run.project_id, scene_id=run.scene_id)
+    compiled = compile_analysis(analysis)
+    if not compiled.valid or compiled.code is None:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+    if compiled.ir_digest != proposal.ir_digest:
+        raise HTTPException(status_code=409, detail="The compiled candidate no longer matches the reviewed proposal.")
+    request = RenderRequest(graph=proposal.graph, timeline=proposal.timeline, scene=proposal.scene,
+                            sceneId=run.scene_id, revision=proposal.ir_digest, sceneName="AI proposal candidate")
+    try:
+        job = render_manager.create(request.graph, request.timeline, request.scene, compiled.code,
+                                    scene_id=request.scene_id, revision=request.revision, scene_name=request.scene_name,
+                                    source_map=compiled.source_map, ir_digest=compiled.ir_digest,
+                                    compiler=compiled.compiler_version,
+                                    profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+                                    scene_ir=analysis.ir, proposal_run_id=str(run_id))
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except PatchConflict as error:
+        latest = proposal_run_status(run_id)
+        if latest.status == "ready_for_review" and latest.candidate_render is not None:
+            return latest.candidate_render
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except RenderQueueUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    record("render_link", job_id=job.id)
+    return job_response(job)
+
+
+@app.post("/api/ai/proposal-runs/{run_id}/repair-candidate", response_model=GraphProposalReview)
+def repair_proposal_candidate(run_id: UUID, request: VisualRepairRequest) -> GraphProposalReview:
+    run = proposal_run_status(run_id)
+    original = run.proposal
+    if original is None or run.parent_run_id or not run.candidate_render_job_id:
+        raise HTTPException(status_code=409, detail="This proposal has no candidate available for a visual repair.")
+    try:
+        base = PatchApplication(graph=request.graph, timeline=request.timeline, scene=request.scene,
+                                projectId=request.project_id, sceneId=request.scene_id, patch=original.patch)
+        apply_graph_patch(base)
+        if request.source_revision != original.ir_digest:
+            raise PatchConflict("The reviewed candidate or its base scene changed.")
+        if run.repair_run_id:
+            existing = read_proposal_run(run.repair_run_id)
+            if existing and existing.status == "ready_for_review" and existing.proposal:
+                source = existing.proposal.visual_repair
+                if source and f"render:{source.job_id}:visual:{request.finding_index}" in existing.proposal.patch.evidence_ids:
+                    return existing.proposal
+            raise PatchConflict("This proposal already has a repair review.")
+        if run.status != "ready_for_review":
+            raise PatchConflict("The reviewed candidate or its base scene changed.")
+        manifest = render_manifest(run.candidate_render_job_id)
+        # Earlier tracked renders used a detached job record without copying
+        # the compiled project scope to their manifest. The stored run owns it.
+        if manifest.project_id is None and manifest.identity.ir_digest == original.ir_digest:
+            manifest = manifest.model_copy(update={"project_id": run.project_id})
+        repair = propose_visual_repair(VisualRepairRequest(
+            graph=original.graph, timeline=original.timeline, scene=original.scene, projectId=request.project_id,
+            sceneId=request.scene_id, sourceRevision=original.ir_digest, findingIndex=request.finding_index,
+        ), manifest, knowledge_index)
+        patch = propose_patch(base, repair, reason=f"{original.patch.reason[:1500]} {repair.patch.reason}",
+                              project_id=request.project_id, scene_id=request.scene_id,
+                              evidence_ids=list(dict.fromkeys([*repair.patch.evidence_ids, *original.patch.evidence_ids]))[:24])
+        result = apply_graph_patch(base.model_copy(update={"patch": patch}))
+        source = repair.visual_repair
+        assert source is not None
+        if result.ir_digest != repair.ir_digest:
+            raise InvalidPatch("The repaired patch does not reproduce the validated candidate.")
+        proposal = GraphProposalReview(**result.model_dump(by_alias=True), patch=patch,
+                                       retrievedComponents=original.retrieved_components,
+                                       repairEvidence=repair.repair_evidence,
+                                       visualRepair=source.model_copy(update={"candidate_ir_digest": result.ir_digest}))
+        return store_candidate_repair(run, proposal)
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except InvalidPatch as error:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def _build_ai_proposal(request: AIProposalRequest) -> GraphProposalReview:
     retrieved = []
     evidence_ids = []
     if request.mode == "generate":
         if len(request.prompt.strip()) < 5:
             raise HTTPException(status_code=422, detail="Describe the animation in at least five characters.")
-        result = generate_graph(GenerateGraphRequest(prompt=request.prompt, graph=request.graph, timeline=request.timeline))
+        result = generate_graph(GenerateGraphRequest(prompt=request.prompt, graph=request.graph, timeline=request.timeline,
+                                                     scene=request.scene))
         retrieved = result.retrieved_components
-        evidence_ids = list(dict.fromkeys(item.record_id for match in retrieved for item in match.evidence))
+        evidence_ids = result.evidence_ids
+        repair_evidence = result.repair_evidence
     else:
-        if not request.issues:
-            raise HTTPException(status_code=422, detail="Compile the scene to identify issues before requesting a repair.")
         result = repair_graph(GraphRepairRequest(prompt=request.prompt, graph=request.graph, timeline=request.timeline,
-                                                 issues=request.issues))
+                                                 scene=request.scene, issues=request.issues))
+        evidence_ids = result.evidence_ids
+        repair_evidence = result.evidence
     candidate = GraphRequest(graph=result.graph, timeline=result.timeline, scene=request.scene)
+    proposal_checkpoint("validating")
     try:
-        patch = propose_patch(request, candidate, reason=result.summary, project_id=request.project_id,
-                              scene_id=request.scene_id, evidence_ids=evidence_ids)
-        review = apply_graph_patch(PatchApplication(
-            graph=request.graph, timeline=request.timeline, scene=request.scene,
-            projectId=request.project_id, sceneId=request.scene_id, patch=patch,
-        ))
+        with stage("patch_validation"):
+            patch = propose_patch(request, candidate, reason=result.summary, project_id=request.project_id,
+                                  scene_id=request.scene_id, evidence_ids=evidence_ids)
+            review = apply_graph_patch(PatchApplication(
+                graph=request.graph, timeline=request.timeline, scene=request.scene,
+                projectId=request.project_id, sceneId=request.scene_id, patch=patch,
+            ))
     except InvalidPatch as error:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return GraphProposalReview(graph=review.graph, timeline=review.timeline, scene=review.scene,
-                               ir_digest=review.ir_digest, patch=patch, retrievedComponents=retrieved)
+                               ir_digest=review.ir_digest, mathFindings=review.math_findings,
+                               patch=patch, retrievedComponents=retrieved, repairEvidence=repair_evidence)
+
+
+def _verify_visual_patch(request: PatchApplication) -> None:
+    if request.proposal_run_id is not None:
+        run = read_proposal_run(str(request.proposal_run_id))
+        if run and run.parent_run_id and run.proposal and run.proposal.visual_repair:
+            candidate_id = request.patch.visual_candidate_job_id
+            if candidate_id is None or str(candidate_id) != run.candidate_render_job_id:
+                raise InvalidPatch("Render and check this repair candidate before applying the patch.")
+            verify_candidate_manifest(run.proposal.visual_repair, request.scene_id, str(candidate_id),
+                                      render_manager.manifest(str(candidate_id)))
+            return
+    verify_visual_patch(request, render_manager.manifest, knowledge_index)
 
 
 @app.post("/api/graph-patches/apply", response_model=GraphPatchResult)
 def apply_patch_to_scene(request: PatchApplication) -> GraphPatchResult:
     try:
-        return apply_graph_patch(request)
+        _verify_visual_patch(request)
+        result = apply_graph_patch(request)
+        if request.proposal_run_id is not None:
+            if not request.patch.operations:
+                raise InvalidPatch("An empty proposal cannot be approved.")
+            with session_scope() as session:
+                record_proposal_approval(session, request, result.ir_digest)
+        return result
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
     except PatchConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except InvalidPatch as error:
@@ -501,7 +745,7 @@ def apply_patch_to_scene(request: PatchApplication) -> GraphPatchResult:
 @app.post("/api/projects/{project_id}/scenes/{scene_id}/revisions", response_model=CommittedScenePatch, status_code=201)
 def commit_proposal(project_id: str, scene_id: str, request: CommitScenePatch) -> CommittedScenePatch:
     try:
-        return commit_scene_patch(_project_id(project_id), _scene_id(scene_id), request)
+        return commit_scene_patch(_project_id(project_id), _scene_id(scene_id), request, verify=_verify_visual_patch)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except PatchConflict as error:
@@ -522,13 +766,17 @@ def scene_patch_history(project_id: str, scene_id: str) -> list[ScenePatchRevisi
 
 @app.post("/api/graphs/validate", response_model=ValidationResult)
 def validate(request: GraphRequest) -> ValidationResult:
-    outcome = animation_engine.validate(request.graph, request.timeline)
-    return ValidationResult(valid=outcome.valid, issues=outcome.issues)
+    with stage("ir_validation") as observation:
+        outcome = animation_engine.validate(request.graph, request.timeline)
+        observation["outcome"] = "ok" if outcome.valid else "invalid"
+        observation["issue_count"] = len(outcome.issues)
+    return ValidationResult(valid=outcome.valid, issues=outcome.issues, mathFindings=outcome.math_findings)
 
 
 @app.post("/api/graphs/compile", response_model=CompileResult)
-def compile_scene(request: GraphRequest) -> CompileResult:
-    return animation_engine.compile(request.graph, request.timeline, request.scene)
+def compile_scene(request: SceneCompileRequest) -> CompileResult:
+    return animation_engine.compile(request.graph, request.timeline, request.scene,
+                                    project_id=request.project_id, scene_id=request.scene_id)
 
 
 @app.post("/api/graphs/ir", response_model=IRMigrationResponse)
@@ -554,7 +802,15 @@ def preview_frame(request: PreviewFrameRequest) -> Response:
     duration = max((event.start + event.duration for event in request.timeline), default=0.2)
     requested_time = min(request.time, duration)
     try:
-        image, duration_ms = render_manager.preview_frame(compiled.code, requested_time)
+        with stage("native_preview"):
+            image, duration_ms = render_manager.preview_frame(
+                compiled.code, requested_time, ir_digest=compiled.ir_digest, compiler=compiled.compiler_version,
+                profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+                source_map=compiled.source_map,
+            )
+    except PreviewRenderFailed as error:
+        detail = [issue.model_dump(by_alias=True) for issue in error.diagnostics]
+        raise HTTPException(status_code=503, detail=detail or str(error)) from error
     except TimeoutError as error:
         raise HTTPException(status_code=504, detail=str(error)) from error
     except (FileNotFoundError, RuntimeError, ValueError) as error:
@@ -564,6 +820,14 @@ def preview_frame(request: PreviewFrameRequest) -> Response:
         "X-Preview-Time": f"{requested_time:.6f}",
         "Cache-Control": "no-store",
     })
+
+
+@app.post("/api/graphs/evaluate", response_model=EvaluatedScene)
+def evaluate_graph(request: PreviewFrameRequest) -> EvaluatedScene:
+    analysis = migrate_editor_scene(request.graph, request.timeline, request.scene)
+    if analysis.ir is None:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in analysis.validation.issues])
+    return evaluate_scene(analysis.ir, request.time)
 
 
 @app.get("/api/projects", response_model=list[ProjectDocument])
@@ -732,7 +996,7 @@ def upload_project_asset(project_id: str, file: UploadFile = File(...)) -> Proje
             while chunk := file.file.read(1024 * 1024):
                 size_bytes += len(chunk)
                 if size_bytes > max_bytes:
-                    raise HTTPException(status_code=413, detail=f"Asset exceeds the {max_bytes}-byte upload limit")
+                    raise HTTPException(status_code=413, detail=f"{filename} is larger than the {_readable_size(max_bytes)} upload limit.")
                 temporary.write(chunk)
         location = render_manager.artifact_store.persist_file(
             temporary_path, f"projects/{project.id}/assets/{asset_id}/{filename}", media_type
@@ -819,20 +1083,38 @@ def project_render_history(project_id: str) -> list[RenderJobResponse]:
 
 
 @app.post("/api/renders", response_model=RenderJobResponse, status_code=status.HTTP_202_ACCEPTED)
-def create_render(request: RenderRequest) -> RenderJobResponse:
-    if importlib.util.find_spec("manim") is None:
-        raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+def create_render(
+    request: RenderRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
+) -> RenderJobResponse:
     project_id = _project_id(request.project_id) if request.project_id else None
-    if project_id and get_project(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    compiled = animation_engine.compile(request.graph, request.timeline, request.scene)
-    if not compiled.valid or compiled.code is None:
-        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+    submission = RenderSubmission.from_request(idempotency_key, request, project_id) if idempotency_key is not None else None
     try:
+        if submission is not None:
+            replayed = render_manager.replay_submission(submission)
+            if replayed is not None:
+                record("render_link", job_id=replayed.id)
+                return job_response(replayed)
+        if importlib.util.find_spec("manim") is None:
+            raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+        if project_id and get_project(project_id) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
+                                        project_id=project_id, scene_id=request.scene_id)
+        compiled = compile_analysis(analysis)
+        if not compiled.valid or compiled.code is None:
+            raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
         job = render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,
-                                    request.scene_id, request.revision, request.scene_name)
+                                    request.scene_id, request.revision, request.scene_name,
+                                    source_map=compiled.source_map, ir_digest=compiled.ir_digest,
+                                    compiler=compiled.compiler_version,
+                                    profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+                                    scene_ir=analysis.ir, submission=submission)
+    except RenderSubmissionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
+    record("render_link", job_id=job.id)
     return job_response(job)
 
 
@@ -859,6 +1141,48 @@ def cancel_render(job_id: str) -> RenderJobResponse:
     if job is None:
         raise HTTPException(status_code=404, detail="Render job not found")
     return job_response(job)
+
+
+@app.get("/api/renders/{job_id}/manifest", response_model=ArtifactManifest)
+def render_manifest(job_id: str) -> ArtifactManifest:
+    canonical_id = _render_id(job_id)
+    manifest = render_manager.manifest(canonical_id)
+    if manifest is None:
+        if render_manager.get(canonical_id) is None:
+            raise HTTPException(status_code=404, detail="Render job not found")
+        raise HTTPException(status_code=409, detail="This job has no completed artifact manifest")
+    return manifest
+
+
+@app.get("/api/renders/{job_id}/vision-review", response_model=VisionReviewState)
+def get_vision_review(job_id: str) -> VisionReviewState:
+    return review_state(render_manifest(job_id))
+
+
+@app.post("/api/renders/{job_id}/vision-review", response_model=VisionReview)
+def review_render_frames(job_id: str, request: VisionReviewRequest) -> VisionReview:
+    manifest = render_manifest(job_id)
+    try:
+        return run_review(render_manager.artifact_store, manifest, request)
+    except VisionReviewConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except VisionArtifactUnavailable as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ProviderUnavailable as error:
+        raise HTTPException(status_code=503, detail="Vision review could not complete. Check the configured model and try again.") from error
+
+
+@app.post("/api/renders/{job_id}/visual-repair", response_model=GraphProposalReview)
+def repair_visual_finding(job_id: str, request: VisualRepairRequest) -> GraphProposalReview:
+    manifest = render_manifest(job_id)
+    try:
+        return propose_visual_repair(request, manifest, knowledge_index)
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except InvalidPatch as error:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/api/renders/{job_id}/artifacts", response_model=None)

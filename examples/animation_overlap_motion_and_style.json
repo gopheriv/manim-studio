@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "f18aed01-ed5f-4b9a-bf4a-7ab978ca3b7b",
+  "name": "Animation · Overlap motion and style",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "moving_dot", "componentId": "geometry.dot", "parameters": {"x": -3, "radius": 0.45, "color": "#58a6ff"}, "position": {"x": 80, "y": 80}},
+      {"id": "shift", "componentId": "animation.shift", "parameters": {"x": 6}, "position": {"x": 395, "y": 30}},
+      {"id": "style", "componentId": "animation.animate_style", "parameters": {"color": "#ffb86c", "fill_opacity": 0.7}, "position": {"x": 395, "y": 190}},
+      {"id": "marker", "componentId": "geometry.dot", "parameters": {"x": -2, "y": -1.7, "radius": 0.33, "color": "#74f089"}, "position": {"x": 80, "y": 320}},
+      {"id": "reveal", "componentId": "animation.fade_in", "position": {"x": 395, "y": 345}},
+      {"id": "hold", "componentId": "animation.wait", "position": {"x": 690, "y": 190}}
+    ],
+    "edges": [
+      {"id": "dot-to-shift", "source": "moving_dot", "target": "shift"},
+      {"id": "dot-to-style", "source": "moving_dot", "target": "style"},
+      {"id": "marker-to-reveal", "source": "marker", "target": "reveal"}
+    ]
+  },
+  "timeline": [
+    {"id": "shift-dot", "nodeId": "shift", "start": 0, "duration": 2},
+    {"id": "change-style", "nodeId": "style", "start": 0.7, "duration": 1.8},
+    {"id": "reveal-marker", "nodeId": "reveal", "start": 1.2, "duration": 0.9},
+    {"id": "hold-result", "nodeId": "hold", "start": 2.5, "duration": 0.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 24, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-11T00:00:00Z",
+  "updatedAt": "2026-11-11T00:00:00Z"
+}

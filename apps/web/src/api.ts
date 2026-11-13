@@ -1,6 +1,18 @@
-import type { CommittedScenePatch, ComponentDefinition, GraphPatch, GraphPatchResult, GraphProposalReview, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, TimelineEvent, ValidationIssue } from './types';
+import type { CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
+
+export class ApiError extends Error {
+  constructor(message: string, readonly issues: ValidationIssue[], readonly status?: number) {
+    super(message);
+  }
+}
+
+function structuredIssues(detail: unknown): ValidationIssue[] {
+  if (!Array.isArray(detail)) return [];
+  return detail.filter((entry): entry is ValidationIssue => entry && typeof entry === 'object'
+    && typeof entry.code === 'string' && typeof entry.message === 'string');
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -15,7 +27,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = Array.isArray(body?.detail)
       ? body.detail.map((entry) => (entry as { message?: string; msg?: string }).message ?? (entry as { msg?: string }).msg ?? String(entry)).join('\n')
       : typeof body?.detail === 'string' ? body.detail : `${response.status} ${response.statusText}`;
-    throw new Error(detail);
+    throw new ApiError(detail, structuredIssues(body?.detail), response.status);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -31,6 +43,7 @@ export const api = {
   createSavedComponent: (component: Pick<SavedGraphComponent, 'name' | 'description' | 'tags' | 'graph' | 'timeline'>) => request<SavedGraphComponent>('/api/library/components', { method: 'POST', body: JSON.stringify(component) }),
   deleteSavedComponent: (id: string) => request<void>(`/api/library/components/${id}`, { method: 'DELETE' }),
   project: (projectId: string) => request<ProjectDocument>(`/api/projects/${projectId}`),
+  deleteProject: (projectId: string) => request<void>(`/api/projects/${projectId}`, { method: 'DELETE' }),
   renders: (projectId: string) => request<RenderJob[]>(`/api/projects/${projectId}/renders`),
   createProject: (project: ProjectDocument) => request<ProjectDocument>('/api/projects', { method: 'POST', body: JSON.stringify(project) }),
   updateProject: (project: ProjectDocument) => request<ProjectDocument>(`/api/projects/${project.id}`, { method: 'PUT', body: JSON.stringify(project) }),
@@ -48,8 +61,10 @@ export const api = {
   },
   deleteAsset: (projectId: string, assetId: string) => request<void>(`/api/projects/${projectId}/assets/${assetId}`, { method: 'DELETE' }),
   assetUrl: (projectId: string, assetId: string) => `/api/projects/${projectId}/assets/${assetId}`,
-  validate: (graph: unknown, timeline: unknown) => request<{ valid: boolean; issues: ValidationIssue[] }>('/api/graphs/validate', { method: 'POST', body: JSON.stringify({ graph, timeline }) }),
-  compile: (graph: unknown, timeline: unknown, scene?: unknown) => request<{ valid: boolean; code?: string | null; issues: ValidationIssue[] }>('/api/graphs/compile', { method: 'POST', body: JSON.stringify({ graph, timeline, scene }) }),
+  validate: (graph: unknown, timeline: unknown) => request<{ valid: boolean; issues: ValidationIssue[]; mathFindings: MathFinding[] }>('/api/graphs/validate', { method: 'POST', body: JSON.stringify({ graph, timeline }) }),
+  compile: (input: EditorSceneRequest) => request<{ valid: boolean; code?: string | null; issues: ValidationIssue[]; sourceMap: SourceMapEntry[]; mathFindings: MathFinding[] }>('/api/graphs/compile', { method: 'POST', body: JSON.stringify(input) }),
+  evaluate: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, time: number, signal: AbortSignal) =>
+    request<EvaluatedScene>('/api/graphs/evaluate', { method: 'POST', signal, body: JSON.stringify({ graph, timeline, scene, time }) }),
   previewFrame: async (graph: unknown, timeline: unknown, scene: unknown, time: number) => {
     const response = await fetch('/api/graphs/preview-frame', {
       method: 'POST',
@@ -59,9 +74,9 @@ export const api = {
     if (!response.ok) {
       const body = await response.json().catch(() => null) as { detail?: unknown } | null;
       const detail = Array.isArray(body?.detail)
-        ? body.detail.map((entry) => (entry as { msg?: string }).msg ?? String(entry)).join('\n')
+        ? body.detail.map((entry) => (entry as { message?: string; msg?: string }).message ?? (entry as { msg?: string }).msg ?? String(entry)).join('\n')
         : typeof body?.detail === 'string' ? body.detail : `${response.status} ${response.statusText}`;
-      throw new Error(detail);
+      throw new ApiError(detail, structuredIssues(body?.detail));
     }
     return {
       blob: await response.blob(),
@@ -69,11 +84,29 @@ export const api = {
       time: Number(response.headers.get('X-Preview-Time') ?? time),
     };
   },
-  render: (projectId: string | null, graph: unknown, timeline: unknown, scene: unknown, sceneId?: string, revision?: string, sceneName?: string) => request<RenderJob>('/api/renders', { method: 'POST', body: JSON.stringify({ projectId, graph, timeline, scene, sceneId, revision, sceneName }) }),
+  render: async (projectId: string | null, graph: unknown, timeline: unknown, scene: unknown, sceneId?: string, revision?: string, sceneName?: string) => {
+    const submission = {
+      method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({ projectId, graph, timeline, scene, sceneId, revision, sceneName }),
+    };
+    try {
+      return await request<RenderJob>('/api/renders', submission);
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return request<RenderJob>('/api/renders', submission);
+    }
+  },
   renderJob: (jobId: string) => request<RenderJob>(`/api/renders/${jobId}`),
+  renderManifest: (jobId: string) => request<{ visualReport?: VisualReport | null }>(`/api/renders/${jobId}/manifest`),
+  visionReview: (jobId: string) => request<VisionReviewState>(`/api/renders/${jobId}/vision-review`),
+  runVisionReview: (jobId: string, objective: string) => request<VisionReview>(`/api/renders/${jobId}/vision-review`, {
+    method: 'POST', body: JSON.stringify({ objective }),
+  }),
+  proposeVisualRepair: (jobId: string, scene: EditorSceneRequest, sourceRevision: string, findingIndex: number) =>
+    request<GraphProposalReview>(`/api/renders/${jobId}/visual-repair`, { method: 'POST', body: JSON.stringify({ ...scene, sourceRevision, findingIndex }) }),
   cancelRender: (jobId: string) => request<RenderJob>(`/api/renders/${jobId}/cancel`, { method: 'POST' }),
   logs: (jobId: string) => request<{ logs: string }>(`/api/renders/${jobId}/logs`),
-  search: (query: string) => request<SearchResult[]>('/api/ai/search-components', { method: 'POST', body: JSON.stringify({ query, limit: 6 }) }),
+  search: (query: string) => request<SearchResult[]>('/api/ai/search-components', { method: 'POST', body: JSON.stringify({ query, limit: 6, includeDependencies: true }) }),
   suggestAnimation: (prompt: string) => request<{ suggestions: SearchResult[] }>('/api/ai/suggest-animation', { method: 'POST', body: JSON.stringify({ prompt, limit: 6 }) }),
   explainNode: (componentId: string, parameters: Record<string, unknown>, question = '') => request<NodeExplanation>('/api/ai/explain-node', { method: 'POST', body: JSON.stringify({ componentId, parameters, question }) }),
   reindex: (options?: { includeUpstream?: boolean; maxPages?: number }) => request<{
@@ -91,8 +124,17 @@ export const api = {
     method: 'POST',
     ...(options ? { body: JSON.stringify(options) } : {}),
   }),
-  proposeGraph: (scene: EditorSceneRequest, mode: 'generate' | 'repair', prompt: string, issues: string[] = []) => request<GraphProposalReview>('/api/ai/proposals', { method: 'POST', body: JSON.stringify({ ...scene, mode, prompt, issues }) }),
-  applyGraphPatch: (scene: EditorSceneRequest, patch: GraphPatch) => request<GraphPatchResult>('/api/graph-patches/apply', { method: 'POST', body: JSON.stringify({ ...scene, patch }) }),
-  commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch) => request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt, patch }) }),
+  proposeGraph: (scene: EditorSceneRequest, mode: 'generate' | 'repair', prompt: string, issues: ValidationIssue[], runId: string, signal: AbortSignal) => request<GraphProposalReview>('/api/ai/proposals', { method: 'POST', body: JSON.stringify({ ...scene, mode, prompt, issues }), headers: { 'X-Proposal-Run-ID': runId }, signal }),
+  stopProposal: (runId: string, status: 'cancelled' | 'superseded') => request<{ status: string }>(`/api/ai/proposal-runs/${runId}/stop`, { method: 'POST', body: JSON.stringify({ status }), keepalive: true }),
+  rejectProposal: (runId: string) => request<{ status: 'rejected' }>(`/api/ai/proposal-runs/${runId}/reject`, { method: 'POST' }),
+  proposalRun: (runId: string, signal?: AbortSignal) => request<{
+    id: string; status: string; projectId: string | null; sceneId: string | null;
+    proposal: GraphProposalReview | null; repairRunId: string | null; candidateRender: RenderJob | null;
+  }>(`/api/ai/proposal-runs/${runId}`, { signal }),
+  renderProposal: (runId: string) => request<RenderJob>(`/api/ai/proposal-runs/${runId}/render`, { method: 'POST' }),
+  repairProposalCandidate: (runId: string, scene: EditorSceneRequest, sourceRevision: string, findingIndex: number) =>
+    request<GraphProposalReview>(`/api/ai/proposal-runs/${runId}/repair-candidate`, { method: 'POST', body: JSON.stringify({ ...scene, sourceRevision, findingIndex }) }),
+  applyGraphPatch: (scene: EditorSceneRequest, patch: GraphPatch, proposalRunId?: string) => request<GraphPatchResult>('/api/graph-patches/apply', { method: 'POST', body: JSON.stringify({ ...scene, patch, proposalRunId }) }),
+  commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch, proposalRunId?: string) => request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt, patch, proposalRunId }) }),
   sceneRevisions: (projectId: string, sceneId: string) => request<ScenePatchRevision[]>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`),
 };

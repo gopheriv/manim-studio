@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,6 +21,459 @@ from app.main import app
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("manim"),
                      "ManimCE, FFmpeg, and ffprobe are required for the render integration test")
 class RenderIntegrationTests(unittest.TestCase):
+    def test_api_restart_recovers_saved_render_before_dispatch(self) -> None:
+        from app.rendering import RenderManager
+
+        body = {"graph": {
+            "nodes": [{"id": "circle", "componentId": "geometry.circle"},
+                      {"id": "show", "componentId": "animation.fade_in"}],
+            "edges": [{"id": "reveal", "source": "circle", "target": "show"}],
+        }, "timeline": [{"nodeId": "show", "start": 0, "duration": .5}],
+            "scene": {"pixelWidth": 320, "pixelHeight": 180, "frameRate": 12}}
+        headers = {"Idempotency-Key": "recovered-render-example"}
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}):
+            interrupted = RenderManager(queue_mode="local")
+            with patch("app.main.render_manager", interrupted), patch.object(interrupted, "_submit_local"), TestClient(app) as client:
+                queued = client.post("/api/renders", json=body, headers=headers)
+                self.assertEqual(queued.status_code, 202, queued.text)
+                self.assertEqual(queued.json()["stage"], "queued")
+                job_id = queued.json()["id"]
+                self.assertEqual(interrupted.get(job_id).status, "queued")
+                self.assertTrue((Path(data_dir) / "renders" / job_id / "scene.py").is_file())
+
+            recovered = RenderManager(queue_mode="local")
+            observed = []
+            set_status = recovered._set_status
+
+            def record_stage(*args, **kwargs):
+                job = set_status(*args, **kwargs)
+                if job is not None:
+                    observed.append((job.stage, job.has_manifest))
+                return job
+
+            with patch("app.main.render_manager", recovered), patch.object(recovered, "_set_status", side_effect=record_stage), TestClient(app) as client:
+                replayed = client.post("/api/renders", json=body, headers=headers)
+                self.assertEqual(replayed.status_code, 202, replayed.text)
+                self.assertEqual(replayed.json()["id"], job_id)
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    job = client.get(f"/api/renders/{job_id}").json()
+                    if job["status"] in {"succeeded", "failed", "cancelled"}:
+                        break
+                    time.sleep(.5)
+                self.assertEqual(job["status"], "succeeded", client.get(job["logsUrl"]).json())
+                self.assertEqual((job["stage"], job["attempt"]), ("completed", 1))
+                manifest = client.get(job["manifestUrl"]).json()
+                download = client.get(job["artifactUrl"])
+                self.assertEqual(download.status_code, 200)
+                self.assertTrue(manifest["verification"]["decoded"])
+                self.assertEqual(manifest["verification"]["sha256"], hashlib.sha256(download.content).hexdigest())
+            recovered.executor.shutdown()
+            self.assertEqual(observed, [("running", False), ("encoding", False), ("verifying", False), ("completed", True)])
+            self.assertEqual([entry.name for entry in (Path(data_dir) / "renders").iterdir()], [job_id])
+
+    def test_hard_exit_during_native_execution_recovers_the_same_job(self) -> None:
+        from app.db import session_scope
+        from app.models import RenderJobRecord
+        from app.rendering import RenderManager
+
+        body = {"graph": {
+            "nodes": [{"id": "dot", "componentId": "geometry.dot"},
+                      {"id": "draw", "componentId": "animation.create"}],
+            "edges": [{"id": "target", "source": "dot", "target": "draw"}],
+        }, "timeline": [{"nodeId": "draw", "start": 0, "duration": .5}],
+            "scene": {"pixelWidth": 320, "pixelHeight": 180, "frameRate": 12}}
+        headers = {"Idempotency-Key": "interrupted-render-example"}
+        interrupted_worker = """
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from app.main import app, render_manager
+
+def hold_renderer(command, job_dir, media_dir, digest, profile):
+    script = 'from pathlib import Path; import time; Path("native-live").touch(); time.sleep(45)'
+    return [sys.executable, '-c', script]
+
+render_manager._frame_capture_command = hold_renderer
+body, headers = json.loads(sys.argv[1])
+# The first subprocess is a checkpoint fixture. The real retry fingerprints its environment.
+with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_digest=None, render_profile={})), TestClient(app) as client:
+    response = client.post('/api/renders', json=body, headers=headers)
+    response.raise_for_status()
+    job_id = response.json()['id']
+    ready = render_manager.root / job_id / 'native-live'
+    deadline = time.monotonic() + 45
+    while not ready.is_file() and time.monotonic() < deadline:
+        time.sleep(.1)
+    assert ready.is_file(), 'The renderer did not reach its live checkpoint'
+    print(job_id, flush=True)
+    os._exit(37)
+"""
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}):
+            environment = {**os.environ, "MANIM_STUDIO_RENDER_QUEUE": "local"}
+            result = subprocess.run([sys.executable, "-c", interrupted_worker, json.dumps([body, headers])],
+                cwd=Path(__file__).resolve().parents[1], env=environment, capture_output=True, text=True, timeout=65)
+            self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+            job_id = result.stdout.strip().splitlines()[-1]
+            recovered = RenderManager(queue_mode="local")
+            self.assertEqual(recovered.get(job_id).status, "running")
+            with patch("app.main.render_manager", recovered), TestClient(app) as client:
+                replay = client.post("/api/renders", json=body, headers=headers)
+                self.assertEqual(replay.status_code, 202, replay.text)
+                self.assertEqual(replay.json()["id"], job_id)
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    job = client.get(f"/api/renders/{job_id}").json()
+                    if job["status"] in {"succeeded", "failed", "cancelled"}:
+                        break
+                    time.sleep(.5)
+                log = client.get(job["logsUrl"]).json()["logs"]
+                self.assertEqual(job["status"], "succeeded", log)
+                self.assertIn("stopped the native renderer after its worker disconnected", log)
+                self.assertLess(log.index("stopped the native renderer"), log.index("renderer, attempt 2"))
+                manifest = client.get(job["manifestUrl"]).json()
+                download = client.get(job["artifactUrl"])
+                self.assertEqual(download.status_code, 200)
+                self.assertTrue(manifest["verification"]["decoded"])
+                self.assertEqual(manifest["verification"]["sha256"], hashlib.sha256(download.content).hexdigest())
+            with session_scope() as session:
+                self.assertEqual(session.get(RenderJobRecord, job_id).request_data["renderAttempts"], 2)
+            self.assertEqual({path.name for path in (recovered.root / job_id).glob("media-*")}, {"media-1", "media-2"})
+
+    def test_manifest_matches_decoded_artifact_and_native_preview_reuses_verified_content(self) -> None:
+        from app.main import render_manager
+        from app.telemetry import logger
+
+        body = {"graph": {
+            "nodes": [{"id": "circle", "componentId": "geometry.circle"},
+                      {"id": "show", "componentId": "animation.fade_in"}],
+            "edges": [{"id": "reveal", "source": "circle", "target": "show"}],
+        }, "timeline": [{"nodeId": "show", "start": 0, "duration": .5}],
+            "scene": {"quality": "preview", "pixelWidth": 320, "pixelHeight": 180, "frameRate": 12}}
+        with (tempfile.TemporaryDirectory() as data_dir,
+              patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}),
+              self.assertLogs(logger, level="INFO") as captured,
+              TestClient(app) as client):
+            queued = client.post("/api/renders", json={**body, "sceneId": "verified-scene", "revision": "revision-1"})
+            self.assertEqual(queued.status_code, 202, queued.text)
+            job_id = queued.json()["id"]
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                job = client.get(f"/api/renders/{job_id}").json()
+                if job["status"] in {"succeeded", "failed", "cancelled"}:
+                    break
+                time.sleep(.5)
+            self.assertEqual(job["status"], "succeeded", client.get(f"/api/renders/{job_id}/logs").json())
+            manifest_response = client.get(job["manifestUrl"])
+            self.assertEqual(manifest_response.status_code, 200, manifest_response.text)
+            manifest = manifest_response.json()
+            artifact = client.get(job["artifactUrl"]).content
+            self.assertEqual(manifest["verification"]["sha256"], hashlib.sha256(artifact).hexdigest())
+            self.assertEqual(manifest["sceneId"], "verified-scene")
+            self.assertEqual(manifest["revision"], "revision-1")
+            self.assertEqual(manifest["verification"]["width"], 320)
+            self.assertEqual(manifest["verification"]["frameRate"], "12/1")
+            self.assertTrue(manifest["verification"]["decoded"])
+            normalized = client.post("/api/graphs/ir", json={**body, "sceneId": "verified-scene"}).json()
+            self.assertEqual(manifest["identity"]["irDigest"], normalized["digest"])
+            visual = manifest["visualReport"]
+            self.assertEqual(job["visualStatus"], "complete", visual)
+            self.assertEqual(visual["irDigest"], normalized["digest"])
+            self.assertEqual(visual["findings"], [])
+            self.assertLess(visual["samples"][0]["foregroundFraction"], .00035)
+            self.assertGreater(visual["samples"][-1]["foregroundFraction"], .001)
+            self.assertIn("scene_end", visual["samples"][-1]["reasons"])
+
+            with patch.object(render_manager, "_render_preview_video", wraps=render_manager._render_preview_video) as render:
+                first = client.post("/api/graphs/preview-frame", json={**body, "time": .1})
+                second = client.post("/api/graphs/preview-frame", json={**body, "time": .4})
+                self.assertEqual(first.status_code, 200, first.text if first.status_code != 200 else "")
+                self.assertEqual(second.status_code, 200, second.text if second.status_code != 200 else "")
+                self.assertNotEqual(first.content, second.content)
+                self.assertEqual(render.call_count, 1)
+                cached, = (Path(data_dir) / "previews").glob("*/output-*.mp4")
+                cached.write_bytes(b"corrupted")
+                repaired = client.post("/api/graphs/preview-frame", json={**body, "time": .4})
+                self.assertEqual(repaired.status_code, 200, repaired.text if repaired.status_code != 200 else "")
+                self.assertEqual(repaired.content, second.content)
+                self.assertEqual(render.call_count, 2)
+                native_log = next((Path(data_dir) / "previews").glob("*/native/render.log")).read_text(encoding="utf-8")
+                self.assertIn("Using cached data", native_log)
+        records = [json.loads(record.getMessage()) for record in captured.records]
+        job_records = [record for record in records if record.get("job_id") == job_id]
+        linked, = [record for record in job_records if record["event"] == "render_link"]
+        self.assertEqual(linked["request_id"], queued.headers["x-request-id"])
+        started, = [record for record in job_records if record["event"] == "render_started"]
+        finished, = [record for record in job_records if record["event"] == "render_finished"]
+        self.assertGreaterEqual(started["queue_delay_ms"], 0)
+        self.assertEqual((finished["attempt"], finished["outcome"]), (1, "succeeded"))
+        self.assertGreater(finished["native_duration_ms"], 0)
+        self.assertEqual({record["stage"] for record in job_records if record["event"] == "stage"},
+                         {"artifact_verification", "visual_evaluation"})
+        self.assertEqual([record["hit"] for record in records if record["event"] == "preview_cache"],
+                         [False, True, False])
+        self.assertNotIn("verified-scene", json.dumps(records))
+
+    def test_visual_report_and_camera_block_repair_for_offscreen_geometry(self) -> None:
+        body = {"graph": {
+            "nodes": [{"id": "root", "componentId": "scene.create"},
+                      {"id": "camera", "componentId": "scene.configure_camera", "parameters": {"frame_width": 8, "frame_height": 4.5}},
+                      {"id": "dot", "componentId": "geometry.dot", "parameters": {"radius": .45}},
+                      {"id": "move", "componentId": "animation.shift", "parameters": {"x": 8}},
+                      {"id": "hold", "componentId": "animation.wait"}],
+            "edges": [{"id": "camera-wire", "source": "root", "target": "camera", "sourceHandle": "scene", "targetHandle": "scene"},
+                      {"id": "wire", "source": "dot", "target": "move"}],
+        }, "timeline": [{"id": "motion", "nodeId": "move", "start": 0, "duration": 1},
+                        {"id": "settled", "nodeId": "hold", "start": 1, "duration": .5}],
+            "scene": {"pixelWidth": 320, "pixelHeight": 180, "frameRate": 12}}
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}), TestClient(app) as client:
+            created = client.post("/api/projects", json={**body, "name": "Framing benchmark"})
+            self.assertEqual(created.status_code, 201, created.text)
+            project = created.json()
+            project_id, scene_id = project["id"], project["activeSceneId"]
+            body = {key: project[key] for key in ("graph", "timeline", "scene")}
+            revisions_url = f"/api/projects/{project_id}/scenes/{scene_id}/revisions"
+
+            def render(payload, *, revision="framing-example", candidate=False):
+                queued = client.post("/api/renders", json={**payload, "sceneId": scene_id, "revision": revision,
+                                                           "projectId": None if candidate else project_id})
+                self.assertEqual(queued.status_code, 202, queued.text)
+                job_id = queued.json()["id"]
+                deadline = time.monotonic() + 120
+                while time.monotonic() < deadline:
+                    job = client.get(f"/api/renders/{job_id}").json()
+                    if job["status"] in {"succeeded", "failed", "cancelled"}:
+                        break
+                    time.sleep(.5)
+                self.assertEqual(job["status"], "succeeded", client.get(f"/api/renders/{job_id}/logs").json())
+                return job
+
+            job = render(body)
+            manifest = client.get(job["manifestUrl"]).json()
+            report = manifest["visualReport"]
+            self.assertEqual(job["visualStatus"], "findings", report)
+            self.assertTrue(manifest["verification"]["decoded"])
+            self.assertEqual(job["visualFindingCount"], len(report["findings"]))
+            findings = {item["code"]: item for item in report["findings"]}
+            self.assertEqual(findings["visual.frame_edge"]["evidence"], "pixels")
+            self.assertEqual(findings["visual.possible_clipping"]["nodeId"], "dot")
+            self.assertEqual(findings["visual.offscreen"]["evidence"], "estimated_geometry")
+            self.assertGreater(findings["visual.offscreen"]["time"], findings["visual.possible_clipping"]["time"])
+            self.assertNotIn("visual.unexpected_blank", findings)
+            self.assertFalse({"visual.layout_shift", "visual.unexpected_scale", "visual.object_missing"} & findings.keys(), report)
+            self.assertEqual({item["name"]: item["status"] for item in report["checks"]}["vision"], "not_run")
+            self.assertEqual(client.get(job["artifactUrl"]).status_code, 200)
+
+            framing = findings["visual.object_framing"]
+            self.assertEqual(framing["evidence"], "native_layout")
+            self.assertGreater(framing["boundsPx"][0], manifest["verification"]["width"])
+            proposed = client.post(f"/api/renders/{job['id']}/visual-repair", json={**body,
+                "projectId": project_id, "sceneId": scene_id, "sourceRevision": "framing-example",
+                "findingIndex": report["findings"].index(framing)})
+            self.assertEqual(proposed.status_code, 200, proposed.text)
+            proposal = proposed.json()
+            source = proposal["visualRepair"]
+            self.assertEqual(source["strategy"], "viewport")
+            self.assertEqual(source["baselineSamples"], report["samples"])
+            operation, = proposal["patch"]["operations"]
+            self.assertEqual((operation["op"], operation["node_id"]), ("update_parameters", "camera"))
+            self.assertGreater(operation["parameters"]["frame_width"], 16)
+            self.assertEqual([(event["id"], event["start"], event["duration"]) for event in proposal["timeline"]],
+                             [(event["id"], event["start"], event["duration"]) for event in body["timeline"]])
+
+            application = {**body, "projectId": project_id, "sceneId": scene_id, "patch": proposal["patch"]}
+            commit = {"expectedUpdatedAt": project["updatedAt"], "patch": proposal["patch"]}
+            apply_url = "/api/graph-patches/apply"
+            for url, payload in ((apply_url, application), (revisions_url, commit)):
+                rejected = client.post(url, json=payload)
+                self.assertEqual(rejected.status_code, 422, rejected.text)
+                self.assertIn("candidate", rejected.text)
+            self.assertEqual(client.get(revisions_url).json(), [])
+            wrong = {**proposal["patch"], "visualCandidateJobId": job["id"]}
+            rejected = client.post(apply_url, json={**application, "patch": wrong})
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+
+            candidate = render({key: proposal[key] for key in ("graph", "timeline", "scene")},
+                               revision=source["candidateIrDigest"], candidate=True)
+            checked = client.get(candidate["manifestUrl"]).json()
+            self.assertTrue(checked["verification"]["decoded"])
+            candidate_report = checked["visualReport"]
+            self.assertEqual(candidate_report["irDigest"], source["candidateIrDigest"])
+            self.assertEqual(candidate_report["findings"], [])
+            measured_times = {sample["time"] for sample in report["samples"] if "dot" in sample["measuredObjectIds"]}
+            framed_times = {sample["time"] for sample in candidate_report["samples"] if "dot" in sample["framedObjectIds"]}
+            self.assertIn(framing["time"], measured_times)
+            self.assertLessEqual(measured_times, framed_times)
+
+            approved = {**proposal["patch"], "visualCandidateJobId": candidate["id"]}
+            tampered = {**approved, "operations": [{**operation, "parameters": {**operation["parameters"], "frame_width": 28}}]}
+            rejected = client.post(apply_url, json={**application, "patch": tampered})
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+            self.assertIn("operations differ", rejected.text)
+            applied = client.post(apply_url, json={**application, "patch": approved})
+            self.assertEqual(applied.status_code, 200, applied.text)
+            self.assertEqual(applied.json()["ir_digest"], proposal["ir_digest"])
+            saved = client.post(revisions_url, json={**commit, "patch": approved})
+            self.assertEqual(saved.status_code, 201, saved.text)
+            revision, = client.get(revisions_url).json()
+            self.assertEqual(revision["patch"]["visualCandidateJobId"], candidate["id"])
+            self.assertEqual(revision["ir_digest"], proposal["ir_digest"])
+
+    def test_visual_layout_reports_unplanned_changes_in_a_decoded_export(self) -> None:
+        from app.compiler import compile_analysis
+
+        body = {
+            "graph": {
+                "nodes": [{"id": "circle", "componentId": "geometry.circle"},
+                          {"id": "dot", "componentId": "geometry.dot", "parameters": {"x": -2, "radius": .25}},
+                          {"id": "square", "componentId": "geometry.square"},
+                          *[{"id": f"show_{name}", "componentId": "animation.fade_in"} for name in ("circle", "dot", "square")],
+                          {"id": "grow_square", "componentId": "animation.scale", "parameters": {"factor": 1.4}},
+                          {"id": "first_hold", "componentId": "animation.wait"},
+                          {"id": "last_hold", "componentId": "animation.wait"}],
+                "edges": [{"id": f"show-{name}", "source": name, "target": f"show_{name}"} for name in ("circle", "dot", "square")]
+                         + [{"id": "grow-square", "source": "square", "target": "grow_square"}],
+            },
+            "timeline": [{"nodeId": f"show_{name}", "start": 0, "duration": .5} for name in ("circle", "dot", "square")]
+                        + [{"nodeId": "first_hold", "start": .5, "duration": .5},
+                           {"nodeId": "grow_square", "start": 1, "duration": .5},
+                           {"nodeId": "last_hold", "start": 1.5, "duration": .5}],
+            "scene": {"frameWidth": 8, "pixelWidth": 320, "pixelHeight": 180, "frameRate": 12},
+        }
+
+        def compile_with_layout_fault(analysis):
+            compiled = compile_analysis(analysis)
+            self.assertTrue(compiled.valid, compiled.issues)
+            before, wait, after = compiled.code.rpartition("        self.wait(0.5)\n")
+            self.assertTrue(wait)
+            fault = "        obj_circle.scale(1.5).shift(RIGHT)\n        self.remove(obj_dot)\n"
+            return compiled.model_copy(update={"code": before + fault + wait + after})
+
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}), TestClient(app) as client:
+            with patch("app.main.compile_analysis", side_effect=compile_with_layout_fault):
+                queued = client.post("/api/renders", json=body)
+            self.assertEqual(queued.status_code, 202, queued.text)
+            job_id = queued.json()["id"]
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                job = client.get(f"/api/renders/{job_id}").json()
+                if job["status"] in {"succeeded", "failed", "cancelled"}:
+                    break
+                time.sleep(.5)
+            self.assertEqual(job["status"], "succeeded", client.get(f"/api/renders/{job_id}/logs").json())
+            manifest = client.get(job["manifestUrl"]).json()
+            report = manifest["visualReport"]
+            self.assertTrue(manifest["verification"]["decoded"])
+            findings = {(item["code"], item["nodeId"]): item for item in report["findings"]}
+            for code, node in (("visual.layout_shift", "circle"), ("visual.unexpected_scale", "circle"), ("visual.object_missing", "dot")):
+                finding = findings[(code, node)]
+                self.assertEqual(finding["evidence"], "native_layout", report)
+                self.assertLess(finding["referenceTime"], finding["time"])
+                self.assertTrue(finding["referenceBoundsPx"])
+            self.assertNotIn(("visual.unexpected_scale", "square"), findings)
+            self.assertNotIn(("visual.object_missing", "square"), findings)
+            self.assertNotIn(("visual.layout_shift", "square"), findings)
+            self.assertGreater(report["samples"][-1]["foregroundFraction"], .001)
+            checks = {item["name"]: item["status"] for item in report["checks"]}
+            self.assertEqual(checks["layout_stability"], "findings")
+            self.assertEqual(checks["expected_object_geometry"], "findings")
+
+    def test_native_labels_report_clipping_overlap_size_and_contrast_at_decoded_times(self) -> None:
+        labels = {
+            "first": {"text": "First label", "x": 0, "y": 1, "font_size": 36},
+            "second": {"text": "Second label", "x": 0, "y": 1, "font_size": 36},
+            "cropped": {"text": "Cropped label", "x": 3.95, "y": -.8, "font_size": 36},
+            "tiny": {"text": "tiny", "x": -2.8, "y": 0, "font_size": 12},
+            "faint": {"text": "Low contrast", "x": 0, "y": -1.45, "font_size": 36, "color": "#252b34"},
+        }
+        body = {
+            "sceneId": "label-scene", "revision": "original-labels",
+            "graph": {
+                "nodes": [{"id": name, "componentId": "typography.text", "parameters": values}
+                          for name, values in labels.items()]
+                         + [{"id": f"show_{name}", "componentId": "animation.fade_in"} for name in labels]
+                         + [{"id": "hold", "componentId": "animation.wait"}],
+                "edges": [{"id": f"wire_{name}", "source": name, "target": f"show_{name}"} for name in labels],
+            },
+            "timeline": [{"id": f"event_{name}", "nodeId": f"show_{name}", "start": 0, "duration": .5} for name in labels]
+                        + [{"id": "event_hold", "nodeId": "hold", "start": .5, "duration": .5}],
+            "scene": {"frameWidth": 8, "pixelWidth": 320, "pixelHeight": 180, "frameRate": 12},
+        }
+        with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}), TestClient(app) as client:
+            queued = client.post("/api/renders", json=body)
+            self.assertEqual(queued.status_code, 202, queued.text)
+            job_id = queued.json()["id"]
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline:
+                job = client.get(f"/api/renders/{job_id}").json()
+                if job["status"] in {"succeeded", "failed", "cancelled"}:
+                    break
+                time.sleep(.5)
+            log = client.get(f"/api/renders/{job_id}/logs").json()
+            self.assertEqual(job["status"], "succeeded", log)
+            manifest = client.get(job["manifestUrl"]).json()
+            report = manifest["visualReport"]
+            self.assertEqual(report["status"], "findings", (report, log))
+            self.assertTrue(manifest["verification"]["decoded"])
+            self.assertEqual(report["samples"][0]["nativeLabelCount"], 0)
+            self.assertEqual(report["samples"][-1]["nativeLabelCount"], len(labels))
+            observations = {(item["code"], item["nodeId"], item["relatedNodeId"]) for item in report["findings"]}
+            self.assertIn(("visual.label_clipping", "cropped", None), observations)
+            self.assertIn(("visual.label_overlap", "first", "second"), observations)
+            self.assertIn(("visual.label_small", "tiny", None), observations)
+            self.assertIn(("visual.label_low_contrast", "faint", None), observations)
+            crop = next(item for item in report["findings"] if item["code"] == "visual.label_clipping")
+            self.assertGreater(crop["boundsPx"][2], manifest["verification"]["width"])
+            contrast = next(item for item in report["findings"] if item["code"] == "visual.label_low_contrast")
+            self.assertLess(contrast["contrastRatio"], 2.5)
+            sampled_times = {sample["time"] for sample in report["samples"] if sample["nativeLabelCount"] is not None}
+            self.assertTrue(all(item["time"] in sampled_times for item in report["findings"] if item["code"].startswith("visual.label_")))
+            job_dir = Path(data_dir) / "renders" / job_id
+            source = (job_dir / "scene.py").read_text(encoding="utf-8")
+            self.assertEqual(hashlib.sha256(source.encode()).hexdigest(), manifest["identity"]["sourceHash"])
+            from app.label_assessment import align_trace
+            from app.visual_contract import NativeLabelTrace
+            trace = NativeLabelTrace.model_validate_json((job_dir / "native-labels.json").read_bytes())
+            fading = [label for frame in trace.frames if frame.index < 6 for label in frame.labels]
+            self.assertTrue(fading)
+            self.assertTrue(all(not label.settled for label in fading))
+            self.assertTrue(all(label.settled for label in trace.frames[-1].labels))
+            self.assertEqual(align_trace(job_dir / "output.mp4", trace, 320, 180, "wrong-digest"), {})
+            truncated = trace.model_copy(update={"frame_count": trace.frame_count - 1, "frames": trace.frames[:-1]})
+            self.assertEqual(align_trace(job_dir / "output.mp4", truncated, 320, 180, trace.ir_digest), {})
+
+            repair_url = f"/api/renders/{job_id}/visual-repair"
+            repair_body = {key: body[key] for key in ("graph", "timeline", "scene", "sceneId")}
+            repair_body.update(projectId="draft-labels", sourceRevision=body["revision"])
+            patches = {
+                "visual.label_clipping": ({"cropped"}, {"x"}),
+                "visual.label_overlap": ({"first", "second"}, {"y"}),
+                "visual.label_small": ({"tiny"}, {"font_size"}),
+                "visual.label_low_contrast": ({"faint"}, {"color"}),
+            }
+            for code, (affected_ids, changed_keys) in patches.items():
+                index = next(i for i, item in enumerate(report["findings"]) if item["code"] == code)
+                proposed = client.post(repair_url, json={**repair_body, "findingIndex": index})
+                self.assertEqual(proposed.status_code, 200, proposed.text)
+                proposal = proposed.json()
+                operation, = proposal["patch"]["operations"]
+                self.assertEqual(operation["op"], "update_parameters")
+                node_id = operation["node_id"]
+                self.assertIn(node_id, affected_ids)
+                self.assertEqual({key for key, value in operation["parameters"].items() if labels[node_id].get(key) != value}, changed_keys)
+                self.assertEqual(proposal["visualRepair"]["finding"], report["findings"][index])
+                self.assertEqual(proposal["visualRepair"]["jobId"], job_id)
+                self.assertIn(f"render:{job_id}:visual:{index}", proposal["patch"]["evidence_ids"])
+            self.assertEqual(client.post(repair_url, json={**repair_body, "findingIndex": 0, "sourceRevision": "stale"}).status_code, 409)
+            modified = {**body["scene"], "background": "#444444"}
+            self.assertEqual(client.post(repair_url, json={**repair_body, "findingIndex": 0, "scene": modified}).status_code, 409)
+
     def test_preview_at_timeline_end_returns_the_final_frame(self) -> None:
         example = Path(__file__).resolve().parents[3] / "examples" / "statistics_bin_observations.json"
         project = json.loads(example.read_text(encoding="utf-8"))
@@ -180,6 +635,10 @@ class RenderIntegrationTests(unittest.TestCase):
                         else:
                             semantic_pixels = sum(1 for red, green, blue in rgb if red > blue + 35 and green > blue + 20 and red > 110)
                         self.assertGreater(semantic_pixels, 20, f"Expected the {color_kind} plotted region to be visible.")
+                        if color_kind == "warm":
+                            report = client.get(job["manifestUrl"]).json()["visualReport"]
+                            self.assertGreater(report["samples"][-1]["nativeLabelCount"], 0, (report, diagnostic))
+                            self.assertIn("scene_end", report["samples"][-1]["reasons"])
 
     def test_render_endpoint_returns_a_verified_mp4(self) -> None:
         with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}):

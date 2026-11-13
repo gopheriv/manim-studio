@@ -7,6 +7,12 @@ const webPort = Number(process.env.MANIM_STUDIO_E2E_WEB_PORT ?? 5174);
 const apiUrl = `http://127.0.0.1:${apiPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
 const dataDir = join(tmpdir(), `manim-studio-playwright-${process.pid}`);
+const visionFixture = process.env.MANIM_STUDIO_E2E_VISION === '1';
+const visionPort = Number(process.env.MANIM_STUDIO_E2E_VISION_PORT ?? 8022);
+const visionUrl = `http://127.0.0.1:${visionPort}`;
+const proposalFixture = process.env.MANIM_STUDIO_E2E_PROPOSALS === '1';
+const proposalPort = Number(process.env.MANIM_STUDIO_E2E_PROPOSAL_PORT ?? 8023);
+const proposalUrl = `http://127.0.0.1:${proposalPort}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -24,16 +30,30 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: [
+    ...(visionFixture ? [{ command: `node e2e/fixtures/vision-provider.mjs ${visionPort}`, url: `${visionUrl}/health`, timeout: 10_000 }] : []),
+    ...(proposalFixture ? [{ command: `node e2e/fixtures/proposal-provider.mjs ${proposalPort}`, url: `${proposalUrl}/health`, timeout: 10_000 }] : []),
     {
       command: `python -m uvicorn app.main:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: 'services/api',
       url: `${apiUrl}/api/health`,
       timeout: 120_000,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: !process.env.CI && !visionFixture && !proposalFixture,
       env: {
         ...process.env,
         MANIM_STUDIO_DATA_DIR: dataDir,
         MANIM_STUDIO_LLM_PROVIDER: 'openai',
+        MANIM_STUDIO_QDRANT_URL: '',
+        MANIM_STUDIO_VISION_MODEL: visionFixture ? 'fixture-vision' : '',
+        ...(visionFixture ? {
+          MANIM_STUDIO_VISION_PROVIDER: 'openai',
+          MANIM_STUDIO_OPENAI_BASE_URL: `${visionUrl}/v1`,
+          OPENAI_API_KEY: 'fixture-only',
+        } : {}),
+        ...(proposalFixture ? {
+          MANIM_STUDIO_LLM_MODEL: 'fixture-proposal',
+          MANIM_STUDIO_OPENAI_BASE_URL: `${proposalUrl}/v1`,
+          OPENAI_API_KEY: 'fixture-only',
+        } : {}),
       },
     },
     {

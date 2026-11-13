@@ -28,6 +28,10 @@ def _matrix(handle: str, label: str) -> dict[str, Any]:
 _ONE_VECTOR = [_vector("vector", "Vector Coordinates")]
 _TWO_VECTORS = [_vector("left", "First Vector"), _vector("right", "Second Vector")]
 _ONE_MATRIX = [_matrix("matrix", "2×2 Matrix Value")]
+VERIFIABLE_MATRIX_KINDS = {
+    "algebra_matrix_product", "algebra_matrix_transpose", "algebra_matrix_inverse",
+    "algebra_matrix_determinant", "algebra_matrix_rank", "algebra_transform_vector", "algebra_solve_system",
+}
 
 
 def _operation(name: str, label: str, description: str, inputs: list[dict[str, Any]], tags: list[str],

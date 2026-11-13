@@ -3,6 +3,30 @@
   "supportedManimVersion": "0.21.0",
   "cases": [
     {
+      "query": "Verify Tangent Alignment with the tangent line and derivative of a plotted Function Graph",
+      "expected": ["control.verify_tangent", "geometry.function_graph"]
+    },
+    {
+      "query": "Verify Path Position of a projectile trajectory at a physical time with tolerance",
+      "expected": ["control.verify_path_position", "physics.projectile_path"]
+    },
+    {
+      "query": "Verify Matrix Result with exact fractions for an inverse determinant rank or linear system",
+      "expected": ["control.verify_matrix"]
+    },
+    {
+      "query": "Verify Expression with symbolic proof of a derivative under explicit assumptions",
+      "expected": ["control.verify_expression"]
+    },
+    {
+      "query": "Verify Point Placement and check containment of a dot center in a circle",
+      "expected": ["control.verify_point"]
+    },
+    {
+      "query": "Verify Newton’s Second Law by checking that net force equals mass times acceleration",
+      "expected": ["control.verify_force"]
+    },
+    {
       "query": "Show a body accelerating under gravity",
       "expected": [
         "physics.projectile_path",

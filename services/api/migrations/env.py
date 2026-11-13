@@ -9,8 +9,8 @@ from app.db import database_url
 from app.models import Base
 
 config = context.config
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+if config.config_file_name is not None and config.cmd_opts is not None:
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 config.set_main_option("sqlalchemy.url", str(database_url()).replace("%", "%%"))
 target_metadata = Base.metadata
 

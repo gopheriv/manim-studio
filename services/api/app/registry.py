@@ -9,7 +9,10 @@ ANIMATION_KINDS = {
     "replacement_transform", "move_along_path", "wait", "transform_matching_tex", "apply_matrix",
     "animate_tracker",
 }
-CONTROL_KINDS = {"control_sequence", "control_parallel", "control_repeat"}
+CONTROL_KINDS = {"control_sequence", "control_parallel", "control_repeat", "control_verify_expression",
+                 "control_verify_point", "control_verify_force", "control_verify_matrix", "control_verify_path_position",
+                 "control_verify_tangent"}
+ANALYTIC_PATH_KINDS = {"projectile_path", "kinematic_path", "oscillation_path", "spring_path"}
 SCENE_KINDS = {
     "scene_create", "scene_configure_camera", "scene_set_background",
     "scene_configure_resolution", "scene_set_frame_rate",
@@ -129,12 +132,60 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("animation.move_along_path", "Move Along Path", "Animation", "Move an object along a path. Projectile paths use the analytic constant-gravity position equations; timeline duration controls playback speed.", "move_along_path", parameters={}, inputs=[_port("object", "Object", "mobject", required=True), _port("path", "Path", "mobject", required=True)], outputs=[_port("animation", "Animation", "animation")], tags=["path", "motion", "projectile", "gravity", "trajectory", "physics", "acceleration"]),
     _node("animation.wait", "Wait", "Animation", "Hold the current frame for the timeline duration.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay"]),
     _node("control.delay", "Delay", "Control", "Pause playback for this timeline event's duration before later events begin.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay", "wait"]),
+    _node("control.verify_expression", "Verify Expression", "Control", "Check equivalence, derivatives, antiderivatives, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.", "control_verify_expression", {
+        "operation": _p("enum", "derivative", options=["equivalent", "derivative", "antiderivative", "limit"]),
+        "expression": _p("expression", "x**3", max_length=120),
+        "expected": _p("expression", "3*x**2", max_length=120),
+        "domain": _p("enum", "real", options=["real", "integer", "complex"]),
+        "assumption": _p("enum", "none", options=["none", "positive", "nonnegative", "nonzero"]),
+        "restrict_interval": _p("boolean", False),
+        "interval": _p("vector", [-1, 1], min_value=-1000000, max_value=1000000),
+        "point": _p("number", 0, min=-1000000, max=1000000),
+        "direction": _p("enum", "both", options=["both", "left", "right"]),
+        "allow_inconclusive": _p("boolean", False),
+    }, inputs=[_port("function", "Function Expression", "symbolic_expression")],
+        outputs=[], tags=["symbolic proof", "verify math", "equivalence", "derivative", "integral", "limit"]),
+    _node("control.verify_point", "Verify Point Placement", "Control",
+          "Check whether the authored dot center is inside a circle or on a line segment before animation.",
+          "control_verify_point", {}, inputs=[_port("point", "Dot Center", "geometry_point", required=True),
+                                               _port("reference", "Circle or Line", "geometry_reference", required=True)],
+          outputs=[], tags=["geometry verification", "containment", "point on line", "coordinates"]),
+    _node("control.verify_tangent", "Verify Tangent Alignment", "Control",
+          "Check whether a Line segment touches a Function Graph at the chosen x and matches its finite two-sided slope. The graph needs an explicit Axes or Number Plane block.",
+          "control_verify_tangent", {"at_x": _p("number", 0, min=-10, max=10),
+                                     "allow_inconclusive": _p("boolean", False)},
+          inputs=[_port("function", "Function Expression", "symbolic_expression", required=True),
+                  _port("line", "Line Segment", "tangent_segment", required=True)],
+          outputs=[], tags=["verify tangent", "tangent alignment", "tangent line", "derivative", "check slope"]),
+    _node("control.verify_matrix", "Verify Matrix Result", "Control",
+          "Check the exact result of a connected matrix diagram. Enter a matrix, a column vector, or a one-cell scalar using integers, decimals, or fractions.",
+          "control_verify_matrix", {
+              "expected": _p("text_matrix", [["2", "0"], ["1", "1"]], min_rows=1, max_rows=2,
+                             min_cols=1, max_cols=2, max_length=40),
+          }, inputs=[_port("calculation", "Matrix Calculation", "matrix_calculation", required=True)],
+          outputs=[], tags=["verify matrix", "exact matrix result", "determinant", "inverse", "rank", "linear system"]),
+    _node("control.verify_force", "Verify Newton’s Second Law", "Control",
+          "Check that a constant net force equals mass times acceleration in SI units.",
+          "control_verify_force", {"allow_inconclusive": _p("boolean", False)},
+          inputs=[_port("force", "Net Force · N", "force", required=True), _port("mass", "Mass · kg", "mass", required=True),
+                  _port("acceleration", "Acceleration · m/s²", "acceleration", required=True)],
+          outputs=[], tags=["verify physics", "newton's second law", "net force equals mass times acceleration"]),
+    _node("control.verify_path_position", "Verify Path Position", "Control",
+          "Check the predicted (x, y) position of a connected analytic motion path at a physical time, in meters. Tolerance is the maximum Euclidean distance from the expected position.",
+          "control_verify_path_position", {
+              "time": _p("number", 0, min=0, max=10000),
+              "expected": _p("vector", [0, 0], min_value=-1000000, max_value=1000000),
+              "tolerance": _p("number", 0.001, min=0.000000001, max=1),
+              "allow_inconclusive": _p("boolean", False),
+          }, inputs=[_port("trajectory", "Analytic Trajectory", "analytic_trajectory", required=True)], outputs=[],
+          tags=["verify physics", "verify trajectory", "motion at time", "projectile position", "check kinematics",
+                "harmonic position", "spring position"]),
     _node("control.sequence", "Sequence", "Control", "Declare an ordered sequence of at least two animation blocks. Their timeline events must run in input order without overlap.", "control_sequence", parameters={}, inputs=[_port("steps", "Steps", "animation", required=True, multiple=True)], outputs=[], tags=["sequence", "order", "serial", "timeline"]),
     _node("control.parallel", "Parallel", "Control", "Declare animations that play together. All connected timeline events must have the same start time.", "control_parallel", parameters={}, inputs=[_port("animations", "Animations", "animation", required=True, multiple=True)], outputs=[], tags=["parallel", "simultaneous", "concurrent", "timeline"]),
     _node("control.repeat", "Repeat", "Control", "Repeat a transient emphasis animation the selected number of times within its timeline duration.", "control_repeat", {"count": _p("integer", 2, min=2, max=12)}, inputs=[_port("animation", "Animation", "animation", required=True)], outputs=[], tags=["repeat", "loop", "cycle", "emphasis"]),
 ]
 
-from .catalog_algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS
+from .catalog_algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS, VERIFIABLE_MATRIX_KINDS
 from .catalog_animation import ANIMATION_COMPONENTS, ANIMATION_MANIM_SYMBOLS, ANIMATION_TAGGED_FILES
 from .catalog_expansion import EXPANDED_MANIM_SYMBOLS, EXPANSION_COMPONENTS
 from .catalog_network import NETWORK_COMPONENTS, NETWORK_MANIM_SYMBOLS
@@ -286,6 +337,18 @@ for _component in COMPONENTS:
         _component["outputs"] = [{**port, "capabilities": ["mutable_tracker"]} for port in _component["outputs"]]
     elif _component["id"] == "animation.animate_tracker":
         _component["inputs"] = [{**port, "requiresCapabilities": ["mutable_tracker"]} for port in _component["inputs"]]
+    elif _component["id"] == "geometry.function_graph":
+        _component["outputs"] = [*_component["outputs"], _port("expression", "Function Expression", "symbolic_expression")]
+    elif _component["id"] == "geometry.dot":
+        _component["outputs"] = [*_component["outputs"], _port("point", "Dot Center", "geometry_point")]
+    elif _component["id"] in {"geometry.circle", "geometry.line"}:
+        _component["outputs"] = [*_component["outputs"], _port("reference", "Geometry", "geometry_reference")]
+        if _component["id"] == "geometry.line":
+            _component["outputs"].append(_port("line", "Line Segment", "tangent_segment"))
+    elif _component["kind"] in VERIFIABLE_MATRIX_KINDS:
+        _component["outputs"] = [*_component["outputs"], _port("calculation", "Matrix Calculation", "matrix_calculation")]
+    elif _component["kind"] in ANALYTIC_PATH_KINDS:
+        _component["outputs"] = [*_component["outputs"], _port("trajectory", "Analytic Trajectory", "analytic_trajectory")]
     # Copy ports before enriching them: some base definitions share a port template.
     if _component["executionBehavior"] == "animation" and not _component["kind"].startswith("camera_"):
         _component["outputs"] = [
@@ -312,6 +375,10 @@ for _component in COMPONENTS:
     _component["documentationRefs"].extend(tagged_refs)
 
 COMPONENT_BY_ID = {component["id"]: component for component in COMPONENTS}
+
+
+def missing_port_capabilities(output: dict[str, Any], input_port: dict[str, Any]) -> list[str]:
+    return sorted(set(input_port.get("requiresCapabilities", ())) - set(output.get("capabilities", ())))
 
 
 def qualifying_component_count() -> int:

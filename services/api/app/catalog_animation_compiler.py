@@ -45,6 +45,40 @@ class _SequenceStep(Animation):
 '''.strip()
 
 
+PROPERTY_ANIMATIONS = '''
+class _PropertyMove(Animation):
+    def __init__(self, mobject, position, relative, **kwargs):
+        super().__init__(mobject, suspend_mobject_updating=False, **kwargs)
+        self.position = position
+        self.relative = relative
+
+    def begin(self):
+        self.origin = self.mobject.get_center().copy()
+        self.destination = self.origin + self.position if self.relative else self.position
+        self.interpolate(0)
+
+    def interpolate(self, alpha):
+        self.mobject.move_to(interpolate(self.origin, self.destination, self.rate_func(alpha)))
+
+
+class _PropertyStyle(Animation):
+    def __init__(self, mobject, color, fill_opacity, **kwargs):
+        super().__init__(mobject, suspend_mobject_updating=False, **kwargs)
+        self.color = color
+        self.fill_opacity = fill_opacity
+
+    def begin(self):
+        self.original = self.mobject.copy()
+        self.styled = self.mobject.copy().set_color(self.color).set_fill(self.color, opacity=self.fill_opacity)
+        self.interpolate(0)
+
+    def interpolate(self, alpha):
+        progress = self.rate_func(alpha)
+        for member, original, styled in zip(self.mobject.get_family(), self.original.get_family(), self.styled.get_family(), strict=True):
+            member.interpolate_color(original, styled, progress)
+'''.strip()
+
+
 def motion_expression(kind: str, p: dict[str, Any], inputs: dict[str, str | list[str]], timing: str) -> str:
     obj = _var(_input_id(inputs, "object"))
     if kind == "motion_swap_positions":

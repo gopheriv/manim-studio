@@ -4,7 +4,6 @@ import importlib.metadata
 import json
 import logging
 import math
-import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,16 +13,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .bundled_examples import examples_directory
 from .embeddings import EmbeddingError, EmbeddingProvider, configured_embedding_provider
+from .knowledge_dependencies import component_dependencies, supports_manim
 from .registry import COMPONENTS, COMPONENT_BY_ID
+from .search_terms import registry_matches, tokens as _tokens, unknown_registry_id
 from .docs_loader import load_installed_api_records
 from .upstream_docs import load_cached_upstream_docs
 from .vector_store import QdrantVectorStore, VectorStoreError, configured_vector_store
 
 
 _SEED_PATH = Path(__file__).with_name("knowledge_seed.json")
-_TOKEN_RE = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
 _LOGGER = logging.getLogger(__name__)
-_STOP_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "how", "in", "into", "it", "of", "on", "or", "show", "the", "then", "this", "to", "use", "with", "under", "its"}
 
 _EXPANSIONS: dict[str, tuple[str, ...]] = {
     "parabola": ("quadratic", "function", "plot", "axes"),
@@ -78,6 +77,7 @@ class KnowledgeRecord:
     source_version: str
     retrieved_at: str | None
     supported_manim_versions: tuple[str, ...]
+    diagnostic_codes: tuple[str, ...] = ()
 
     def searchable_text(self) -> str:
         names = [COMPONENT_BY_ID[item]["name"] for item in self.component_ids]
@@ -103,14 +103,9 @@ def installed_manim_version() -> str | None:
         return None
 
 
-def _tokens(text: str) -> list[str]:
-    tokens = _TOKEN_RE.findall(text.casefold().replace("_", " ").replace(".", " "))
-    return [token for token in tokens if token not in _STOP_WORDS and len(token) > 1]
-
-
-def _query_weights(query: str) -> dict[str, float]:
+def _query_weights(query_tokens: list[str]) -> dict[str, float]:
     weights: dict[str, float] = defaultdict(float)
-    for token in _tokens(query):
+    for token in query_tokens:
         weights[token] += 1.0
         for related in _EXPANSIONS.get(token, ()):
             for expanded in _tokens(related):
@@ -136,6 +131,7 @@ def _records_from_seed() -> list[KnowledgeRecord]:
             source_url=source["url"], source_version=source["version"],
             retrieved_at=source.get("retrievedAt"),
             supported_manim_versions=tuple(raw.get("supportedManimVersions", [])),
+            diagnostic_codes=tuple(raw.get("diagnosticCodes", [])),
         ))
     return records
 
@@ -156,27 +152,52 @@ def _cached_upstream_api_records() -> list[KnowledgeRecord]:
     ) for record in load_cached_upstream_docs(version)]
 
 
+def _registry_record(component: dict[str, Any]) -> KnowledgeRecord:
+    parameter_text = "; ".join(
+        f"{name}: {definition['type']} (default {definition['default']})"
+        for name, definition in component["parameters"].items()
+    )
+    input_text = "; ".join(f"{port['label']} ({port['type']})" for port in component["inputs"])
+    output_text = "; ".join(f"{port['label']} ({port['type']})" for port in component["outputs"])
+    documentation_text = "; ".join(component.get("documentationRefs", []))
+    text = (f"{component['name']} is a {component['category']} component. {component['description']} "
+            f"Parameters: {parameter_text or 'none'}. Inputs: {input_text or 'none'}. Outputs: {output_text or 'none'}. "
+            f"Compiler operation: {component['kind']}. Documentation references: {documentation_text}.")
+    return KnowledgeRecord(
+        id=f"registry:{component['id']}", kind="component", title=component["name"], text=text,
+        component_ids=(component["id"],), tags=tuple(component["tags"]),
+        source_title="Manim Studio component registry", source_url="repo://services/api/app/registry.py",
+        source_version=component["version"], retrieved_at=None,
+        supported_manim_versions=tuple(component["supportedManimVersions"]),
+    )
+
+
 def _registry_records() -> list[KnowledgeRecord]:
-    version = installed_manim_version() or "0.21.0"
-    records: list[KnowledgeRecord] = []
-    for component in COMPONENTS:
-        parameter_text = "; ".join(
-            f"{name}: {definition['type']} (default {definition['default']})"
-            for name, definition in component["parameters"].items()
-        )
-        input_text = "; ".join(f"{port['label']} ({port['type']})" for port in component["inputs"])
-        output_text = "; ".join(f"{port['label']} ({port['type']})" for port in component["outputs"])
-        documentation_text = "; ".join(component.get("documentationRefs", []))
-        text = (f"{component['name']} is a {component['category']} component. {component['description']} "
-                f"Parameters: {parameter_text or 'none'}. Inputs: {input_text or 'none'}. Outputs: {output_text or 'none'}. "
-                f"Compiler operation: {component['kind']}. Documentation references: {documentation_text}.")
-        records.append(KnowledgeRecord(
-            id=f"registry:{component['id']}", kind="component", title=component["name"], text=text,
-            component_ids=(component["id"],), tags=tuple(component["tags"]),
-            source_title="Manim Studio component registry", source_url="repo://services/api/app/registry.py",
-            source_version=component["version"], retrieved_at=None, supported_manim_versions=(version,),
-        ))
-    return records
+    return [_registry_record(component) for component in COMPONENTS]
+
+
+def _evidence(record: KnowledgeRecord, score: float) -> dict[str, Any]:
+    return {
+        "recordId": record.id, "kind": record.kind, "title": record.title,
+        "sourceTitle": record.source_title, "sourceUrl": record.source_url,
+        "sourceVersion": record.source_version, "retrievedAt": record.retrieved_at,
+        "supportedManimVersions": list(record.supported_manim_versions), "score": score,
+        "excerpt": record.text[:280],
+    }
+
+
+def evidence_package(matches: list[dict[str, Any]], limit: int = 24) -> list[dict[str, Any]]:
+    # Give every selected component its first citation before taking additional
+    # evidence. Record IDs stay unique for the proposal's provenance budget.
+    records: dict[str, dict[str, Any]] = {}
+    for depth in range(max((len(match["evidence"]) for match in matches), default=0)):
+        for match in matches:
+            if depth < len(match["evidence"]):
+                evidence = match["evidence"][depth]
+                records.setdefault(evidence["recordId"], evidence)
+                if len(records) == limit:
+                    return list(records.values())
+    return list(records.values())
 
 
 def _example_records() -> list[KnowledgeRecord]:
@@ -265,6 +286,9 @@ class KnowledgeIndex:
         for frequencies in self._term_frequencies:
             self._document_frequency.update(frequencies.keys())
         self._average_length = sum(map(len, self._doc_tokens)) / max(len(self._doc_tokens), 1)
+        self._component_terms = {item["id"]: set(_tokens(" ".join((
+            item["id"], item["name"], item["description"], *item["tags"],
+        )))) for item in COMPONENTS}
 
     def reload(self) -> int:
         self.__init__()
@@ -293,30 +317,41 @@ class KnowledgeIndex:
 
     def search_components(self, query: str, limit: int = 8, *, category: str | None = None,
                           tags: list[str] | None = None, manim_version: str | None = None,
-                          execution_behavior: str | None = None) -> list[dict[str, Any]]:
-        query_weights = _query_weights(query)
-        if not query_weights:
+                          execution_behavior: str | None = None,
+                          include_dependencies: bool = False) -> list[dict[str, Any]]:
+        exact_query = query.strip().casefold()
+        if unknown_registry_id(exact_query):
             return []
+        query_tokens = _tokens(query)
+        query_weights = _query_weights(query_tokens)
+        aliases = registry_matches(query, query_tokens)
         requested_version = manim_version or installed_manim_version()
+        exact_ids = {item["id"] for item in COMPONENTS
+                     if exact_query in (item["id"].casefold(), item["name"].casefold())}
+        exact_ids.update(component_id for component_id, match in aliases.items() if match.exact)
+        if not query_weights and not exact_ids and not aliases:
+            return []
         lexical_scores: dict[str, tuple[float, KnowledgeRecord, list[str]]] = {}
         record_count = max(len(self.records), 1)
+        lexical_weights = {
+            term: weight * math.log(1 + (record_count - df + 0.5) / (df + 0.5))
+            for term, weight in query_weights.items() if (df := self._document_frequency.get(term, 0))
+        }
         k1, b = 1.5, 0.75
-        for record, frequencies, tokens in zip(self.records, self._term_frequencies, self._doc_tokens, strict=True):
+        documents = zip(self.records, self._term_frequencies, self._doc_tokens, strict=True) if lexical_weights else ()
+        for record, frequencies, doc_tokens in documents:
             if requested_version and record.supported_manim_versions and requested_version not in record.supported_manim_versions:
                 continue
-            document_length = len(tokens)
+            document_length = len(doc_tokens)
             score = 0.0
-            for term, query_weight in query_weights.items():
+            for term, query_weight in lexical_weights.items():
                 frequency = frequencies.get(term, 0)
                 if frequency == 0:
                     continue
-                df = self._document_frequency[term]
-                inverse_document_frequency = math.log(1 + (record_count - df + 0.5) / (df + 0.5))
                 denominator = frequency + k1 * (1 - b + b * document_length / max(self._average_length, 1))
-                score += query_weight * inverse_document_frequency * frequency * (k1 + 1) / denominator
+                score += query_weight * frequency * (k1 + 1) / denominator
             if score > 0:
-                present = set(tokens)
-                matched = sorted(term for term in query_weights if term in present)
+                matched = sorted(term for term in lexical_weights if term in frequencies)
                 lexical_scores[record.id] = (score, record, matched)
 
         ordered_lexical = sorted(lexical_scores.values(), key=lambda hit: (-hit[0], hit[1].id))
@@ -364,44 +399,109 @@ class KnowledgeIndex:
                 by_component[component_id].append(hit)
 
         filtered_tags = {tag.casefold() for tag in tags or []}
+        eligible = {
+            component["id"] for component in COMPONENTS
+            if supports_manim(component, requested_version)
+            and (not category or component["category"].casefold() == category.casefold())
+            and (not execution_behavior or component["executionBehavior"] == execution_behavior)
+            and (not filtered_tags or filtered_tags.intersection(tag.casefold() for tag in component["tags"]))
+        }
         candidates: list[tuple[float, str, list[tuple[float, KnowledgeRecord, list[str]]]]] = []
         maximum_hit_score = max((hit[0] for hits in by_component.values() for hit in hits), default=1.0)
+        for component_id in exact_ids - by_component.keys():
+            by_component[component_id] = [(maximum_hit_score, _registry_record(COMPONENT_BY_ID[component_id]), [])]
+        for component_id in aliases.keys() - by_component.keys():
+            by_component[component_id] = [(maximum_hit_score * .5, _registry_record(COMPONENT_BY_ID[component_id]), [])]
         for component_id, hits in by_component.items():
-            component = COMPONENT_BY_ID[component_id]
-            if category and component["category"].casefold() != category.casefold():
-                continue
-            if execution_behavior and component["executionBehavior"] != execution_behavior:
-                continue
-            if filtered_tags and not filtered_tags.intersection(tag.casefold() for tag in component["tags"]):
+            if component_id not in eligible:
                 continue
             ordered_hits = sorted(hits, key=lambda hit: (-hit[0], hit[1].id))
             # The strongest supporting chunk dominates; another independent hit adds confidence.
             raw_score = ordered_hits[0][0] + (0.18 * ordered_hits[1][0] if len(ordered_hits) > 1 else 0)
-            component_terms = set(_tokens(" ".join((component_id, component["name"], component["description"], *component["tags"]))))
+            component_terms = self._component_terms[component_id]
             metadata_overlap = sum(weight for term, weight in query_weights.items() if term in component_terms)
             raw_score += maximum_hit_score * 0.28 * min(metadata_overlap, 3.0)
+            if alias := aliases.get(component_id):
+                raw_score += maximum_hit_score * alias.strength
             candidates.append((raw_score, component_id, ordered_hits[:3]))
-        candidates.sort(key=lambda item: (-item[0], item[1]))
-        maximum = candidates[0][0] if candidates else 1.0
+        candidates.sort(key=lambda item: (item[1] not in exact_ids, -item[0], item[1]))
+        maximum = max((candidate[0] for candidate in candidates), default=1.0)
         results: list[dict[str, Any]] = []
         for raw_score, component_id, hits in candidates[:limit]:
-            evidence = []
-            for score, record, _matched in hits:
-                evidence.append({
-                    "recordId": record.id, "kind": record.kind, "title": record.title,
-                    "sourceTitle": record.source_title, "sourceUrl": record.source_url,
-                    "sourceVersion": record.source_version, "retrievedAt": record.retrieved_at,
-                    "supportedManimVersions": list(record.supported_manim_versions),
-                    "score": round(score / maximum, 4),
-                    "excerpt": record.text[:280],
-                })
-            matched_terms = sorted({term for _score, _record, terms in hits for term in terms})
+            matched = {term for _score, _record, terms in hits for term in terms}
+            if alias := aliases.get(component_id):
+                matched.add(alias.term)
+            matched_terms = sorted(matched)
             results.append({
-                "score": round(raw_score / maximum, 3), "component": COMPONENT_BY_ID[component_id],
-                "matchedTerms": matched_terms, "evidence": evidence,
+                "score": 1.0 if component_id in exact_ids else round(raw_score / maximum, 3),
+                "component": COMPONENT_BY_ID[component_id], "matchedTerms": matched_terms,
+                "evidence": [_evidence(record, round(score / maximum, 4)) for score, record, _ in hits],
                 "retrievalMode": "hybrid" if semantic_available else "bm25",
+                "matchKind": "exact" if component_id in exact_ids else "ranked",
             })
+        if include_dependencies:
+            return self._expand_results(results, limit, requested_version, allowed=eligible, seed_limit=max(1, limit // 2))
         return results
+
+    def _expand_results(self, ranked: list[dict[str, Any]], limit: int, version: str | None, *,
+                        allowed: set[str] | None = None, seed_limit: int = 12,
+                        existing: tuple[str, ...] = (), companions: tuple[str, ...] = (),
+                        selected_only: bool = False) -> list[dict[str, Any]]:
+        if not ranked:
+            return []
+        by_id = {match["component"]["id"]: match for match in ranked}
+        seeds = list(by_id)[:seed_limit]
+        companion_ids = [item for item in companions if supports_manim(COMPONENT_BY_ID[item], version)]
+        expanded = component_dependencies.expand(list(dict.fromkeys(seeds + companion_ids)), limit, version,
+                                                 existing=existing, allowed=allowed)
+        ids = list(dict.fromkeys(expanded + list(by_id)))[:limit]
+        preferred = tuple(dict.fromkeys((*existing, *ids)))
+        results = []
+        for component_id in ids:
+            if component_id in by_id:
+                match = by_id[component_id]
+            else:
+                component = COMPONENT_BY_ID[component_id]
+                match = {
+                    "score": 0.0, "component": component, "matchedTerms": [],
+                    "evidence": [_evidence(_registry_record(component), 0.0)],
+                    "retrievalMode": ranked[0]["retrievalMode"],
+                    "matchKind": "companion" if component_id in companion_ids else "dependency",
+                }
+            if component_id in expanded and component_id not in seeds and match["matchKind"] != "exact":
+                match = {**match, "matchKind": "companion" if component_id in companion_ids else "dependency"}
+            dependencies = component_dependencies.describe(component_id, version, preferred, selected_only=selected_only)
+            results.append({**match, "dependencies": [item.model_dump(by_alias=True) for item in dependencies]})
+        return results
+
+    def generation_candidates(self, query: str, existing: tuple[str, ...]) -> list[dict[str, Any]]:
+        version = installed_manim_version()
+        ranked = self.search_components(query, limit=12, manim_version=version)
+        definitions = [match["component"] for match in ranked]
+        objects = [item for item in definitions if any(port["type"] == "mobject" for port in item["outputs"])]
+        # These are workflow companions. Port providers are derived separately
+        # from the registry, including optional typed overrides for physics.
+        companions: list[str] = []
+        if objects:
+            companions.append("animation.create")
+        if any(item["category"] == "Text" for item in objects):
+            companions.append("animation.write")
+        if any(item["kind"] in {"projectile_path", "kinematic_path", "oscillation_path", "spring_path"} for item in objects):
+            companions.extend(("geometry.dot", "animation.move_along_path"))
+        if (set(_tokens(query)) & {"move", "shift", "translate", "raise", "transform", "morph"}
+                or any(item["kind"] in {"shift", "move_to", "transform"} for item in definitions)):
+            companions.extend(("animation.shift", "animation.transform"))
+        return self._expand_results(ranked, 24, version, existing=existing, companions=tuple(companions), selected_only=True)
+
+    def repair_evidence(self, component_ids: list[str], affected: dict[str, set[str]],
+                        version: str | None, *, limit: int) -> list[dict[str, Any]]:
+        fixes = [_evidence(record, 1.0) for record in self.records
+                 if record.kind == "known_error_fix"
+                 and any(affected.get(component_id, set()).intersection(record.diagnostic_codes)
+                         for component_id in record.component_ids)
+                 and (not version or version in record.supported_manim_versions)]
+        registry = [_evidence(_registry_record(COMPONENT_BY_ID[item]), 0.0) for item in component_ids]
+        return (fixes + registry)[:limit]
 
 
 knowledge_index = KnowledgeIndex()

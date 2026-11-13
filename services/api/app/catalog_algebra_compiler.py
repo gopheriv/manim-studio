@@ -190,5 +190,5 @@ ALGEBRA_OBJECT_EMITTERS: dict[str, ObjectEmitter] = {
     "algebra_matrix_inverse": lambda p, i: _matrix_result(p, i, operation="inverse"),
     "algebra_solve_system": lambda p, i: _matrix_result(p, i, operation="solve"),
     "algebra_matrix_determinant": lambda p, i: _label(r"\det(A) = ", f"np.linalg.det({_source(i, 'matrix')})", _color(p["color"])),
-    "algebra_matrix_rank": lambda p, i: _label(r"\mathrm{rank}(A) = ", f"np.linalg.matrix_rank({_source(i, 'matrix')})", _color(p["color"])),
+    "algebra_matrix_rank": lambda p, i: _label(r"\mathrm{rank}(A) = ", str(p["__matrix_rank__"]), _color(p["color"])),
 }

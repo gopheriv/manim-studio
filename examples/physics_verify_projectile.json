@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "0a536a79-18d2-4b78-89d3-74f8b9be248d",
+  "name": "Physics · Verify a projectile position",
+  "graph": {
+    "schemaVersion": "1.0.0",
+    "nodes": [
+      {"id": "path", "componentId": "physics.projectile_path", "parameters": {"speed": 5, "angle_degrees": 55, "gravity": 9.81, "initial_height": 0, "color": "#5ccabc"}, "position": {"x": 120, "y": 100}},
+      {"id": "projectile", "componentId": "geometry.dot", "parameters": {"x": 0, "y": 0, "radius": 0.12, "color": "#f2b97c"}, "position": {"x": 120, "y": 290}},
+      {"id": "draw_path", "componentId": "animation.create", "parameters": {}, "position": {"x": 490, "y": 80}},
+      {"id": "travel", "componentId": "animation.move_along_path", "parameters": {}, "position": {"x": 490, "y": 235}},
+      {"id": "position_check", "componentId": "control.verify_path_position", "parameters": {"time": 0.5, "expected": [1.434, 0.822], "tolerance": 0.001}, "position": {"x": 490, "y": 390}}
+    ],
+    "edges": [
+      {"id": "path-draw", "source": "path", "target": "draw_path", "sourceHandle": "object", "targetHandle": "object"},
+      {"id": "projectile-travel", "source": "projectile", "target": "travel", "sourceHandle": "object", "targetHandle": "object"},
+      {"id": "path-travel", "source": "path", "target": "travel", "sourceHandle": "object", "targetHandle": "path"},
+      {"id": "verify-position", "source": "path", "target": "position_check", "sourceHandle": "trajectory", "targetHandle": "trajectory"}
+    ]
+  },
+  "timeline": [
+    {"id": "event-path", "nodeId": "draw_path", "start": 0, "duration": 1.4},
+    {"id": "event-travel", "nodeId": "travel", "start": 1.4, "duration": 2.5}
+  ],
+  "scene": {"background": "#101722", "quality": "preview", "frameRate": 30, "frameWidth": 14.222, "frameHeight": 8},
+  "createdAt": "2026-11-13T00:00:00Z",
+  "updatedAt": "2026-11-13T00:00:00Z"
+}

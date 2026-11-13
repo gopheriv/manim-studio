@@ -14,11 +14,11 @@ test('moves a child off the timeline and exports staggered reveals in wire order
   await page.locator('.react-flow__controls-fitview').click();
   const steps = node(page, 'Lagged Start').locator('.react-flow__handle.target[data-handleid="steps"]');
   const existing = await edges(page).count();
-  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source'), steps);
+  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), steps);
   await expect(edges(page)).toHaveCount(existing);
   const create = node(page, 'Create');
   await expect(page.getByLabel('Create duration')).toBeVisible();
-  await connect(page, create.locator('.react-flow__handle.source'), steps);
+  await connect(page, create.locator('.react-flow__handle.source').first(), steps);
   await expect(edges(page)).toHaveCount(existing + 1);
   await expect(page.getByLabel('Create duration')).toHaveCount(0);
   await create.click();

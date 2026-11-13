@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0.0",
+  "supportedManimVersion": "0.21.0",
+  "cases": [
+    {"id":"paraphrase-shape","language":"ru","scenario":"paraphrase","query":"Начерти круг и поверни его на 90 градусов","relevant":{"geometry.circle":3,"animation.rotate":3}},
+    {"id":"paraphrase-riemann","language":"ru","scenario":"paraphrase","query":"Разбей промежуток на отрезки и покажи прямоугольники в приближении интеграла по Риману","relevant":{"plot.riemann_rectangles":3,"plot.integral_area":2}},
+    {"id":"paraphrase-bfs","language":"ru","scenario":"paraphrase","query":"Запусти поиск от корня, в ширину по рёбрам","relevant":{"network.breadth_first":3}},
+    {"id":"paraphrase-flight","language":"ru","scenario":"paraphrase","query":"Как влияет скорость, которую задали вначале, на полёт брошенного камня?","relevant":{"physics.projectile_path":3,"physics.velocity":2}},
+    {"id":"paraphrase-axes","language":"ru","scenario":"paraphrase","query":"Подпиши координатные оси заглавными буквами","relevant":{"typography.axis_labels":3,"geometry.axes":2}},
+    {"id":"paraphrase-determinant","language":"ru","scenario":"paraphrase","query":"Определитель вычисли для этой матрицы","relevant":{"algebra.matrix_determinant":3}},
+    {"id":"paraphrase-derivative","language":"ru","scenario":"paraphrase","query":"Нужен график для производной этой функции","relevant":{"plot.derivative_graph":3}},
+    {"id":"paraphrase-camera","language":"ru","scenario":"paraphrase","query":"Вращай камеру вокруг трёхмерного вектора","relevant":{"camera.move":3,"three_d.vector":3}},
+    {"id":"paraphrase-shift","language":"ru","scenario":"paraphrase","query":"Подними график и напиши его формулу сбоку","relevant":{"geometry.function_graph":3,"animation.shift":3,"typography.formula":2}},
+    {"id":"paraphrase-angle","language":"ru","scenario":"paraphrase","query":"Определи между векторами угол","relevant":{"algebra.angle_between":3}},
+    {"id":"paraphrase-caption","language":"ru","scenario":"paraphrase","query":"Поставь под рисунком короткую подпись","relevant":{"typography.caption":3}},
+    {"id":"paraphrase-inverse","language":"ru","scenario":"paraphrase","query":"Вычисли для этой матрицы обратную","relevant":{"algebra.matrix_inverse":3}}
+  ]
+}

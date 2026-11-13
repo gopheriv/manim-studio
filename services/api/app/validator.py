@@ -1,24 +1,24 @@
 from __future__ import annotations
 
-import ast
-import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
-from .registry import COMPONENT_BY_ID
+from .registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID, missing_port_capabilities
 from .catalog_algebra import ALGEBRA_INPUT_KINDS, algebra_input_error
 from .catalog_animation import ANIMATION_GROUP_KINDS
 from .catalog_network import NETWORK_OPERATION_KINDS, NETWORK_SOURCE_KINDS, build_network_topology, resolve_network_operation
 from .catalog_physics import QUANTITY_LABELS
 from .catalog_statistics import statistics_parameter_error
 from .catalog_three_d import three_d_parameter_error
-from .schemas import NodeGraph, TimelineEvent, ValidationIssue
+from .math_verification import verify_scene_math
+from .matrix_verification import exact_matrix_rank
+from .safe_expression import InvalidExpression, finite_number as _finite_number, parse_expression
+from .schemas import MathFinding, NodeGraph, TimelineEvent, ValidationIssue
+from .temporal import TemporalAnalysis, analyze_timeline, event_end
 
 
-SAFE_FUNCTIONS = {"sin", "cos", "tan", "exp", "log", "sqrt", "abs"}
-SAFE_AST = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod,
-            ast.USub, ast.UAdd, ast.Name, ast.Load, ast.Constant, ast.Call)
 ALLOWED_FORMULA_COMMANDS = {"frac", "sqrt", "pi", "theta", "alpha", "beta", "gamma", "cdot", "times",
                            "sin", "cos", "tan", "log", "sum", "int", "left", "right", "infty", "pm", "le", "ge"}
 FORMULA_PATTERN = re.compile(r"^[A-Za-z0-9 +\-*/=^_(){}\[\].,\\]+$")
@@ -29,55 +29,12 @@ REPEATABLE_ANIMATION_KINDS = {"indicate", "wiggle", "flash", "circumscribe"}
 class ValidationOutcome:
     issues: list[ValidationIssue]
     parameters: dict[str, dict[str, Any]]
+    temporal: TemporalAnalysis | None = None
+    math_findings: list[MathFinding] = field(default_factory=list)
 
     @property
     def valid(self) -> bool:
         return not self.issues
-
-
-def _finite_number(value: Any) -> bool:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
-
-
-def _check_expression(expression: str, variables: set[str] | None = None) -> str | None:
-    allowed_variables = variables or {"x"}
-    try:
-        tree = ast.parse(expression, mode="eval")
-    except SyntaxError:
-        return "Use a valid expression in x, such as x**2 or sin(x)."
-    nodes = list(ast.walk(tree))
-    if len(nodes) > 80:
-        return "Expression is too complex; keep it under 80 syntax nodes."
-    function_names = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
-    for node in nodes:
-        if not isinstance(node, SAFE_AST):
-            return f"Expression contains unsupported syntax: {type(node).__name__}."
-        if isinstance(node, ast.Name) and node.id not in allowed_variables and (id(node) not in function_names or node.id not in SAFE_FUNCTIONS):
-            return f"Expression name '{node.id}' is not supported."
-        if isinstance(node, ast.Constant) and not _finite_number(node.value):
-            return "Use finite numeric constants in function expressions."
-        if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in SAFE_FUNCTIONS:
-                return "Only sin, cos, tan, exp, log, sqrt, and abs function calls are supported."
-            if node.keywords or len(node.args) != 1:
-                return "Function expressions take exactly one positional argument."
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
-            exponent = node.right
-            if isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, ast.USub):
-                exponent = exponent.operand
-                sign = -1
-            else:
-                sign = 1
-            if not isinstance(exponent, ast.Constant) or not isinstance(exponent.value, (int, float)):
-                return "Use a numeric exponent between -12 and 12."
-            if abs(sign * exponent.value) > 12:
-                return "Use a numeric exponent between -12 and 12."
-    return None
 
 
 def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
@@ -167,7 +124,10 @@ def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
         variables = {"expression2d": {"x", "y"}, "expression_theta": {"theta"},
                      "expression_t": {"t"}, "expression_uv": {"u", "v"}, "expression_z": {"z"},
                      "expression_xt": {"x", "t"}, "expression_ab": {"a", "b"}}.get(kind, {"x"})
-        return _check_expression(value, variables)
+        try:
+            parse_expression(value, variables)
+        except InvalidExpression as error:
+            return str(error)
     elif kind == "formula":
         if not isinstance(value, str) or not value.strip() or len(value) > spec.get("max_length", 120):
             return f"'{name}' must be a non-empty formula within {spec.get('max_length', 120)} characters."
@@ -187,8 +147,10 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
     normalized: dict[str, dict[str, Any]] = {}
     invalid_parameters: set[str] = set()
 
-    def issue(code: str, message: str, *, node_id: str | None = None, edge_id: str | None = None) -> None:
-        issues.append(ValidationIssue(code=code, message=message, nodeId=node_id, edgeId=edge_id))
+    def issue(code: str, message: str, *, node_id: str | None = None, edge_id: str | None = None,
+              port_id: str | None = None, event_id: str | None = None, parameters: tuple[str, ...] = ()) -> None:
+        issues.append(ValidationIssue(code=code, message=message, nodeId=node_id, edgeId=edge_id,
+                                      portId=port_id, eventId=event_id, parameters=parameters))
 
     if len(by_id) != len(graph.nodes):
         issue("graph.duplicate_node", "Node IDs must be unique.")
@@ -204,7 +166,7 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
         parameter_specs = definition["parameters"]
         unknown = sorted(set(node.parameters) - set(parameter_specs))
         for name in unknown:
-            issue("parameter.unknown", f"'{name}' is not a parameter of {definition['name']}.", node_id=node.id)
+            issue("parameter.unknown", f"'{name}' is not a parameter of {definition['name']}.", node_id=node.id, parameters=(name,))
         values = {name: spec["default"] for name, spec in parameter_specs.items()}
         values.update((name, value) for name, value in node.parameters.items() if name in parameter_specs)
         normalized[node.id] = values
@@ -214,7 +176,7 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
             if message:
                 invalid_value = True
                 invalid_parameters.add(node.id)
-                issue("parameter.invalid", message, node_id=node.id)
+                issue("parameter.invalid", message, node_id=node.id, parameters=(name,))
         if invalid_value:
             continue
         if message := statistics_parameter_error(definition["kind"], values):
@@ -227,16 +189,17 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
             except ValueError as error:
                 issue("parameter.invalid", str(error), node_id=node.id)
         if definition["kind"] == "star" and values["inner_radius"] >= values["outer_radius"]:
-            issue("parameter.invalid", "'inner_radius' must be smaller than 'outer_radius'.", node_id=node.id)
+            issue("parameter.invalid", "'inner_radius' must be smaller than 'outer_radius'.", node_id=node.id,
+                  parameters=("inner_radius", "outer_radius"))
         if definition["kind"] in {"annulus", "annular_sector"} and values["inner_radius"] >= values["outer_radius"]:
-            issue("parameter.invalid", "'inner_radius' must be smaller than 'outer_radius'.", node_id=node.id)
+            issue("parameter.invalid", "'inner_radius' must be smaller than 'outer_radius'.", node_id=node.id,
+                  parameters=("inner_radius", "outer_radius"))
         if definition["kind"] == "secant_line" and values["alpha_start"] >= values["alpha_end"]:
-            issue("parameter.invalid", "'alpha_start' must be smaller than 'alpha_end'.", node_id=node.id)
-        if definition["kind"] in {"axes", "number_plane"}:
-            if values["x_min"] >= values["x_max"] or values["y_min"] >= values["y_max"]:
-                issue("parameter.invalid", "Each minimum must be smaller than its corresponding maximum.", node_id=node.id)
+            issue("parameter.invalid", "'alpha_start' must be smaller than 'alpha_end'.", node_id=node.id,
+                  parameters=("alpha_start", "alpha_end"))
         if definition["kind"] == "projectile_path" and values["gravity"] <= 0:
-            issue("parameter.invalid", "Gravity must be greater than zero for a projectile trajectory.", node_id=node.id)
+            issue("parameter.invalid", "Gravity must be greater than zero for a projectile trajectory.", node_id=node.id,
+                  parameters=("gravity",))
         if definition["kind"] == "matrix_entry_label":
             entries = values["entries"]
             if (isinstance(entries, list) and entries and
@@ -244,26 +207,29 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
                     isinstance(values["column"], int) and not isinstance(values["column"], bool) and
                     (values["row"] >= len(entries) or
                      values["column"] >= (len(entries[0]) if entries and entries[0] else 0))):
-                issue("parameter.invalid", "The selected matrix row and column must identify an existing entry.", node_id=node.id)
+                issue("parameter.invalid", "The selected matrix row and column must identify an existing entry.", node_id=node.id,
+                      parameters=("row", "column"))
         if definition["kind"] == "number_line_labels":
-            if _finite_number(values["minimum"]) and _finite_number(values["maximum"]) and values["minimum"] >= values["maximum"]:
-                issue("parameter.invalid", "The number line minimum must be smaller than its maximum.", node_id=node.id)
-            elif isinstance(values["values"], list) and _finite_number(values["minimum"]) and _finite_number(values["maximum"]) and any(
+            if values["minimum"] < values["maximum"] and any(
                 _finite_number(value) and (value < values["minimum"] or value > values["maximum"])
                 for value in values["values"]
             ):
-                issue("parameter.invalid", "Every label value must fall within the number line range.", node_id=node.id)
+                issue("parameter.invalid", "Every label value must fall within the number line range.", node_id=node.id,
+                      parameters=("values",))
         if (definition["kind"] == "text_legend" and isinstance(values["labels"], list)
                 and isinstance(values["colors"], list) and len(values["labels"]) != len(values["colors"])):
-            issue("parameter.invalid", "A color is required for each legend label.", node_id=node.id)
+            issue("parameter.invalid", "A color is required for each legend label.", node_id=node.id,
+                  parameters=("labels", "colors"))
         if definition["kind"] == "plot_bar_plot" and isinstance(values["values"], list) and isinstance(values["labels"], list) and len(values["values"]) != len(values["labels"]):
-            issue("parameter.invalid", "Each bar value needs one matching label.", node_id=node.id)
+            issue("parameter.invalid", "Each bar value needs one matching label.", node_id=node.id,
+                  parameters=("values", "labels"))
         range_pairs = (("x_min", "x_max"), ("y_min", "y_max"), ("z_min", "z_max"), ("left", "right"),
                        ("bottom", "top"), ("t_min", "t_max"), ("theta_min", "theta_max"), ("u_min", "u_max"), ("v_min", "v_max"),
                        ("minimum", "maximum"), ("minimum_index", "maximum_index"))
         for lower, upper in range_pairs:
             if lower in values and upper in values and _finite_number(values[lower]) and _finite_number(values[upper]) and values[lower] >= values[upper]:
-                issue("parameter.invalid", f"'{lower}' must be smaller than '{upper}'.", node_id=node.id)
+                issue("parameter.invalid", f"'{lower}' must be smaller than '{upper}'.", node_id=node.id,
+                      parameters=(lower, upper))
 
     incoming: dict[tuple[str, str], list[str]] = {}
     adjacency: dict[str, list[str]] = {node_id: [] for node_id in by_id}
@@ -288,9 +254,7 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
         if source_port["type"] != target_port["type"]:
             issue("edge.type_mismatch", f"Cannot connect {source_port['type']} to {target_port['type']}.", edge_id=edge.id)
             continue
-        required_capabilities = set(target_port.get("requiresCapabilities", []))
-        available_capabilities = set(source_port.get("capabilities", []))
-        missing_capabilities = sorted(required_capabilities - available_capabilities)
+        missing_capabilities = missing_port_capabilities(source_port, target_port)
         if missing_capabilities:
             issue("edge.capability_mismatch",
                   f"{source_def['name']} cannot feed {target_def['name']}: its output does not provide "
@@ -304,9 +268,9 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
         for port in definition["inputs"]:
             count = len(incoming.get((node_id, port["id"]), []))
             if port["required"] and count == 0:
-                issue("port.required", f"{definition['name']} requires a connection to '{port['label']}'.", node_id=node_id)
+                issue("port.required", f"{definition['name']} requires a connection to '{port['label']}'.", node_id=node_id, port_id=port["id"])
             if not port["multiple"] and count > 1:
-                issue("port.multiple_connections", f"Only one connection can feed '{port['label']}'.", node_id=node_id)
+                issue("port.multiple_connections", f"Only one connection can feed '{port['label']}'.", node_id=node_id, port_id=port["id"])
         if definition["kind"] == "mechanics_quantity_arrow" and sum(len(incoming.get((node_id, key), [])) for key in QUANTITY_LABELS) != 1:
             issue("physics.quantity_input", "Connect exactly one force, velocity, acceleration, momentum, or impulse to Physical Quantity Arrow.", node_id=node_id)
         if definition["kind"] in {"mechanics_net_force", "mechanics_force_diagram"} and len(incoming.get((node_id, "forces"), [])) > 12:
@@ -333,6 +297,8 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
                     sources[port["id"]] = normalized[source_ids[0]]
             if message := algebra_input_error(definition["kind"], sources):
                 issue("parameter.invalid", message, node_id=node_id)
+            if definition["kind"] == "algebra_matrix_rank" and "matrix" in sources:
+                normalized[node_id]["__matrix_rank__"] = exact_matrix_rank(sources["matrix"]["entries"])
 
         if definition["kind"] in {"three_d_tangent_plane", "three_d_surface_mesh"} and node_id not in invalid_parameters:
             surface_ids = incoming.get((node_id, "surface"), [])
@@ -347,7 +313,8 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
                     margin = 0.001
                     if not (surface["x_min"] + margin < x < surface["x_max"] - margin and
                             surface["y_min"] + margin < y < surface["y_max"] - margin):
-                        issue("parameter.invalid", "Choose an interior point on the connected height surface.", node_id=node_id)
+                        issue("parameter.invalid", "Choose an interior point on the connected height surface.", node_id=node_id,
+                              parameters=("point",))
 
         if definition["kind"] in {"text_boxed_term", "text_highlight_term", "text_select_tex_part"} and node_id not in invalid_parameters:
             source_ids = incoming.get((node_id, "equation"), [])
@@ -461,22 +428,21 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
     for event in timeline:
         node = by_id.get(event.node_id)
         if node is None:
-            issue("timeline.missing_node", "Timeline event references a node that does not exist.", node_id=event.node_id)
+            issue("timeline.missing_node", "Timeline event references a node that does not exist.", node_id=event.node_id, event_id=event.id)
             continue
         definition = definitions.get(node.id)
         if definition is None:
             continue
         if definition["executionBehavior"] != "animation":
-            issue("timeline.not_animation", "Only blocks with animation behavior can be placed on the timeline.", node_id=node.id)
+            issue("timeline.not_animation", "Only blocks with animation behavior can be placed on the timeline.", node_id=node.id, event_id=event.id)
         if node.id in child_group:
-            issue("timeline.grouped_child", "This action is timed by its animation group. Schedule the group only.", node_id=node.id)
+            issue("timeline.grouped_child", "This action is timed by its animation group. Schedule the group only.", node_id=node.id, event_id=event.id)
         if node.component_id == "animation.move_along_path" and event.easing != "linear":
             path_edge = next((edge for edge in graph.edges if edge.target == node.id and edge.target_handle == "path"), None)
             path_node = by_id.get(path_edge.source) if path_edge else None
-            if path_node and path_node.component_id in {
-                "physics.projectile_path", "physics.kinematic_path", "physics.oscillation_path", "physics.spring_path",
-            }:
-                issue("timeline.physics_easing", "Analytic physics paths use physical time; timeline easing must stay linear to preserve their motion model.", node_id=node.id)
+            if path_node and definitions.get(path_node.id, {}).get("kind") in ANALYTIC_PATH_KINDS:
+                issue("timeline.physics_easing", "Analytic physics paths use physical time; timeline easing must stay linear to preserve their motion model.",
+                      node_id=node.id, event_id=event.id)
         event_by_node.setdefault(node.id, []).append(event)
     for node_id, definition in definitions.items():
         if definition["executionBehavior"] == "animation" and node_id not in event_by_node and node_id not in child_group:
@@ -512,7 +478,7 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
             source_events = [event_by_node[source_id][0] for source_id in sources if event_by_node.get(source_id)]
             if kind == "control_sequence":
                 for previous, current in zip(source_events, source_events[1:]):
-                    if current.start < previous.start + previous.duration:
+                    if Decimal(str(current.start)) < event_end(previous):
                         issue("control.sequence_order", "Sequence inputs must follow their timeline order without overlap.", node_id=control_id)
                         break
             elif source_events and any(item.start != source_events[0].start for item in source_events[1:]):
@@ -531,14 +497,6 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
                     repeated_animations.add(source_id)
 
     events = sorted(timeline, key=lambda item: (item.start, item.id))
-    for index, event in enumerate(events):
-        for later in events[index + 1:]:
-            if later.start >= event.start + event.duration:
-                break
-            if later.start != event.start:
-                issue("timeline.partial_overlap", "Overlapping events must share the same start time; other overlapping schedules are not supported yet.", node_id=later.node_id)
-                break
-
     starts: dict[float, list[TimelineEvent]] = {}
     for event in events:
         starts.setdefault(event.start, []).append(event)
@@ -559,4 +517,12 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
         elif moving and any(item.duration > moving[0].duration for item in peers):
             issue("timeline.camera_timing", "Extend ambient rotation to cover the other events starting at the same time.", node_id=moving[0].node_id)
 
-    return ValidationOutcome(issues=issues, parameters=normalized)
+    temporal = None
+    if not issues:
+        temporal = analyze_timeline(definitions, incoming, timeline)
+        issues.extend(temporal.issues)
+    math_findings = []
+    if not issues:
+        math_findings, math_issues = verify_scene_math(definitions, normalized, incoming)
+        issues.extend(math_issues)
+    return ValidationOutcome(issues=issues, parameters=normalized, temporal=temporal, math_findings=math_findings)

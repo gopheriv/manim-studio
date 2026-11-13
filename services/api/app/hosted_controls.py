@@ -1,0 +1,194 @@
+"""Request admission controls for API deployments shared beyond one trusted user.
+
+Local development keeps its existing behavior: only the request-size cap is active
+by default. A deployment can add a shared bearer token and per-client rate limits
+for expensive render and model routes through environment variables. These
+controls are not user accounts or project-level authorization.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import math
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .telemetry import record
+
+DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
+# Asset uploads stream to storage and enforce MANIM_STUDIO_MAX_ASSET_BYTES themselves.
+_UPLOAD_ROUTE = re.compile(r"^/api/projects/[^/]+/assets/?$")
+_PUBLIC_ROUTES = frozenset({"/api/health"})
+_ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
+    ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|explain-node|suggest-animation|reindex"
+                      r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair))/?$")),
+)
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    requests: int
+    window_seconds: float
+
+
+def parse_rate_limits(value: str) -> dict[str, RateLimit]:
+    """Parse `render=20/60,ai=10/60` into request counts per window in seconds."""
+    limits: dict[str, RateLimit] = {}
+    known = {name for name, _ in _ROUTE_CLASSES}
+    for item in filter(None, (part.strip() for part in value.split(","))):
+        match = re.fullmatch(r"([a-z]+)=(\d+)/(\d+(?:\.\d+)?)", item)
+        if not match or match[1] not in known:
+            raise ValueError(f"Invalid rate limit '{item}'. Use class=requests/seconds with classes {sorted(known)}.")
+        requests, window = int(match[2]), float(match[3])
+        if requests < 1 or not 0 < window <= 86_400:
+            raise ValueError(f"Rate limit '{item}' needs at least one request and a window up to one day.")
+        limits[match[1]] = RateLimit(requests, window)
+    return limits
+
+
+def route_class(method: str, path: str) -> str | None:
+    if method != "POST":
+        return None
+    return next((name for name, pattern in _ROUTE_CLASSES if pattern.match(path)), None)
+
+
+class _SlidingWindow:
+    """In-process limiter keyed by route class and client address."""
+
+    def __init__(self, limits: dict[str, RateLimit], clock: Callable[[], float] = time.monotonic) -> None:
+        self.limits = limits
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.events: dict[tuple[str, str], list[float]] = {}
+
+    def admit(self, name: str, client: str) -> float | None:
+        """Record an admitted request, or return the seconds until one would be admitted."""
+        limit = self.limits.get(name)
+        if limit is None:
+            return None
+        now = self.clock()
+        with self.lock:
+            recent = [moment for moment in self.events.get((name, client), ()) if now - moment < limit.window_seconds]
+            if len(recent) >= limit.requests:
+                self.events[(name, client)] = recent
+                return max(0.001, limit.window_seconds - (now - recent[0]))
+            recent.append(now)
+            self.events[(name, client)] = recent
+            if len(self.events) > 10_000:
+                # Bound memory by forgetting clients whose windows have expired.
+                self.events = {key: moments for key, moments in self.events.items()
+                               if now - moments[-1] < self.limits[key[0]].window_seconds}
+            return None
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class HostedControls:
+    def __init__(self, app: ASGIApp, *, token: str | None = None, max_request_bytes: int | None = None,
+                 rate_limits: dict[str, RateLimit] | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+        self.app = app
+        self.token = (token if token is not None else os.environ.get("MANIM_STUDIO_API_TOKEN", "")).strip() or None
+        configured_bytes = os.environ.get("MANIM_STUDIO_MAX_REQUEST_BYTES", "").strip()
+        self.max_request_bytes = max_request_bytes if max_request_bytes is not None else (
+            int(configured_bytes) if configured_bytes else DEFAULT_MAX_REQUEST_BYTES)
+        if self.max_request_bytes < 1024:
+            raise ValueError("MANIM_STUDIO_MAX_REQUEST_BYTES must be at least 1024.")
+        limits = rate_limits if rate_limits is not None else parse_rate_limits(
+            os.environ.get("MANIM_STUDIO_RATE_LIMITS", ""))
+        self.limiter = _SlidingWindow(limits, clock)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path, method = scope.get("path", ""), scope.get("method", "GET")
+        if not path.startswith("/api/") or method == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
+        if self.token and path not in _PUBLIC_ROUTES and not self._authorized(scope):
+            record("admission_rejected", reason="unauthenticated")
+            await _reply(send, 401, "Authentication is required.", {"www-authenticate": "Bearer"})
+            return
+        if name := route_class(method, path):
+            client = (scope.get("client") or ("unknown", 0))[0]
+            if (retry_after := self.limiter.admit(name, client)) is not None:
+                record("admission_rejected", reason="rate_limited", route_class=name)
+                await _reply(send, 429, "Too many requests. Try again later.",
+                             {"retry-after": str(math.ceil(retry_after))})
+                return
+        if _UPLOAD_ROUTE.match(path):
+            await self.app(scope, receive, send)
+            return
+        declared = _content_length(scope)
+        if declared is not None and declared > self.max_request_bytes:
+            record("admission_rejected", reason="request_too_large")
+            await _reply(send, 413, "The request body is too large.")
+            return
+        received = 0
+        started = too_large = False
+
+        async def bounded_receive() -> Message:
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_request_bytes:
+                    too_large = True
+                    raise _BodyTooLarge
+            return message
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal started
+            if too_large:
+                # The framework may convert the interrupted read into its own
+                # parsing error. Replace that response with the size rejection.
+                if message["type"] == "http.response.start" and not started:
+                    started = True
+                    await _reply(send, 413, "The request body is too large.")
+                return
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, bounded_receive, tracked_send)
+        except _BodyTooLarge:
+            pass
+        if too_large:
+            record("admission_rejected", reason="request_too_large")
+            if not started:
+                await _reply(send, 413, "The request body is too large.")
+
+    def _authorized(self, scope: Scope) -> bool:
+        for name, value in scope.get("headers", ()):
+            if name == b"authorization":
+                scheme, _, credential = value.decode("latin-1").partition(" ")
+                return scheme.casefold() == "bearer" and hmac.compare_digest(
+                    credential.strip().encode(), self.token.encode())
+        return False
+
+
+def _content_length(scope: Scope) -> int | None:
+    for name, value in scope.get("headers", ()):
+        if name == b"content-length":
+            try:
+                return int(value)
+            except ValueError:
+                return None
+    return None
+
+
+async def _reply(send: Send, status: int, detail: str, headers: dict[str, str] | None = None) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    raw = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+    raw.extend((key.encode(), value.encode()) for key, value in (headers or {}).items())
+    await send({"type": "http.response.start", "status": status, "headers": raw})
+    await send({"type": "http.response.body", "body": body})

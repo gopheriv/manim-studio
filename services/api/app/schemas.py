@@ -61,6 +61,10 @@ class SceneConfig(StrictModel):
         return self
 
 
+def preset_pixel_dimensions(quality: str) -> tuple[int, int]:
+    return (854, 480) if quality == "preview" else (1920, 1080)
+
+
 class SceneDocument(StrictModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str = Field(min_length=1, max_length=120)
@@ -173,6 +177,11 @@ class GraphRequest(StrictModel):
     scene: SceneConfig = Field(default_factory=SceneConfig)
 
 
+class SceneCompileRequest(GraphRequest):
+    project_id: str | None = Field(default=None, alias="projectId", max_length=160)
+    scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
+
+
 class PreviewFrameRequest(GraphRequest):
     time: float = Field(default=0, ge=0, le=3600)
 
@@ -182,17 +191,84 @@ class ValidationIssue(StrictModel):
     message: str
     node_id: str | None = Field(default=None, alias="nodeId")
     edge_id: str | None = Field(default=None, alias="edgeId")
+    port_id: str | None = Field(default=None, alias="portId")
+    project_id: str | None = Field(default=None, alias="projectId")
+    scene_id: str | None = Field(default=None, alias="sceneId")
+    event_id: str | None = Field(default=None, alias="eventId")
+    related_event_id: str | None = Field(default=None, alias="relatedEventId")
+    target_id: str | None = Field(default=None, alias="targetId")
+    property: str | None = None
+    start: float | None = None
+    end: float | None = None
+    resolution: str | None = None
+    source_line: int | None = Field(default=None, alias="sourceLine")
+    operation: str | None = None
+    parameters: tuple[str, ...] = ()
+
+
+class SymbolicClaim(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    operation: Literal["equivalent", "derivative", "antiderivative", "limit"]
+    expression: str = Field(min_length=1, max_length=120)
+    expected: str = Field(min_length=1, max_length=120)
+    domain: Literal["real", "integer", "complex"] = "real"
+    assumption: Literal["none", "positive", "nonnegative", "nonzero"] = "none"
+    interval: tuple[float, float] | None = None
+    point: float = 0
+    direction: Literal["both", "left", "right"] = "both"
+
+
+class TangentClaim(StrictModel):
+    kind: Literal["tangent"] = "tangent"
+    expression: str = Field(min_length=1, max_length=120)
+    at_x: float = Field(ge=-10, le=10)
+    start: tuple[float, float]
+    end: tuple[float, float]
+    axes_bounds: tuple[float, float, float, float]
+    axes_lengths: tuple[float, float]
+
+
+class MathFinding(StrictModel):
+    status: Literal["verified", "disproved", "unknown", "unsupported", "error"]
+    property: str
+    expression: str
+    expected: str
+    method: Literal["symbolic", "exact_counterexample", "exact_arithmetic", "domain_analysis", "verification",
+                    "numerical_tolerance"]
+    assumptions: list[str]
+    message: str
+    counterexample: str | None = None
+    node_id: str | None = Field(default=None, alias="nodeId")
+    source_node_id: str | None = Field(default=None, alias="sourceNodeId")
+    override: bool = False
 
 
 class ValidationResult(StrictModel):
     valid: bool
     issues: list[ValidationIssue]
+    math_findings: list[MathFinding] = Field(default_factory=list, alias="mathFindings")
+
+
+class SourceMapEntry(StrictModel):
+    start_line: int = Field(alias="startLine", ge=1)
+    end_line: int = Field(alias="endLine", ge=1)
+    node_id: str = Field(alias="nodeId")
+    project_id: str | None = Field(default=None, alias="projectId")
+    scene_id: str | None = Field(default=None, alias="sceneId")
+    event_id: str | None = Field(default=None, alias="eventId")
+    operation: str
+    parameters: tuple[str, ...] = ()
 
 
 class CompileResult(StrictModel):
     valid: bool
     code: str | None = None
     issues: list[ValidationIssue]
+    source_map: list[SourceMapEntry] = Field(default_factory=list, alias="sourceMap")
+    math_findings: list[MathFinding] = Field(default_factory=list, alias="mathFindings")
+    ir_digest: str | None = Field(default=None, alias="irDigest")
+    compiler_version: str | None = Field(default=None, alias="compilerVersion")
+    render_profile: SceneConfig | None = Field(default=None, alias="renderProfile")
 
 
 class RenderRequest(StrictModel):
@@ -205,9 +281,15 @@ class RenderRequest(StrictModel):
     scene: SceneConfig = Field(default_factory=SceneConfig)
 
 
+ActiveRenderStage = Literal["preparing", "running", "encoding", "verifying"]
+RenderStage = Literal[ActiveRenderStage, "queued", "completed", "failed", "cancelled"]
+
+
 class RenderJobResponse(StrictModel):
     id: str
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
+    stage: RenderStage
+    attempt: int | None = Field(default=None, ge=1)
     created_at: datetime = Field(alias="createdAt")
     updated_at: datetime = Field(alias="updatedAt")
     project_id: str | None = Field(default=None, alias="projectId")
@@ -217,6 +299,12 @@ class RenderJobResponse(StrictModel):
     message: str | None = None
     artifact_url: str | None = Field(default=None, alias="artifactUrl")
     logs_url: str | None = Field(default=None, alias="logsUrl")
+    diagnostics: list[ValidationIssue] = Field(default_factory=list)
+    manifest_url: str | None = Field(default=None, alias="manifestUrl")
+    visual_status: Literal["complete", "findings", "partial", "not_run"] | None = Field(default=None, alias="visualStatus")
+    visual_finding_count: int = Field(default=0, alias="visualFindingCount", ge=0)
+    budget_seconds: int | None = Field(default=None, alias="budgetSeconds", ge=1)
+    budget_deadline: datetime | None = Field(default=None, alias="budgetDeadline")
 
 
 class SearchRequest(StrictModel):
@@ -225,6 +313,7 @@ class SearchRequest(StrictModel):
     category: str | None = Field(default=None, max_length=80)
     tags: list[str] = Field(default_factory=list, max_length=20)
     manim_version: str | None = Field(default=None, alias="manimVersion", max_length=40)
+    include_dependencies: bool = Field(default=False, alias="includeDependencies")
 
 
 class SuggestAnimationRequest(StrictModel):
@@ -243,19 +332,21 @@ class GenerateGraphRequest(StrictModel):
     prompt: str = Field(min_length=5, max_length=1200)
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
+    scene: SceneConfig = Field(default_factory=SceneConfig)
 
 
-class GraphRepairRequest(StrictModel):
+class GraphRepairRequest(GraphRequest):
     prompt: str = Field(default="", max_length=1200)
-    graph: NodeGraph
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
-    issues: list[str] = Field(min_length=1, max_length=60)
+    issues: list[str | ValidationIssue] = Field(default_factory=list, max_length=60)
 
 
 class GraphRepairResponse(StrictModel):
     graph: NodeGraph
     timeline: list[TimelineEvent] = Field(max_length=300)
     summary: str = Field(min_length=1, max_length=500)
+    evidence_ids: list[str] = Field(default_factory=list, alias="evidenceIds", max_length=24)
+    evidence: list[RetrievalEvidence] = Field(default_factory=list, max_length=24)
 
 
 class GeneratedParameter(StrictModel):
@@ -290,6 +381,41 @@ class GeneratedGraphAddition(StrictModel):
     summary: str = Field(min_length=1, max_length=500)
 
 
+MAX_REPAIR_EDITS = 12
+
+
+class RepairNodeEdit(StrictModel):
+    node_id: str = Field(alias="nodeId")
+    component_id: str | None = Field(default=None, alias="componentId", max_length=100)
+    parameters: list[GeneratedParameter] = Field(default_factory=list, max_length=12)
+    remove_parameters: list[str] = Field(default_factory=list, alias="removeParameters", max_length=12)
+
+
+class RepairConnection(GeneratedEdge):
+    edge_id: str | None = Field(default=None, alias="edgeId")
+
+
+class RepairEvent(GeneratedTimelineEvent):
+    event_id: str | None = Field(default=None, alias="eventId")
+
+
+class RepairEdits(StrictModel):
+    nodes: list[RepairNodeEdit] = Field(default_factory=list, max_length=MAX_REPAIR_EDITS)
+    add_nodes: list[GeneratedNode] = Field(default_factory=list, alias="addNodes", max_length=MAX_REPAIR_EDITS)
+    connections: list[RepairConnection] = Field(default_factory=list, max_length=MAX_REPAIR_EDITS)
+    disconnect: list[str] = Field(default_factory=list, max_length=MAX_REPAIR_EDITS)
+    events: list[RepairEvent] = Field(default_factory=list, max_length=MAX_REPAIR_EDITS)
+    remove_events: list[str] = Field(default_factory=list, alias="removeEvents", max_length=MAX_REPAIR_EDITS)
+    summary: str = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def check_edit_budget(self) -> RepairEdits:
+        edits = sum(map(len, (self.nodes, self.add_nodes, self.connections, self.disconnect, self.events, self.remove_events)))
+        if not 1 <= edits <= MAX_REPAIR_EDITS:
+            raise ValueError(f"A repair requires between 1 and {MAX_REPAIR_EDITS} edits.")
+        return self
+
+
 class RetrievalEvidence(StrictModel):
     record_id: str = Field(alias="recordId")
     kind: str
@@ -303,12 +429,28 @@ class RetrievalEvidence(StrictModel):
     excerpt: str
 
 
+class CompatibleOutput(StrictModel):
+    component_id: str = Field(alias="componentId")
+    port_id: str = Field(alias="portId")
+
+
+class InputDependency(StrictModel):
+    port_id: str = Field(alias="portId")
+    data_type: str = Field(alias="dataType")
+    required: bool
+    multiple: bool
+    required_capabilities: list[str] = Field(alias="requiredCapabilities")
+    providers: list[CompatibleOutput]
+
+
 class ComponentSearchResult(StrictModel):
     score: float
     component: dict[str, Any]
     matched_terms: list[str] = Field(alias="matchedTerms")
     evidence: list[RetrievalEvidence] = Field(default_factory=list)
     retrieval_mode: Literal["bm25", "hybrid"] = Field(default="bm25", alias="retrievalMode")
+    match_kind: Literal["ranked", "exact", "dependency", "companion"] = Field(default="ranked", alias="matchKind")
+    dependencies: list[InputDependency] = Field(default_factory=list)
 
 
 class AnimationSuggestionResponse(StrictModel):
@@ -354,4 +496,6 @@ class GraphGenerationResponse(StrictModel):
     timeline: list[TimelineEvent]
     summary: str
     retrieved_components: list[ComponentSearchResult] = Field(alias="retrievedComponents")
+    evidence_ids: list[str] = Field(default_factory=list, alias="evidenceIds", max_length=24)
+    repair_evidence: list[RetrievalEvidence] = Field(default_factory=list, alias="repairEvidence", max_length=8)
 

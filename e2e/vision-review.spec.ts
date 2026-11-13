@@ -1,0 +1,40 @@
+import { expect, test } from '@playwright/test';
+
+test('reviews verified export frames on demand and saves the advisory findings', async ({ page, request }, testInfo) => {
+  test.skip(process.env.MANIM_STUDIO_E2E_VISION !== '1', 'Run with the local vision provider fixture.');
+  const fixture = `http://127.0.0.1:${process.env.MANIM_STUDIO_E2E_VISION_PORT ?? 8022}/health`;
+  const requestCount = async () => (await (await request.get(fixture)).json()).requests;
+  const previousCount = await requestCount();
+  await page.goto('/');
+  await expect(page.getByLabel('Load example')).toBeEnabled();
+  await page.getByRole('button', { name: 'Render scene' }).click();
+  await expect(page.getByRole('link', { name: 'Download MP4' })).toBeVisible({ timeout: 160_000 });
+  const manifestUrl = await page.getByRole('link', { name: 'Manifest' }).getAttribute('href');
+  expect(manifestUrl).toBeTruthy();
+  const original = await (await page.request.get(manifestUrl!)).json();
+  await page.getByRole('button', { name: /^Visual checks/ }).click();
+  const panel = page.getByRole('region', { name: 'Vision review' });
+  await expect(panel.getByRole('button', { name: 'Send frames for review' })).toBeEnabled();
+  expect(await requestCount()).toBe(previousCount);
+  await panel.getByLabel('Visual objective').fill('Keep the circle in frame.');
+  const response = page.waitForResponse((item) => item.url().endsWith('/vision-review') && item.request().method() === 'POST');
+  await panel.getByRole('button', { name: 'Send frames for review' }).click();
+  const reviewed = await response;
+  expect(reviewed.ok()).toBe(true);
+  const review = await reviewed.json();
+  expect(review.artifactSha256).toBe(original.verification.sha256);
+  expect(review.irDigest).toBe(original.identity.irDigest);
+  expect(review.frames.every((frame: { time: number }) => original.visualReport.samples.some((sample: { time: number }) => sample.time === frame.time))).toBe(true);
+  await expect(panel.getByRole('status')).toContainText('The model flagged issues for review.');
+  await expect(panel.getByRole('list', { name: 'Vision findings' })).toContainText('Fixture finding on a verified frame.');
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('vision-review.png') });
+  const stored = await (await page.request.get(reviewed.url())).json();
+  expect(stored.review).toEqual(review);
+  expect(await (await page.request.get(manifestUrl!)).json()).toEqual(original);
+  await panel.getByRole('button', { name: /^View / }).click();
+  const time = review.issues[0].time;
+  await expect.poll(() => page.locator('.preview-stage video').evaluate((video: HTMLVideoElement, target: number) =>
+    Math.abs(video.currentTime - target), time)).toBeLessThan(.01);
+  expect(await requestCount()).toBe(previousCount + 1);
+});

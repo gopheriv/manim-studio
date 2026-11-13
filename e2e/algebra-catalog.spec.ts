@@ -21,9 +21,9 @@ test('connects a typed vector, saves a new projection direction, and exports the
   await page.locator('.react-flow__controls-fitview').click();
   const input = node(page, 'Project a Vector').locator('.react-flow__handle.target[data-handleid="direction"]');
   const previous = await edges(page).count();
-  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source'), input);
+  await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), input);
   await expect(edges(page)).toHaveCount(previous);
-  await connect(page, node(page, 'Vector Coordinates').locator('.react-flow__handle.source'), input);
+  await connect(page, node(page, 'Vector Coordinates').locator('.react-flow__handle.source').first(), input);
   await expect(edges(page)).toHaveCount(previous + 1);
 
   await example.selectOption({ label: 'Linear Algebra · Project a vector' });

@@ -1,4 +1,5 @@
 import Editor, { loader } from '@monaco-editor/react';
+import { useEffect, useState } from 'react';
 import * as monaco from 'monaco-editor/editor/editor.api';
 import 'monaco-editor/languages/definitions/python/register';
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
@@ -26,13 +27,21 @@ const studioTheme = {
   },
 };
 
-export default function MonacoCodeEditor({ code }: { code: string }) {
+export default function MonacoCodeEditor({ code, sourceLine }: { code: string; sourceLine?: number }) {
+  const [editor, setEditor] = useState<monaco.editor.IStandaloneCodeEditor | null>(null);
+  useEffect(() => {
+    if (!editor || sourceLine === undefined) return;
+    editor.setPosition({ lineNumber: sourceLine, column: 1 });
+    editor.revealLineInCenterIfOutsideViewport(sourceLine);
+  }, [code, editor, sourceLine]);
+
   return <Editor
     height="100%"
     language="python"
     theme="manim-studio-dark"
     value={code}
     beforeMount={(instance) => instance.editor.defineTheme('manim-studio-dark', studioTheme)}
+    onMount={(instance) => setEditor(instance)}
     loading={<div className="monaco-loading">Loading Python editor…</div>}
     options={{
       ariaLabel: 'Generated ManimCE Python source',
@@ -48,7 +57,7 @@ export default function MonacoCodeEditor({ code }: { code: string }) {
       overviewRulerLanes: 0,
       padding: { top: 10, bottom: 12 },
       readOnly: true,
-      renderLineHighlight: 'none',
+      renderLineHighlight: 'line',
       scrollBeyondLastLine: false,
       tabSize: 4,
       wordWrap: 'on',
