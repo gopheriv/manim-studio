@@ -230,8 +230,10 @@ def review_state(manifest: ArtifactManifest) -> VisionReviewState:
                                  running=metadata.get("visionLeaseUntil", 0) > time.time(), review=_stored_review(metadata, manifest))
 
 
-def run_review(store: ArtifactStore, manifest: ArtifactManifest, request: VisionReviewRequest) -> VisionReview:
-    settings = vision_settings()
+def run_review(store: ArtifactStore, manifest: ArtifactManifest, request: VisionReviewRequest,
+               settings: tuple[VisionProviderName, str] | None = None) -> VisionReview:
+    """Review sampled frames; ``settings`` overrides the configured vision provider (used by the AI pipeline)."""
+    settings = settings or vision_settings()
     if not settings:
         raise ProviderUnavailable("Configure a vision provider and model to review this export.")
     report = _eligible_report(manifest)

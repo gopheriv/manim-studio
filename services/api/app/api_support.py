@@ -4,6 +4,8 @@ Routers read ``render_manager`` through this module at call time so tests can sw
 """
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
@@ -14,6 +16,9 @@ from .rendering import RenderManager
 from .storage import data_root
 
 render_manager = RenderManager()
+# AI pipeline runs (storyboard -> render -> review) run off the request thread; each holds one render at a time.
+pipeline_executor = ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("MANIM_STUDIO_PIPELINE_WORKERS", "") or 2)),
+                                       thread_name_prefix="m2m-pipeline")
 animation_engine = get_engine()
 
 
