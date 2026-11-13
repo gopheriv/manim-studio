@@ -240,7 +240,15 @@ class Pipeline:
             self.state["preview"] = {"jobId": job_id, "status": attempts[-1]["status"], "attempts": attempts}
             self.tools.checkpoint("rendering_preview", self.state)
             if job and job.status == "succeeded":
+                # The verified manifest can be stored a moment after the job reports success.
                 manifest = self.tools.manifest(job_id)
+                for _ in range(40):
+                    if manifest is not None:
+                        break
+                    self.tools.sleep(0.25)
+                    manifest = self.tools.manifest(job_id)
+                if manifest is None:
+                    self.state["preview"]["detail"] = "The render succeeded but its verified manifest was not available."
                 self._log("rendering_preview", started, "ok", f"attempt {attempt + 1}")
                 return job_id, manifest
             runtime = [issue for issue in (job.diagnostics if job else []) if issue.node_id]

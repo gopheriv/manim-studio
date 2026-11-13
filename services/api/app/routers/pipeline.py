@@ -133,6 +133,8 @@ def execute_pipeline(run_id: str, request: PipelineRequest, started: threading.E
                                 render_deadline_seconds=_positive_int("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", 240) + 60)
             try:
                 outcome = pipeline.run()
+                # Publish the final state (vision results and the last stage log are recorded after the last checkpoint).
+                pipeline_checkpoint("validating", outcome.state)
                 review = _review(request, outcome)
             except Exception as error:
                 detail = error.detail if isinstance(error, HTTPException) else str(error)

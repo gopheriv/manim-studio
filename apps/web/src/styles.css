@@ -514,3 +514,31 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
   .panel-resizer { width: 8px; min-width: 8px; }
   .scene-control select { width: 84px; }
 }
+
+/* AI animation pipeline */
+.pipeline-run { display: grid; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #243647; color: #cbd7df; font-size: 11px; }
+.pipeline-run-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pipeline-run-heading div { display: grid; gap: 2px; min-width: 0; }
+.pipeline-run-heading strong { font: 600 13px var(--display); color: #e2ebf1; }
+.pipeline-run-heading small, .pipeline-section small { color: #7d8f9e; overflow-wrap: anywhere; }
+.pipeline-stages { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pipeline-stage { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid #2a3b4b; border-radius: 999px; color: #7d8f9e; }
+.pipeline-stage.stage-done { color: #7dd3c0; border-color: #2c5a52; }
+.pipeline-stage.stage-active { color: #e6bd73; border-color: #705d37; }
+.pipeline-stage.stage-failed { color: #ff9f94; border-color: #703d42; }
+.pipeline-error { margin: 0; color: #ffc0b6; overflow-wrap: anywhere; }
+.pipeline-section { display: grid; gap: 4px; }
+.pipeline-section summary { cursor: pointer; color: #9fb0bd; }
+.pipeline-section-title { color: #8fa3b3; font: 600 9px var(--mono); letter-spacing: .4px; overflow-wrap: anywhere; }
+.pipeline-beats { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.pipeline-beat p { margin: 2px 0 0; color: #9fb0bd; }
+.pipeline-beat.beat-failed strong { color: #ff9f94; }
+.pipeline-findings { display: grid; gap: 2px; max-height: 120px; overflow: auto; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.pipeline-findings .text-button { text-align: left; font-size: 11px; }
+.pipeline-final { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid #243647; }
+.twin-summary { display: grid; gap: 4px; margin: 6px 12px 0; padding: 8px 10px; border: 1px solid #2a3b4b; border-radius: 6px; background: #121c26; font-size: 10px; color: #cbd7df; }
+.twin-summary header { display: flex; align-items: center; gap: 8px; }
+.twin-summary header strong { display: inline-flex; align-items: center; gap: 4px; }
+.twin-summary header small { flex: 1; color: #7d8f9e; }
+.twin-summary ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 90px; overflow: auto; }
+.twin-summary .text-button { text-align: left; }

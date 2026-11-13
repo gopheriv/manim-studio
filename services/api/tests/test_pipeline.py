@@ -215,6 +215,9 @@ def test_pipeline_run_api_reaches_review_with_a_linked_preview(monkeypatch):
     assert [beat["status"] for beat in run["pipeline"]["beats"]] == ["lowered", "lowered"]
     assert len(run["proposal"]["graph"]["nodes"]) == 4
     assert run["candidateRenderJobId"] == "preview-job"
+    # The final state is published: the inspection stage ran after the last stage checkpoint.
+    assert run["pipeline"]["vision"]["status"] == "skipped"
+    assert [entry["stage"] for entry in run["pipeline"]["log"]][-1] == "inspecting"
 
 
 def test_pipeline_requires_a_configured_model(monkeypatch):
