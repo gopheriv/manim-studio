@@ -23,6 +23,31 @@ def _expression(source: str, *, from_name: str | None = None, to_name: str | Non
     return ast.unparse(ast.fix_missing_locations(Convert().visit(tree)))
 
 
+TANGENT_PREAMBLE = r'''
+def _tangent_at_x(axes, graph, x0, half_width, color):
+    function = graph.underlying_function
+    y0 = function(x0)
+    slope = (function(x0 + 1e-6) - function(x0 - 1e-6)) / 2e-6
+    line = Line(axes.c2p(x0 - half_width, y0 - slope * half_width),
+                axes.c2p(x0 + half_width, y0 + slope * half_width), color=color)
+    anchor = [graph.get_start().copy()]
+
+    # Until the tangent is introduced it follows its graph, so moving the axes and graph first still
+    # draws it on the curve. Once it is in the scene it is an ordinary object again.
+    def follow_graph(moved):
+        line.shift(moved.get_start() - anchor[0])
+        anchor[0] = moved.get_start().copy()
+
+    def stop_following(_line):
+        graph.remove_updater(follow_graph)
+        line.remove_updater(stop_following)
+
+    graph.add_updater(follow_graph)
+    line.add_updater(stop_following)
+    return line
+'''
+
+
 def _axes(inputs: dict[str, str | list[str]], key: str = "axes") -> str:
     return _var(_input_id(inputs, key))
 
@@ -95,12 +120,8 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         return f"(lambda _f: (lambda _graph: VGroup(_graph, {derivative}, {tangent}))({graph}))(lambda x: {f})"
 
     def tangent_at_x(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
-        axes, graph = _axes(i), _var(_input_id(i, "graph"))
-        x0, h = _num(p["at_x"]), _num(p["half_width"])
-        line = (f"Line({axes}.c2p({x0} - {h}, _y - _m * {h}), {axes}.c2p({x0} + {h}, _y + _m * {h}), "
-                f"color={_color(p['color'])})")
-        slope = f"(_f({x0} + 1e-6) - _f({x0} - 1e-6)) / 2e-6"
-        return f"(lambda _f: (lambda _y, _m: {line})(_f({x0}), {slope}))({graph}.underlying_function)"
+        return (f"_tangent_at_x({_axes(i)}, {_var(_input_id(i, 'graph'))}, {_num(p['at_x'])}, "
+                f"{_num(p['half_width'])}, {_color(p['color'])})")
 
     def differential_solution(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
         axes = _axes(i)

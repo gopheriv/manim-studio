@@ -64,6 +64,43 @@ def test_exact_tangent_is_proved_and_drawn_through_the_plotted_point():
     assert (x1, x2) == pytest.approx((0, 2))
 
 
+def shifted(request: GraphRequest, moves: list[tuple[float, tuple[str, ...], float, float]]) -> GraphRequest:
+    """Add shift animations: (start time, targets, x, y)."""
+    data = request.model_dump(by_alias=True, mode="json")
+    for index, (start, targets, x, y) in enumerate(moves):
+        for target in targets:
+            node_id = f"move_{index}_{target}"
+            data["graph"]["nodes"].append({"id": node_id, "componentId": "animation.shift", "parameters": {"x": x, "y": y}})
+            data["graph"]["edges"].append({"id": f"edge_{node_id}", "source": target, "target": node_id})
+            data["timeline"].append({"nodeId": node_id, "start": start, "duration": 0.5})
+    return GraphRequest.model_validate(data)
+
+
+def touches_curve_at_one(code: str) -> bool:
+    rendered = execute_construct_without_render(code)
+    family = [member for mobject in rendered.mobjects for member in mobject.get_family()]
+    axes = next(member for member in family if type(member).__name__ == "Axes")
+    axes_parts = {id(member) for member in axes.get_family()}
+    tangent = next(member for member in family if type(member).__name__ == "Line" and id(member) not in axes_parts)
+    start, end, contact = tangent.get_start(), tangent.get_end(), axes.c2p(1, 1)
+    return bool(np.allclose(np.cross(end - start, contact - start)[2], 0, atol=1e-6))
+
+
+def test_tangent_introduced_after_the_graph_moved_is_drawn_on_the_moved_graph():
+    # The live run moved the axes and parabola left, then introduced the tangent.
+    request = scene()
+    request.timeline[2] = request.timeline[2].model_copy(update={"start": 3})
+    result = compiled(shifted(request, [(2, ("axes", "curve"), -3.3, 0)]))
+    assert result.valid, result.issues
+    assert touches_curve_at_one(result.code)
+
+
+def test_tangent_moved_with_its_graph_after_introduction_is_not_moved_twice():
+    result = compiled(shifted(scene(), [(3, ("axes", "curve", "tangent"), 0, -1)]))
+    assert result.valid, result.issues
+    assert touches_curve_at_one(result.code)
+
+
 def test_transcendental_tangent_is_proved_exactly():
     result = compiled(scene(expression="sin(x)", tangent_x=0.5, claim_x=0.5))
     assert result.valid, result.issues

@@ -9,6 +9,7 @@ from .catalog.animation import ANIMATION_GROUP_KINDS
 from .catalog.animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS, PROPERTY_ANIMATIONS, SEQUENCE_PREAMBLE, motion_expression
 from .catalog.compiler import OBJECT_EMITTERS
 from .catalog.physics_compiler import PHYSICS_PREAMBLE
+from .catalog.plotting_compiler import TANGENT_PREAMBLE
 from .catalog.reactive_compiler import REACTIVE_PREAMBLE
 from .ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_imported_ir
 from .registry import COMPONENT_BY_ID
@@ -529,7 +530,8 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
     if ir.config.pixel_width is not None and ir.config.pixel_height is not None:
         lines.insert(6, f"config.pixel_width = {ir.config.pixel_width}")
         lines.insert(7, f"config.pixel_height = {ir.config.pixel_height}")
-    for prefix, preamble in (("binding_", REACTIVE_PREAMBLE), ("mechanics_", PHYSICS_PREAMBLE)):
+    for prefix, preamble in (("binding_", REACTIVE_PREAMBLE), ("mechanics_", PHYSICS_PREAMBLE),
+                             ("plot_tangent_at_x", TANGENT_PREAMBLE)):
         if any(obj.kind.startswith(prefix) for obj in ir.objects):
             before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
             lines[before_class:before_class] = [*preamble.splitlines(), "", ""]
