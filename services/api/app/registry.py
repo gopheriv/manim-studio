@@ -291,7 +291,10 @@ for _component in COMPONENTS:
     elif _component["id"] == "animation.animate_tracker":
         _component["inputs"] = [{**port, "requiresCapabilities": ["mutable_tracker"]} for port in _component["inputs"]]
     elif _component["id"] == "geometry.function_graph":
-        _component["outputs"] = [*_component["outputs"], _port("expression", "Function Expression", "symbolic_expression")]
+        # "function_graph": the mobject is an Axes.plot graph that keeps its underlying_function.
+        _component["outputs"] = [*({**port, "capabilities": [*port.get("capabilities", []), "function_graph"]}
+                                   if port["id"] == "object" else port for port in _component["outputs"]),
+                                 _port("expression", "Function Expression", "symbolic_expression")]
     elif _component["id"] == "geometry.dot":
         _component["outputs"] = [*_component["outputs"], _port("point", "Dot Center", "geometry_point")]
     elif _component["id"] in {"geometry.circle", "geometry.line"}:

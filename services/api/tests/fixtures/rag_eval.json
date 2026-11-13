@@ -1880,6 +1880,10 @@
       "expected": [
         "physics.torque_diagram"
       ]
+    },
+    {
+      "query": "draw the tangent line to the plotted parabola at x = 1 and prove it touches the curve",
+      "expected": ["plot.tangent_at_x"]
     }
   ]
 }

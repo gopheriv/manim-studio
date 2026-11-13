@@ -94,6 +94,14 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         tangent = f"TangentLine(_graph, {_num(alpha)}, length=2.5, color=RED)"
         return f"(lambda _f: (lambda _graph: VGroup(_graph, {derivative}, {tangent}))({graph}))(lambda x: {f})"
 
+    def tangent_at_x(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
+        axes, graph = _axes(i), _var(_input_id(i, "graph"))
+        x0, h = _num(p["at_x"]), _num(p["half_width"])
+        line = (f"Line({axes}.c2p({x0} - {h}, _y - _m * {h}), {axes}.c2p({x0} + {h}, _y + _m * {h}), "
+                f"color={_color(p['color'])})")
+        slope = f"(_f({x0} + 1e-6) - _f({x0} - 1e-6)) / 2e-6"
+        return f"(lambda _f: (lambda _y, _m: {line})(_f({x0}), {slope}))({graph}.underlying_function)"
+
     def differential_solution(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
         axes = _axes(i)
         f = (f"{_num(p['initial_value'])} * np.exp({_num(p['rate'])} * "
@@ -288,6 +296,7 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         "plot_contour_lines": lambda p, i: contours(p, i, labeled=False),
         "plot_derivative_graph": derivative_graph,
         "plot_derivative_tangent_pair": derivative_tangent_pair,
+        "plot_tangent_at_x": tangent_at_x,
         "plot_differential_solution": differential_solution,
         "plot_discontinuity_marker": discontinuity,
         "plot_discrete_plot": discrete_plot,

@@ -226,6 +226,8 @@ class TangentClaim(StrictModel):
     end: tuple[float, float]
     axes_bounds: tuple[float, float, float, float]
     axes_lengths: tuple[float, float]
+    # Set for a Tangent at x block: the line is built through (x0, f(x0)) with slope f'(x0) on the same graph.
+    line_at_x: float | None = Field(default=None, ge=-20, le=20)
 
 
 class MathFinding(StrictModel):
