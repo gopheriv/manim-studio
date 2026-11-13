@@ -29,7 +29,7 @@ def test_benchmark_distinguishes_repaired_patches_and_incorrect_valid_patches():
     provider.repair.return_value = RepairEdits.model_validate({
         "nodes": [{"nodeId": "shape", "componentId": "geometry.circle"}], "summary": "Use Circle.",
     })
-    with patch("app.main.configured_provider", return_value=provider):
+    with patch("app.routers.ai.configured_provider", return_value=provider):
         first, repaired, wrong = run(TestClient(app), [circle] * 3)
 
     assert first["firstPassValid"] and first["taskPassed"]
@@ -52,7 +52,7 @@ def test_explicit_repair_checks_the_diagnostic_and_exact_patch():
         "summary": "Fix the radius.",
     }) for value in (1.5, 2.5)]
 
-    with patch("app.main.configured_provider", return_value=provider):
+    with patch("app.routers.ai.configured_provider", return_value=provider):
         correct, wrong = run(TestClient(app), [radius, radius])
 
     assert correct["baseDiagnostics"] == ["parameter.invalid"]

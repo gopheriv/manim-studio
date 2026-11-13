@@ -33,7 +33,7 @@ def test_proposal_correlates_real_validation_and_safe_provider_usage(telemetry_r
                "usage": {"input_tokens": 137, "output_tokens": 47, "extra": "private usage detail"}}
     monkeypatch.setenv("OPENAI_API_KEY", "private-key")
     provider = OpenAIResponsesProvider(model="fixture-model")
-    with patch("app.main.configured_provider", return_value=provider), patch(
+    with patch("app.routers.ai.configured_provider", return_value=provider), patch(
         "app.ai.urllib.request.urlopen", return_value=io.BytesIO(json.dumps(payload).encode()),
     ):
         response = TestClient(app).post("/api/ai/proposals", json={
@@ -61,7 +61,7 @@ def test_proposal_correlates_real_validation_and_safe_provider_usage(telemetry_r
 
 def test_failures_log_classification_and_route_template_without_private_details(telemetry_records):
     client = TestClient(app)
-    with patch("app.main.configured_provider", side_effect=ProviderUnavailable("private provider error")):
+    with patch("app.routers.ai.configured_provider", side_effect=ProviderUnavailable("private provider error")):
         unavailable = client.post("/api/ai/proposals", json={
             "mode": "generate", "graph": {}, "prompt": "Draw and animate a circle",
         })

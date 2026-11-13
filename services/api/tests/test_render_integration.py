@@ -33,7 +33,7 @@ class RenderIntegrationTests(unittest.TestCase):
         headers = {"Idempotency-Key": "recovered-render-example"}
         with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}):
             interrupted = RenderManager(queue_mode="local")
-            with patch("app.main.render_manager", interrupted), patch.object(interrupted, "_submit_local"), TestClient(app) as client:
+            with patch("app.api_support.render_manager", interrupted), patch.object(interrupted, "_submit_local"), TestClient(app) as client:
                 queued = client.post("/api/renders", json=body, headers=headers)
                 self.assertEqual(queued.status_code, 202, queued.text)
                 self.assertEqual(queued.json()["stage"], "queued")
@@ -51,7 +51,7 @@ class RenderIntegrationTests(unittest.TestCase):
                     observed.append((job.stage, job.has_manifest))
                 return job
 
-            with patch("app.main.render_manager", recovered), patch.object(recovered, "_set_status", side_effect=record_stage), TestClient(app) as client:
+            with patch("app.api_support.render_manager", recovered), patch.object(recovered, "_set_status", side_effect=record_stage), TestClient(app) as client:
                 replayed = client.post("/api/renders", json=body, headers=headers)
                 self.assertEqual(replayed.status_code, 202, replayed.text)
                 self.assertEqual(replayed.json()["id"], job_id)
@@ -123,7 +123,7 @@ with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_dige
             job_id = result.stdout.strip().splitlines()[-1]
             recovered = RenderManager(queue_mode="local")
             self.assertEqual(recovered.get(job_id).status, "running")
-            with patch("app.main.render_manager", recovered), TestClient(app) as client:
+            with patch("app.api_support.render_manager", recovered), TestClient(app) as client:
                 replay = client.post("/api/renders", json=body, headers=headers)
                 self.assertEqual(replay.status_code, 202, replay.text)
                 self.assertEqual(replay.json()["id"], job_id)
@@ -356,7 +356,7 @@ with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_dige
             return compiled.model_copy(update={"code": before + fault + wait + after})
 
         with tempfile.TemporaryDirectory() as data_dir, patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": data_dir}), TestClient(app) as client:
-            with patch("app.main.compile_analysis", side_effect=compile_with_layout_fault):
+            with patch("app.routers.renders.compile_analysis", side_effect=compile_with_layout_fault):
                 queued = client.post("/api/renders", json=body)
             self.assertEqual(queued.status_code, 202, queued.text)
             job_id = queued.json()["id"]

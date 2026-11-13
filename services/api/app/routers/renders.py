@@ -1,0 +1,179 @@
+"""Render jobs, artifacts, manifests and post-render review."""
+from __future__ import annotations
+
+import importlib.metadata
+import importlib.util
+from typing import Annotated
+
+from fastapi import APIRouter, Header, HTTPException, status
+from fastapi.responses import FileResponse, StreamingResponse
+
+from .. import api_support
+from ..ai import ProviderUnavailable
+from ..api_support import parse_project_id, parse_render_id
+from ..compiler import compile_analysis
+from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
+from ..ir import migrate_editor_scene
+from ..knowledge import knowledge_index
+from ..render_identity import ArtifactManifest
+from ..rendering import RenderQueueUnavailable, RenderSubmission, RenderSubmissionConflict, job_response
+from ..schemas import (
+    RenderJobResponse,
+    RenderRequest,
+)
+from ..storage import get_project
+from ..telemetry import record
+from ..vision_review import (
+    VisionArtifactUnavailable,
+    VisionReview,
+    VisionReviewConflict,
+    VisionReviewRequest,
+    VisionReviewState,
+    review_state,
+    run_review,
+)
+from ..visual_repair import VisualRepairRequest, propose_visual_repair
+
+router = APIRouter()
+
+
+@router.get("/api/projects/{project_id}/renders", response_model=list[RenderJobResponse])
+def project_render_history(project_id: str) -> list[RenderJobResponse]:
+    canonical_id = parse_project_id(project_id)
+    if get_project(canonical_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return [job_response(job) for job in api_support.render_manager.for_project(canonical_id)]
+
+
+@router.post("/api/renders", response_model=RenderJobResponse, status_code=status.HTTP_202_ACCEPTED)
+def create_render(
+    request: RenderRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
+) -> RenderJobResponse:
+    project_id = parse_project_id(request.project_id) if request.project_id else None
+    submission = RenderSubmission.from_request(idempotency_key, request, project_id) if idempotency_key is not None else None
+    try:
+        if submission is not None:
+            replayed = api_support.render_manager.replay_submission(submission)
+            if replayed is not None:
+                record("render_link", job_id=replayed.id)
+                return job_response(replayed)
+        if importlib.util.find_spec("manim") is None:
+            raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+        if project_id and get_project(project_id) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
+                                        project_id=project_id, scene_id=request.scene_id)
+        compiled = compile_analysis(analysis)
+        if not compiled.valid or compiled.code is None:
+            raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+        job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,
+                                    request.scene_id, request.revision, request.scene_name,
+                                    source_map=compiled.source_map, ir_digest=compiled.ir_digest,
+                                    compiler=compiled.compiler_version,
+                                    profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+                                    scene_ir=analysis.ir, submission=submission)
+    except RenderSubmissionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except RenderQueueUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    record("render_link", job_id=job.id)
+    return job_response(job)
+
+
+@router.get("/api/renders/{job_id}", response_model=RenderJobResponse)
+def read_render(job_id: str) -> RenderJobResponse:
+    job = api_support.render_manager.get(parse_render_id(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return job_response(job)
+
+
+@router.get("/api/renders/{job_id}/logs")
+def render_logs(job_id: str) -> dict[str, str]:
+    job_id = parse_render_id(job_id)
+    logs = api_support.render_manager.logs(job_id)
+    if logs is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return {"logs": logs}
+
+
+@router.post("/api/renders/{job_id}/cancel", response_model=RenderJobResponse)
+def cancel_render(job_id: str) -> RenderJobResponse:
+    job = api_support.render_manager.cancel(parse_render_id(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return job_response(job)
+
+
+@router.get("/api/renders/{job_id}/manifest", response_model=ArtifactManifest)
+def render_manifest(job_id: str) -> ArtifactManifest:
+    canonical_id = parse_render_id(job_id)
+    manifest = api_support.render_manager.manifest(canonical_id)
+    if manifest is None:
+        if api_support.render_manager.get(canonical_id) is None:
+            raise HTTPException(status_code=404, detail="Render job not found")
+        raise HTTPException(status_code=409, detail="This job has no completed artifact manifest")
+    return manifest
+
+
+@router.get("/api/renders/{job_id}/vision-review", response_model=VisionReviewState)
+def get_vision_review(job_id: str) -> VisionReviewState:
+    return review_state(render_manifest(job_id))
+
+
+@router.post("/api/renders/{job_id}/vision-review", response_model=VisionReview)
+def review_render_frames(job_id: str, request: VisionReviewRequest) -> VisionReview:
+    manifest = render_manifest(job_id)
+    try:
+        return run_review(api_support.render_manager.artifact_store, manifest, request)
+    except VisionReviewConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except VisionArtifactUnavailable as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ProviderUnavailable as error:
+        raise HTTPException(status_code=503, detail="Vision review could not complete. Check the configured model and try again.") from error
+
+
+@router.post("/api/renders/{job_id}/visual-repair", response_model=GraphProposalReview)
+def repair_visual_finding(job_id: str, request: VisualRepairRequest) -> GraphProposalReview:
+    manifest = render_manifest(job_id)
+    try:
+        return propose_visual_repair(request, manifest, knowledge_index)
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except InvalidPatch as error:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.get("/api/renders/{job_id}/artifacts", response_model=None)
+def render_artifact(job_id: str) -> FileResponse | StreamingResponse:
+    job_id = parse_render_id(job_id)
+    location = api_support.render_manager.artifact_location(job_id)
+    if location is None:
+        job = api_support.render_manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Render job not found")
+        raise HTTPException(status_code=409, detail="Render has not produced a verified MP4 artifact")
+    path = api_support.render_manager.artifact_store.local_path(location)
+    if path is not None:
+        return FileResponse(path, media_type="video/mp4", filename=f"manim-studio-{job_id}.mp4")
+    try:
+        body = api_support.render_manager.artifact_store.open(location)
+    except Exception as error:
+        raise HTTPException(status_code=409, detail="The verified MP4 artifact is unavailable in object storage") from error
+
+    def stream_artifact():
+        try:
+            while chunk := body.read(1024 * 1024):
+                yield chunk
+        finally:
+            body.close()
+
+    return StreamingResponse(
+        stream_artifact(),
+        media_type="video/mp4",
+        headers={"Content-Disposition": f'attachment; filename="manim-studio-{job_id}.mp4"'},
+    )

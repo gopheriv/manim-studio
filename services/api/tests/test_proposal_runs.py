@@ -47,7 +47,7 @@ def test_proposal_run_retains_the_review_and_rejects_duplicate_execution(client)
     headers = {"X-Proposal-Run-ID": run_id}
     provider = Mock()
     provider.generate.return_value = _addition()
-    with patch("app.main.configured_provider", return_value=provider):
+    with patch("app.routers.ai.configured_provider", return_value=provider):
         proposal = client.post("/api/ai/proposals", json=BODY, headers=headers)
         replay = client.post("/api/ai/proposals", json=BODY, headers=headers)
     assert proposal.status_code == 200, proposal.text
@@ -63,7 +63,7 @@ def test_proposal_run_retains_the_review_and_rejects_duplicate_execution(client)
 
 def test_run_records_a_provider_failure_without_copying_its_message(client):
     run_id = str(uuid4())
-    with patch("app.main.configured_provider", side_effect=ProviderUnavailable("private provider failure")):
+    with patch("app.routers.ai.configured_provider", side_effect=ProviderUnavailable("private provider failure")):
         response = client.post("/api/ai/proposals", json=BODY, headers={"X-Proposal-Run-ID": run_id})
     assert response.status_code == 503
     stored = client.get(f"/api/ai/proposal-runs/{run_id}")
@@ -85,7 +85,7 @@ def test_late_provider_response_cannot_publish_or_request_repair(client, termina
 
     provider = Mock()
     provider.generate.side_effect = generate
-    with patch("app.main.configured_provider", return_value=provider), ThreadPoolExecutor() as executor:
+    with patch("app.routers.ai.configured_provider", return_value=provider), ThreadPoolExecutor() as executor:
         response = executor.submit(client.post, "/api/ai/proposals", json=BODY, headers={"X-Proposal-Run-ID": run_id})
         try:
             assert entered.wait(10)
@@ -108,7 +108,7 @@ def test_stop_before_start_prevents_a_delayed_request(client):
     run_id = str(uuid4())
     url = f"/api/ai/proposal-runs/{run_id}"
     assert client.post(url + "/stop", json={"status": "superseded"}).status_code == 200
-    with patch("app.main.configured_provider") as provider:
+    with patch("app.routers.ai.configured_provider") as provider:
         response = client.post("/api/ai/proposals", json=BODY, headers={"X-Proposal-Run-ID": run_id})
     assert response.status_code == 409
     provider.assert_not_called()
@@ -119,7 +119,7 @@ def _tracked_review(client, body):
     run_id = str(uuid4())
     provider = Mock()
     provider.generate.return_value = _addition()
-    with patch("app.main.configured_provider", return_value=provider):
+    with patch("app.routers.ai.configured_provider", return_value=provider):
         response = client.post("/api/ai/proposals", json=body, headers={"X-Proposal-Run-ID": run_id})
     assert response.status_code == 200, response.text
     assert response.json()["runId"] == run_id
@@ -216,7 +216,7 @@ def test_concurrent_candidate_submissions_share_one_job_and_rejection_cancels_it
         barrier.wait()
         return client.post(run_url + "/render")
 
-    with patch("app.main.render_manager", manager), patch.object(manager, "_submit_local") as dispatch, \
+    with patch("app.api_support.render_manager", manager), patch.object(manager, "_submit_local") as dispatch, \
             ThreadPoolExecutor(max_workers=2) as executor:
         first, second = executor.submit(submit), executor.submit(submit)
         responses = [request.result(timeout=15) for request in (first, second)]
@@ -240,7 +240,7 @@ def test_interrupted_candidate_keeps_its_original_render_budget(client, monkeypa
     run_id, _ = _tracked_review(client, BODY)
     run_url = f"/api/ai/proposal-runs/{run_id}"
     manager = RenderManager(queue_mode="local")
-    with patch("app.main.render_manager", manager), patch.object(manager, "_submit_local"):
+    with patch("app.api_support.render_manager", manager), patch.object(manager, "_submit_local"):
         response = client.post(run_url + "/render")
         assert response.status_code == 202, response.text
         queued = response.json()
@@ -263,7 +263,7 @@ def test_interrupted_candidate_keeps_its_original_render_budget(client, monkeypa
         recovered._requeue_interrupted(job_id)
     else:
         assert recovered._begin_attempt(job_id) is None
-    with patch("app.main.render_manager", recovered):
+    with patch("app.api_support.render_manager", recovered):
         run = client.get(run_url).json()
         assert run["status"] == "ready_for_review"
         job = run["candidateRender"]
@@ -277,7 +277,7 @@ def test_candidate_worker_stops_a_renderer_that_exceeds_its_budget(client, monke
     run_id, _ = _tracked_review(client, BODY)
     manager = RenderManager(queue_mode="local", timeout_seconds=120)
     slow_command = [sys.executable, "-c", "from pathlib import Path; import time; Path('native-started').touch(); time.sleep(60)"]
-    with patch("app.main.render_manager", manager), patch.object(manager, "_submit_local"):
+    with patch("app.api_support.render_manager", manager), patch.object(manager, "_submit_local"):
         response = client.post(f"/api/ai/proposal-runs/{run_id}/render")
         assert response.status_code == 202, response.text
         job_id = response.json()["id"]

@@ -166,7 +166,7 @@ class MathVerificationTests(unittest.TestCase):
         constraint, = ir.constraints
         forged = ir.model_copy(update={"constraints": (constraint.model_copy(update={"tolerance": .9}),)})
         self.assertEqual(compile_ir(forged).issues[0].code, "ir.noncanonical")
-        with TestClient(app) as client, patch("app.main.render_manager.create") as queue:
+        with TestClient(app) as client, patch("app.api_support.render_manager.create") as queue:
             for fields, code, target_field in [
                 ({"tolerance": 0.124, "allow_inconclusive": True}, "math.disproved", "expected"),
                 ({"time": 1.001}, "math.error", "time"),
@@ -311,7 +311,7 @@ class MathVerificationTests(unittest.TestCase):
         node = next(node for node in scene.graph.nodes if node.id == "derivative")
         node.parameters["expected"] = "2*x"
         node.parameters["allow_inconclusive"] = True
-        with TestClient(app) as client, patch("app.main.render_manager.create") as queue:
+        with TestClient(app) as client, patch("app.api_support.render_manager.create") as queue:
             payload = scene.model_dump(by_alias=True)
             rejected = client.post("/api/renders", json=payload)
             checked = client.post("/api/graphs/validate", json=payload)

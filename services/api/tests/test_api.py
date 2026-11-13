@@ -106,7 +106,7 @@ class ApiTests(unittest.TestCase):
             pages_failed=1,
             pages_skipped=1,
         )
-        with patch("app.main.load_upstream_api_records", return_value=result), \
+        with patch("app.routers.ai.load_upstream_api_records", return_value=result), \
                 patch("app.knowledge.installed_manim_version", return_value="0.21.0"), \
                 patch.dict(os.environ, {"OPENAI_API_KEY": "", "MANIM_STUDIO_QDRANT_URL": ""}):
             response = self.client.post("/api/ai/reindex", json={"includeUpstream": True, "maxPages": 10})
@@ -129,7 +129,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(all(result["retrievalMode"] == "bm25" for result in response.json()))
 
     def test_unknown_qualified_component_requests_do_not_call_the_generator(self) -> None:
-        with patch("app.main.configured_provider") as provider:
+        with patch("app.routers.ai.configured_provider") as provider:
             for name in ("animation.bezier_flock", "geometry.кватернионный_фрактал"):
                 with self.subTest(name=name):
                     search = self.client.post("/api/ai/search-components", json={"query": name})
@@ -242,7 +242,7 @@ class ApiTests(unittest.TestCase):
                     "caveats": [],
                 })
 
-        with patch("app.main.configured_provider", return_value=FakeProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=FakeProvider()):
             response = self.client.post("/api/ai/explain-node", json={
                 "componentId": "geometry.circle",
                 "parameters": {"radius": 2},
@@ -281,7 +281,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("ManimColor('#203040')", response.json()["code"])
 
     def test_preview_frame_returns_compiled_playhead_image_and_timing(self) -> None:
-        with patch("app.main.render_manager.preview_frame", return_value=(b"\x89PNG\r\n\x1a\nframe", 1234)) as preview:
+        with patch("app.api_support.render_manager.preview_frame", return_value=(b"\x89PNG\r\n\x1a\nframe", 1234)) as preview:
             response = self.client.post("/api/graphs/preview-frame", json={
                 "graph": {
                     "nodes": [
@@ -301,7 +301,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Create(", preview.call_args.args[0])
 
     def test_preview_frame_rejects_invalid_graph_before_rendering(self) -> None:
-        with patch("app.main.render_manager.preview_frame") as preview:
+        with patch("app.api_support.render_manager.preview_frame") as preview:
             response = self.client.post("/api/graphs/preview-frame", json={
                 "graph": {"nodes": [{"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": -1}}]},
                 "timeline": [],
@@ -348,7 +348,7 @@ class ApiTests(unittest.TestCase):
                 })
 
         base = {"graph": {"nodes": [], "edges": []}, "timeline": [], "projectId": "project-a", "sceneId": "scene-a"}
-        with patch("app.main.configured_provider", return_value=CircleProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=CircleProvider()):
             proposed = self.client.post("/api/ai/proposals", json={**base, "mode": "generate", "prompt": "Draw and animate a circle"})
         self.assertEqual(proposed.status_code, 200, proposed.text)
         preview = proposed.json()
@@ -380,7 +380,7 @@ class ApiTests(unittest.TestCase):
                       "edges": [{"id": "e1", "source": "circle", "target": "draw"}]},
             "timeline": [{"id": "t1", "nodeId": "draw", "start": 0, "duration": 1}],
         }
-        with patch("app.main.configured_provider", return_value=ReusingProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=ReusingProvider()):
             response = self.client.post("/api/ai/generate-graph", json={**existing, "prompt": "Draw and animate a circle"})
         self.assertEqual(response.status_code, 200, response.text)
         payload = response.json()
@@ -440,7 +440,7 @@ class ApiTests(unittest.TestCase):
                     "summary": "Draw a new circle.",
                 })
 
-        with patch("app.main.configured_provider", return_value=FakeProvider()):
+        with patch("app.routers.ai.configured_provider", return_value=FakeProvider()):
             response = self.client.post("/api/ai/generate-graph", json={"prompt": "draw and animate a circle"})
         self.assertEqual(response.status_code, 200, response.text)
         payload = response.json()
@@ -472,7 +472,7 @@ class ApiTests(unittest.TestCase):
                     "summary": "Project a vector onto a direction.",
                 })
 
-        with patch("app.main.configured_provider", return_value=ProjectionProvider()), \
+        with patch("app.routers.ai.configured_provider", return_value=ProjectionProvider()), \
                 patch("app.knowledge._configured_semantic_adapters", return_value=None):
             for prompt in ("Drop a perpendicular to resolve a vector in another direction",
                            "Изобрази проекцию вектора на заданное направление"):
@@ -504,9 +504,9 @@ class ApiTests(unittest.TestCase):
         })
         provider = Mock()
         provider.generate.return_value = addition
-        with patch("app.main.knowledge_index", KnowledgeIndex([])), \
+        with patch("app.routers.ai.knowledge_index", KnowledgeIndex([])), \
                 patch("app.knowledge._configured_semantic_adapters", return_value=None), \
-                patch("app.main.configured_provider", return_value=provider):
+                patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/proposals", json={
                 "mode": "generate", "prompt": "physics.kinematic_path", "graph": {"nodes": [], "edges": []},
                 "timeline": [], "scene": {},
@@ -539,7 +539,7 @@ class ApiTests(unittest.TestCase):
         body = {"mode": "generate", "prompt": "Draw a circle after the existing wait.",
                 "graph": {"nodes": [{"id": "wait", "componentId": "animation.wait"}], "edges": []},
                 "timeline": [base_event], "scene": {}}
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/proposals", json=body)
         self.assertEqual(response.status_code, 200, response.text)
         provider.generate.assert_called_once()
@@ -561,7 +561,7 @@ class ApiTests(unittest.TestCase):
         provider.repair.return_value = RepairEdits.model_validate({
             "nodes": [{"nodeId": "wait", "componentId": "animation.create"}], "summary": "Rewrite the base.",
         })
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             failed = self.client.post("/api/ai/proposals", json=body)
         self.assertEqual(failed.status_code, 422, failed.text)
         self.assertIn("generation.component_not_retrieved", {issue["code"] for issue in failed.json()["detail"]})
@@ -575,7 +575,7 @@ class ApiTests(unittest.TestCase):
             "summary": "Connected a circle to Create.",
         })
         event = {"id": "event-draw", "nodeId": "draw", "start": 0, "duration": 1, "easing": "linear"}
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/repair-graph", json={
                 "prompt": "Restore the missing Circle for the Create animation.",
                 "graph": {"nodes": [{"id": "draw", "componentId": "animation.create", "position": {"x": 430, "y": 80}}], "edges": []},
@@ -600,7 +600,7 @@ class ApiTests(unittest.TestCase):
             "nodes": [{"nodeId": "circle", "parameters": [{"name": "radius", "value": 2}, {"name": "color", "value": "#000000"}]}],
             "summary": "Fixed the radius and recolored the circle.",
         })
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             rejected = self.client.post("/api/ai/proposals", json=body)
         self.assertEqual(rejected.status_code, 422, rejected.text)
         self.assertIn("outside the diagnostic scope", rejected.json()["detail"][0]["message"])
@@ -608,7 +608,7 @@ class ApiTests(unittest.TestCase):
         provider.repair.return_value = RepairEdits.model_validate({
             "nodes": [{"nodeId": "circle", "parameters": [{"name": "radius", "value": 2}]}], "summary": "Fixed the radius.",
         })
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             accepted = self.client.post("/api/ai/proposals", json=body)
         self.assertEqual(accepted.status_code, 200, accepted.text)
         result = accepted.json()
@@ -627,7 +627,7 @@ class ApiTests(unittest.TestCase):
             "nodes": [{"id": "shape", "componentId": "fabricated.circle", "position": position},
                       {"id": "draw", "componentId": "animation.create"}], "edges": [edge],
         }, "timeline": [event]}
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             response = self.client.post("/api/ai/proposals", json=body)
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
@@ -642,7 +642,7 @@ class ApiTests(unittest.TestCase):
         event = example["timeline"][1]
         event["easing"] = "smooth"
         provider = Mock()
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             provider.repair.return_value = RepairEdits.model_validate({
                 "events": [{"eventId": event["id"], "nodeId": event["nodeId"], "start": event["start"], "duration": 1, "easing": "linear"}],
                 "summary": "Set linear easing and shorten the event.",
@@ -673,7 +673,7 @@ class ApiTests(unittest.TestCase):
             "nodes": [{"nodeId": "curve", "parameters": [{"name": "expression", "value": "x**2"}]}],
             "summary": "Restore a defined expression.",
         })
-        with patch("app.main.configured_provider", return_value=provider):
+        with patch("app.routers.ai.configured_provider", return_value=provider):
             stale = self.client.post("/api/ai/repair-graph", json={**body, "issues": [{**runtime, "sourceLine": 10000}]})
             self.assertEqual(stale.status_code, 422, stale.text)
             provider.repair.assert_not_called()
@@ -908,7 +908,7 @@ class ApiTests(unittest.TestCase):
             barrier.wait()
             return create(*args, **kwargs)
 
-        with patch("app.main.render_manager", manager), patch.object(manager, "create", side_effect=concurrent_create), \
+        with patch("app.api_support.render_manager", manager), patch.object(manager, "create", side_effect=concurrent_create), \
              patch("app.celery_app.celery_app.send_task") as send_task, ThreadPoolExecutor(max_workers=2) as executor:
             requests = [executor.submit(self.client.post, "/api/renders", json=body, headers=headers) for _ in range(2)]
             first, second = [future.result(timeout=40) for future in requests]
@@ -921,7 +921,7 @@ class ApiTests(unittest.TestCase):
 
         reopened = RenderManager(queue_mode="worker")
         reopened.cancel(job_id)  # The replay returns current status from the database.
-        with patch("app.main.render_manager", reopened), patch("app.main.compile_analysis") as compile_scene, \
+        with patch("app.api_support.render_manager", reopened), patch("app.routers.renders.compile_analysis") as compile_scene, \
              patch("app.celery_app.celery_app.send_task") as send_task:
             replay = self.client.post("/api/renders", json=body, headers=headers)
             self.assertEqual(replay.status_code, 202, replay.text)

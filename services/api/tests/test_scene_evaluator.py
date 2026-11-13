@@ -42,7 +42,7 @@ class SceneEvaluatorTests(unittest.TestCase):
         scene.scene.pixel_height = 240
         with tempconfig({"frame_width": 8, "frame_height": 8, "pixel_width": 320, "pixel_height": 240}):
             self.assertEqual(Camera().frame_height, 6)
-        with TestClient(app) as client, patch("app.main.render_manager.preview_frame") as renderer:
+        with TestClient(app) as client, patch("app.api_support.render_manager.preview_frame") as renderer:
             for time, placement in [
                 (.1, "hidden"), (.3, "inside"), (.425, "inside"),
                 (.55, "crossing"), (.675, "crossing"), (.7, "outside"), (1.7, "hidden"),
@@ -134,7 +134,7 @@ class SceneEvaluatorTests(unittest.TestCase):
                          {"id": "draw", "componentId": "animation.create"}],
                         [{"id": "show", "source": "shape", "target": "draw"}],
                         [{"nodeId": "draw", "start": 0, "duration": 1}])
-        with TestClient(app) as client, patch("app.main.render_manager.preview_frame") as renderer:
+        with TestClient(app) as client, patch("app.api_support.render_manager.preview_frame") as renderer:
             response = client.post("/api/graphs/evaluate", json={**scene.model_dump(by_alias=True), "time": .5})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["supported"])
