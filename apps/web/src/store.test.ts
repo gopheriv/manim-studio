@@ -141,6 +141,19 @@ describe('studio graph state', () => {
     expect(useStudio.getState().dirty).toBe(true);
   });
 
+  it('keeps the current selection when an applied repair adds no nodes', () => {
+    const circleId = useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    useStudio.getState().setSelectedNodeId(circleId);
+    useStudio.getState().applyGeneratedGraph({
+      schemaVersion: '1.0.0',
+      nodes: [{ id: circleId, componentId: circle.id, parameters: { radius: 2 }, position: { x: 0, y: 0 } }],
+      edges: [],
+    }, []);
+    expect(useStudio.getState().selectedNodeId).toBe(circleId);
+    expect(useStudio.getState().nodes[0].selected).toBe(true);
+    expect(useStudio.getState().nodes[0].data.parameters.radius).toBe(2);
+  });
+
   it('inserts a saved graph template without replacing existing nodes and offsets its timeline', () => {
     const existingCircle = useStudio.getState().addNode(circle, { x: 0, y: 0 });
     const existingCreate = useStudio.getState().addNode(create, { x: 300, y: 0 });

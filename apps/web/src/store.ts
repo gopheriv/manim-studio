@@ -376,9 +376,13 @@ export const useStudio = create<StudioState>((set, get) => ({
       };
     });
     const edges: StudioEdge[] = graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', animated: true }));
-    const previousNodeIds = new Set(get().nodes.map((node) => node.id));
-    const selectedNodeId = nodes.find((node) => !previousNodeIds.has(node.id))?.id ?? null;
-    set((state) => ({ ...historyBeforeChange(state), nodes, edges, timeline, scene: scene ?? state.scene, selectedNodeId, dirty: true }));
+    const previous = get();
+    const previousNodeIds = new Set(previous.nodes.map((node) => node.id));
+    // Select the first added node; otherwise keep the user's selection if that node survived the edit.
+    const kept = previous.selectedNodeId && nodes.some((node) => node.id === previous.selectedNodeId) ? previous.selectedNodeId : null;
+    const selectedNodeId = nodes.find((node) => !previousNodeIds.has(node.id))?.id ?? kept;
+    const selectedNodes = nodes.map((node) => node.id === selectedNodeId ? { ...node, selected: true } : node);
+    set((state) => ({ ...historyBeforeChange(state), nodes: selectedNodes, edges, timeline, scene: scene ?? state.scene, selectedNodeId, dirty: true }));
   },
   insertGraphTemplate: (graph, templateTimeline) => {
     const state = get();
