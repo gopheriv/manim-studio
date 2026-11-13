@@ -18,6 +18,7 @@ from ..graph_patches import (
     apply_graph_patch,
 )
 from ..ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
+from ..pipeline.visual_twin import TwinReport, run_twin
 from ..proposal_runs import read_proposal_run, record_proposal_approval
 from ..rendering import PreviewRenderFailed
 from ..retrieval.knowledge import knowledge_index
@@ -143,6 +144,16 @@ def evaluate_graph(request: PreviewFrameRequest) -> EvaluatedScene:
     if analysis.ir is None:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in analysis.validation.issues])
     return evaluate_scene(analysis.ir, request.time)
+
+
+@router.post("/api/graphs/twin", response_model=TwinReport)
+def check_visual_twin(request: GraphRequest) -> TwinReport:
+    """Simulate the scene without Manim and report off-screen, clipped, overlapping and empty frames."""
+    analysis = migrate_editor_scene(request.graph, request.timeline, request.scene)
+    if analysis.ir is None:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in analysis.validation.issues])
+    with stage("visual_twin"):
+        return run_twin(analysis.ir)
 
 
 def verify_patch_evidence(request: PatchApplication) -> None:
