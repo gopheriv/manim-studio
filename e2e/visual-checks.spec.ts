@@ -11,7 +11,7 @@ test('locates an offscreen object and verifies a wider camera frame', async ({ p
   await expect(movingDot).toBeVisible();
   await page.locator('.react-flow__controls-fitview').click();
   await page.locator('.react-flow__node[data-id="shift"]').click({ timeout: 12_000 });
-  const offset = page.getByRole('spinbutton', { name: 'x', exact: true });
+  const offset = page.getByRole('spinbutton', { name: 'Shift x', exact: true });
   await expect(offset).toHaveValue('6');
   await offset.fill('12');
   const started = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/renders'));

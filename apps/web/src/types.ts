@@ -20,6 +20,33 @@ export type ParameterDefinition = {
   [key: string]: unknown;
 };
 
+export type VisibleWhen = { parameter: string; equals: unknown[] } | { inputConnected: string; is: boolean };
+
+/** How the editor shows one parameter. Served by the API; never part of the parameter schema. */
+export type ParameterPresentation = {
+  label: string;
+  help: string;
+  group: string;
+  widget: string;
+  unit?: string;
+  step?: number;
+  optionLabels?: Record<string, string>;
+  variables?: string[];
+  axisLabels?: string[];
+  columnLabels?: string[];
+  visibleWhen?: VisibleWhen;
+};
+
+export type PortPresentation = { typeLabel: string; accepts?: string; help?: string };
+
+export type BlockPresentation = {
+  icon: string;
+  summary: string[];
+  groups: string[];
+  parameters: Record<string, ParameterPresentation>;
+  ports: { inputs: Record<string, PortPresentation>; outputs: Record<string, PortPresentation> };
+};
+
 export type ComponentDefinition = {
   id: string;
   version: string;
@@ -37,6 +64,7 @@ export type ComponentDefinition = {
   manimSymbols?: string[];
   supportedManimVersions?: string[];
   documentationRefs?: string[];
+  presentation?: BlockPresentation;
 };
 
 export type StudioNodeData = {

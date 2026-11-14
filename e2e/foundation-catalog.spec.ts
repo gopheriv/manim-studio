@@ -61,7 +61,7 @@ test('draws and styles a dashed path authored in the browser', async ({ page }, 
   await connect(page, out(page, 'Set Color'), input(page, 'Fade In'));
   await expect(edges(page)).toHaveCount(count + 2);
   await node(page, 'Set Color').click();
-  await page.getByLabel('color', { exact: true }).fill('#ff6850');
+  await page.getByLabel('Color', { exact: true }).fill('#ff6850');
   await node(page, 'Dashed Line').click();
   await page.getByRole('spinbutton', { name: 'dash length' }).fill('0.25');
   await saveAndReload(page);
@@ -88,11 +88,11 @@ test('checks equation and axes capabilities when authoring text and calculus blo
   await connect(page, out(page, 'Riemann Rectangles'), input(page, 'Fade In'));
   await expect(edges(page)).toHaveCount(count + 2);
   await node(page, 'Riemann Rectangles').click();
-  await page.getByRole('spinbutton', { name: 'dx', exact: true }).fill('0.25');
-  await page.getByLabel('color', { exact: true }).fill('#ff6850');
+  await page.getByRole('spinbutton', { name: 'Rectangle width', exact: true }).fill('0.25');
+  await page.getByLabel('Color', { exact: true }).fill('#ff6850');
   await saveAndReload(page);
   await node(page, 'Riemann Rectangles').click();
-  await expect(page.getByRole('spinbutton', { name: 'dx', exact: true })).toHaveValue('0.25');
+  await expect(page.getByRole('spinbutton', { name: 'Rectangle width', exact: true })).toHaveValue('0.25');
   await previewTimelineEnd(page, 7);
   const frame = await renderAndReadFrame(page, testInfo.outputPath('riemann-rectangles.mp4'), 6.85);
   expect(redPixels(frame)).toBeGreaterThan(100);
@@ -107,10 +107,10 @@ test('checks equation and axes capabilities when authoring text and calculus blo
   await expect(edges(page)).toHaveCount(count + 1);
   await loadExample(page, 'Algebra · Highlight a product term');
   await node(page, 'Highlight Formula Term').click();
-  await page.getByRole('spinbutton', { name: 'term index' }).fill('2');
+  await page.getByRole('spinbutton', { name: 'Term', exact: true }).fill('2');
   await saveAndReload(page);
   await node(page, 'Highlight Formula Term').click();
-  await expect(page.getByRole('spinbutton', { name: 'term index' })).toHaveValue('2');
+  await expect(page.getByRole('spinbutton', { name: 'Term', exact: true })).toHaveValue('2');
   await previewTimelineEnd(page, 2);
   await page.screenshot({ path: testInfo.outputPath('boxed-math-term.png') });
   const boxed = await renderAndReadFrame(page, testInfo.outputPath('highlighted-math-term.mp4'), 1.75);

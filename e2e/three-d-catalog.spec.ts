@@ -48,17 +48,22 @@ test('adds 3D coordinate blocks and exports an orbit that visibly moves a statio
 
   await example.selectOption({ label: '3D · Orbit a vector in space' });
   await node(page, '3D Point').click();
-  const coordinates = page.getByRole('textbox', { name: /^point/ });
-  await expect(coordinates).toHaveValue('[1,1,2]');
-  await coordinates.fill('[2,1,2.5]');
-  await coordinates.press('Tab');
+  const axis = (name: string) => page.getByRole('spinbutton', { name: `Position ${name}`, exact: true });
+  await expect(axis('x')).toHaveValue('1');
+  await expect(axis('y')).toHaveValue('1');
+  await expect(axis('z')).toHaveValue('2');
+  await axis('x').fill('2');
+  await axis('z').fill('2.5');
+  await axis('z').press('Tab');
   await page.getByRole('button', { name: 'Save project' }).click();
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const name = await page.getByLabel('Project name').inputValue();
   await page.reload();
   await expect(page.getByLabel('Project name')).toHaveValue(name);
   await node(page, '3D Point').click();
-  await expect(coordinates).toHaveValue('[2,1,2.5]');
+  await expect(axis('x')).toHaveValue('2');
+  await expect(axis('y')).toHaveValue('1');
+  await expect(axis('z')).toHaveValue('2.5');
 
   await previewTimelineEnd(page, 2.5);
   await page.screenshot({ path: testInfo.outputPath('3d-orbit-preview.png') });

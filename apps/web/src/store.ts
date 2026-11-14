@@ -98,7 +98,17 @@ function snapshot(state: Pick<StudioState, 'nodes' | 'edges' | 'timeline' | 'sce
   return structuredClone({ nodes: state.nodes, edges: state.edges, timeline: state.timeline, scene: state.scene });
 }
 
-function historyBeforeChange(state: StudioState): Pick<StudioState, 'historyPast' | 'historyFuture'> {
+// Consecutive edits of one parameter (typing a number, dragging a slider) form a single undo step.
+const PARAMETER_MERGE_MS = 1200;
+let lastParameterEdit: { key: string; at: number } | null = null;
+
+function historyBeforeChange(state: StudioState, mergeKey?: string): Pick<StudioState, 'historyPast' | 'historyFuture'> {
+  const now = Date.now();
+  if (mergeKey && lastParameterEdit?.key === mergeKey && now - lastParameterEdit.at < PARAMETER_MERGE_MS && state.historyPast.length > 0) {
+    lastParameterEdit = { key: mergeKey, at: now };
+    return { historyPast: state.historyPast, historyFuture: [] };
+  }
+  lastParameterEdit = mergeKey ? { key: mergeKey, at: now } : null;
   return {
     historyPast: [...state.historyPast, snapshot(state)].slice(-HISTORY_LIMIT),
     historyFuture: [],
@@ -172,6 +182,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   beginHistory: () => set((state) => historyBeforeChange(state)),
   undo: () => set((state) => {
+    lastParameterEdit = null;
     const previous = state.historyPast.at(-1);
     if (!previous) return state;
     return {
@@ -183,6 +194,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     };
   }),
   redo: () => set((state) => {
+    lastParameterEdit = null;
     const next = state.historyFuture[0];
     if (!next) return state;
     return {
@@ -277,7 +289,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     const node = state.nodes.find((entry) => entry.id === nodeId);
     if (!node || JSON.stringify(node.data.parameters[name]) === JSON.stringify(value)) return state;
     return {
-      ...historyBeforeChange(state),
+      ...historyBeforeChange(state, `${nodeId}::${name}`),
       nodes: state.nodes.map((node) => node.id === nodeId
         ? { ...node, data: { ...node.data, parameters: { ...node.data.parameters, [name]: value } } }
         : node),

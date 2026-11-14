@@ -86,12 +86,12 @@ test('focuses invalid fields and brings both ends of a mistyped wire into view',
   await page.getByRole('button', { name: 'Code', exact: true }).click();
   await page.getByRole('button', { name: 'Refresh code' }).click();
   await page.getByRole('button', { name: /radius.*at least/ }).click();
-  const radius = page.getByRole('spinbutton', { name: 'radius', exact: true });
+  const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await expect(radius).toBeFocused();
   await expect(radius).toHaveAttribute('aria-invalid', 'true');
   await page.getByRole('button', { name: /'x_min' must be smaller than 'x_max'/ }).click();
-  await expect(page.getByRole('spinbutton', { name: 'x min', exact: true })).toBeFocused();
-  await expect(page.getByRole('spinbutton', { name: 'x max', exact: true })).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByRole('spinbutton', { name: 'x minimum', exact: true })).toBeFocused();
+  await expect(page.getByRole('spinbutton', { name: 'x maximum', exact: true })).toHaveAttribute('aria-invalid', 'true');
   await page.getByRole('button', { name: /Cannot connect animation to mobject/i }).click();
   const wire = page.locator('.react-flow__edge[data-id="invalid-wire"]');
   await expect(wire).toHaveClass(/\bselected\b/);

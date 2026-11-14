@@ -1,0 +1,136 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { node } from './catalog-helpers';
+
+test.use({ viewport: { width: 1600, height: 1000 } });
+
+async function addBlock(page: Page, category: string, searchText: string, name: RegExp) {
+  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: category, exact: true }).click();
+  await page.getByPlaceholder('Find a block or lesson…').fill(searchText);
+  await page.getByRole('button', { name }).first().click();
+}
+
+const spin = (page: Page, name: string) => page.getByRole('spinbutton', { name, exact: true });
+
+/** Paste text into a field the way a browser does, so the editor's paste handling runs. */
+async function paste(target: Locator, text: string) {
+  await target.focus();
+  await target.evaluate((element, value) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', value);
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+test('edits points, lists and tables with typed controls instead of JSON', async ({ page }) => {
+  await page.goto('/');
+
+  // Points: a polygon's vertices are rows of x and y.
+  await addBlock(page, 'Geometry', 'polygon', /^Polygon Draw a polygon/);
+  await node(page, 'Polygon').click();
+  const vertices = page.getByRole('group', { name: 'Vertices' });
+  await expect(vertices.getByText('3 of 3–20 points')).toBeVisible();
+  await expect(spin(page, 'Vertices 3 y')).toHaveValue('1');
+  await vertices.getByRole('button', { name: 'Add point' }).click();
+  await expect(vertices.getByText('4 of 3–20 points')).toBeVisible();
+  await spin(page, 'Vertices 4 x').fill('-2');
+  await spin(page, 'Vertices 4 y').fill('0.5');
+  await vertices.getByRole('button', { name: 'Move Vertices 4 up' }).click();
+  await expect(spin(page, 'Vertices 3 x')).toHaveValue('-2');
+  // The minimum of three points is enforced by disabling removal, not by an error after the fact.
+  await vertices.getByRole('button', { name: 'Remove Vertices 4' }).click();
+  await expect(vertices.getByRole('button', { name: 'Remove Vertices 1' })).toBeDisabled();
+  await expect(page.getByText('Corners in order, in scene coordinates.')).toBeVisible();
+
+  // Bulk editing stays available as JSON.
+  await page.getByRole('button', { name: 'Edit Vertices as JSON' }).click();
+  const json = page.getByRole('textbox', { name: 'Vertices', exact: true });
+  await expect(json).toHaveValue('[[-1,-1],[1,-1],[-2,0.5]]');
+  await json.fill('[[0,0],[2,0],[2,2],[0,2]]');
+  await json.press('Tab');
+  await page.getByRole('button', { name: 'Edit Vertices as JSON' }).click();
+  await expect(spin(page, 'Vertices 4 y')).toHaveValue('2');
+
+  // Lists: paste a column of samples from a spreadsheet.
+  await addBlock(page, 'Statistics & Data', 'histogram', /^Histogram Bin numeric samples/);
+  await node(page, 'Histogram').click();
+  const samples = page.getByRole('group', { name: 'Samples' });
+  await paste(spin(page, 'Samples 1'), '0.5\n1.5\n1.5\n2.5\n3.5');
+  await expect(samples.getByText(/^5 of \d+–\d+ values$/)).toBeVisible();
+  await expect(spin(page, 'Samples 5')).toHaveValue('3.5');
+  await paste(spin(page, 'Samples 1'), '1, two, 3');
+  await expect(samples.getByRole('alert')).toHaveText('Paste numbers separated by commas, spaces or new lines.');
+  await expect(spin(page, 'Samples 5')).toHaveValue('3.5');
+
+  // Tables: resize a matrix and paste rows.
+  await addBlock(page, 'Algebra', 'matrix', /^Matrix Display a numeric/);
+  await node(page, 'Matrix').click();
+  const entries = page.getByRole('group', { name: 'Entries' });
+  await expect(entries.getByText('2 × 2')).toBeVisible();
+  await entries.getByRole('button', { name: 'Row', exact: true }).click();
+  await entries.getByRole('button', { name: 'Column', exact: true }).click();
+  await expect(entries.getByText('3 × 3')).toBeVisible();
+  await spin(page, 'Entries row 3 column 3').fill('9');
+  await entries.getByRole('button', { name: 'Remove Entries column 2' }).click();
+  await expect(entries.getByText('3 × 2')).toBeVisible();
+  await expect(spin(page, 'Entries row 3 column 2')).toHaveValue('9');
+  await paste(spin(page, 'Entries row 1 column 1'), '1\t0\n0\t1');
+  await expect(entries.getByText('2 × 2')).toBeVisible();
+  await expect(spin(page, 'Entries row 2 column 2')).toHaveValue('1');
+
+  // The values survive a save and reload.
+  await page.getByRole('button', { name: 'Save project' }).click();
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await page.reload();
+  await node(page, 'Polygon').click();
+  await expect(spin(page, 'Vertices 3 x')).toHaveValue('2');
+  await node(page, 'Histogram').click();
+  await expect(spin(page, 'Samples 2')).toHaveValue('1.5');
+});
+
+test('shows units, help, conditions and reset, and undoes typing in one step', async ({ page }) => {
+  await page.goto('/');
+
+  // Angles say their unit and show the other one beside the field.
+  await addBlock(page, 'Geometry', 'arc', /^Arc Draw a circular arc/);
+  await node(page, 'Arc').click();
+  const sweep = page.locator('[data-parameter="angle"]');
+  await expect(sweep.getByText('rad', { exact: true })).toBeVisible();
+  await expect(sweep.getByText('= 90°')).toBeVisible();
+  await spin(page, 'Sweep').fill('3.1416');
+  await expect(sweep.getByText('= 180°')).toBeVisible();
+
+  // Typing a value is one undo step, and Reset returns to the block's default.
+  const radius = spin(page, 'Radius');
+  await expect(radius).toHaveValue('1.5');
+  await radius.fill('');
+  await radius.pressSequentially('2.75', { delay: 40 });
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(radius).toHaveValue('1.5');
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(radius).toHaveValue('2.75');
+  await page.getByRole('button', { name: 'Reset Radius to default' }).click();
+  await expect(radius).toHaveValue('1.5');
+  await expect(page.getByRole('button', { name: 'Reset Radius to default' })).toHaveCount(0);
+
+  // Help is on by default and can be hidden; the choice is remembered.
+  const help = page.getByText('Distance from the center to the edge. Range: 0.05 to 8.');
+  await expect(help).toHaveClass('parameter-help');
+  await page.getByLabel('Show help').uncheck();
+  // Hidden help stays in the page for screen readers, so check how it is shown rather than whether it exists.
+  await expect(help).toHaveClass('visually-hidden');
+  await page.reload();
+  await addBlock(page, 'Control', 'verify expression', /^Verify Expression/);
+  await node(page, 'Verify Expression').click();
+  await expect(page.getByLabel('Show help')).not.toBeChecked();
+  await page.getByLabel('Show help').check();
+
+  // Parameters that only apply to a limit appear when the check is a limit.
+  await expect(spin(page, 'Limit point')).toHaveCount(0);
+  await expect(page.getByLabel('Interval', { exact: true })).toHaveCount(0);
+  await page.getByLabel('Check', { exact: true }).selectOption({ label: 'Its limit is the expected value' });
+  await expect(spin(page, 'Limit point')).toBeVisible();
+  await expect(page.getByLabel('Approach from', { exact: true })).toHaveValue('both');
+  await page.getByLabel('Restrict to interval', { exact: true }).check();
+  await expect(spin(page, 'Interval From')).toHaveValue('-1');
+  await expect(spin(page, 'Interval To')).toHaveValue('1');
+});
