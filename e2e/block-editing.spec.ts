@@ -134,3 +134,34 @@ test('shows units, help, conditions and reset, and undoes typing in one step', a
   await expect(spin(page, 'Interval From')).toHaveValue('-1');
   await expect(spin(page, 'Interval To')).toHaveValue('1');
 });
+
+test('node cards and the library tell blocks apart and flag what is missing', async ({ page }) => {
+  await page.goto('/');
+
+  // Library: each block has its own icon, in its category's colour.
+  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: 'Geometry', exact: true }).click();
+  const circle = page.getByRole('button', { name: /^Circle Draw a circle/ });
+  const square = page.getByRole('button', { name: /^Square Draw a square/ });
+  await expect(circle.locator('svg.lucide-circle')).toBeVisible();
+  await expect(square.locator('svg.lucide-square')).toBeVisible();
+  await expect(circle.locator('.library-item-icon')).toHaveClass(/accent-geometry/);
+
+  // Node card: chosen summary values, formatted; a category with "&" in its name still gets its colour.
+  await addBlock(page, 'Statistics & Data', 'cumulative frequency', /^Grouped Cumulative Frequency/);
+  const card = node(page, 'Grouped Cumulative Frequency');
+  await expect(card.locator('.node-icon')).toHaveClass(/accent-statistics/);
+  await expect(card.locator('.node-param').filter({ hasText: 'Samples' })).toContainText('7 values');
+  await expect(card.locator('.node-param').filter({ hasText: 'Bins' })).toContainText('4');
+
+  // A required input that is not connected is marked on the card.
+  await expect(card.locator('.port-label.is-missing')).toHaveCount(1);
+  await expect(card.locator('.react-flow__handle.port-missing')).toHaveCount(1);
+
+  // Problems from the last compile are counted on the block, and cleared when the scene changes.
+  await page.getByRole('button', { name: 'Compile' }).click();
+  await expect(card.getByRole('img', { name: /^\d+ problems?$/ })).toBeVisible();
+  await card.click();
+  await spin(page, 'Bins').fill('5');
+  await expect(card.getByRole('img', { name: /^\d+ problems?$/ })).toHaveCount(0);
+  await expect(card.locator('.node-param').filter({ hasText: 'Bins' })).toContainText('5');
+});

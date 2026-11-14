@@ -164,21 +164,39 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .studio-node { width: 201px; min-height: 120px; border-radius: 9px; border: 1px solid #344350; background: linear-gradient(140deg, #1a2631, #141d27 82%); position: relative; box-shadow: 0 7px 18px #0005; padding: 11px 11px 25px; color: #dce6ec; transition: border .15s, box-shadow .15s; }
 .studio-node.is-selected { border-color: #67cfc0; box-shadow: 0 0 0 2px #49bca72c, 0 8px 22px #0007; }
 .node-accent { position: absolute; top: 0; left: 12px; right: 12px; height: 2px; border-radius: 2px; background: #5acabb; opacity: .8; }
-.accent-geometry, .accent-graphs { color: #69d5c5; background: #14352f; }
-.accent-animation { color: #e4ad75; background: #38281b; }
-.accent-text, .accent-algebra { color: #ba9dec; background: #2a2340; }
-.accent-physics { color: #8eaeeb; background: #1d2b47; }
-.accent-scene { color: #8ec2ec; background: #1b3040; }
-.accent-control { color: #e394b0; background: #382331; }
+/* One accent per block category (see blockVisuals.ts). The key is used because category names are not valid class names. */
+.accent-default { --accent: #9aa8b6; --accent-bg: #1f2a35; }
+.accent-scene { --accent: #8ec2ec; --accent-bg: #1b3040; }
+.accent-geometry { --accent: #69d5c5; --accent-bg: #14352f; }
+.accent-plotting { --accent: #7fd68a; --accent-bg: #173524; }
+.accent-text { --accent: #ba9dec; --accent-bg: #2a2340; }
+.accent-algebra { --accent: #d9a1e6; --accent-bg: #35223c; }
+.accent-trackers { --accent: #e3cf78; --accent-bg: #37321b; }
+.accent-physics { --accent: #8eaeeb; --accent-bg: #1d2b47; }
+.accent-animation { --accent: #e4ad75; --accent-bg: #38281b; }
+.accent-control { --accent: #e394b0; --accent-bg: #382331; }
+.accent-layout { --accent: #a4b6c9; --accent-bg: #232f3c; }
+.accent-statistics { --accent: #f09a7a; --accent-bg: #3a241c; }
+.accent-networks { --accent: #6fc3e8; --accent-bg: #17303d; }
+.accent-three-d { --accent: #a5a8f2; --accent-bg: #26274b; }
+[class*="accent-"] { color: var(--accent); background: var(--accent-bg); }
+.node-accent[class*="accent-"] { background: var(--accent); }
 .node-title-row { display: flex; align-items: center; gap: 7px; }
 .node-icon { width: 23px; height: 23px; min-width: 23px; border-radius: 6px; }
 .node-title { color: #e0e9ef; font: 600 11px var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .node-dots { color: #677787; font: 12px var(--mono); letter-spacing: -2px; }
+.node-issue-badge { display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; background: #5a2626; color: #ffb4b4; font: 600 8px var(--mono); }
+.studio-node.has-issues { border-color: #9c4a4a; }
+.port.port-missing { border-color: #e9a15f !important; box-shadow: 0 0 0 2px #e9a15f44; }
+.port-label.is-missing { color: #e9a15f; }
+.port-label.is-missing::after { content: ' · connect'; color: #b98456; }
 .node-subtitle { margin: 6px 0 7px 30px; color: #788899; font: 8px var(--mono); }
 .node-subtitle span { color: #445261; padding: 0 3px; }
 .node-params { margin-left: 29px; display: flex; flex-direction: column; gap: 3px; }
 .node-param { display: flex; align-items: center; justify-content: space-between; gap: 5px; font: 8px var(--mono); color: #778899; }
-.node-param b { max-width: 100px; color: #c4d2db; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-param > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-param b { max-width: 100px; flex: none; color: #c4d2db; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-swatch { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 2px; border: 1px solid #0006; vertical-align: -1px; }
 .node-engine { position: absolute; right: 9px; bottom: 6px; display: flex; align-items: center; gap: 3px; color: #5e6f80; font: 7px var(--mono); }
 .port { width: 9px !important; height: 9px !important; background: #101922 !important; border: 2px solid #67d1c1 !important; }
 .port-animation { border-color: #e2aa71 !important; }

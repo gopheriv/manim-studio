@@ -12,6 +12,8 @@ type StudioState = {
   dirty: boolean;
   selectedNodeId: string | null;
   components: ComponentDefinition[];
+  /** Messages from the last compile, by node; empty while the compiled result is stale. Shown as a badge on node cards. */
+  nodeIssues: Record<string, string[]>;
   historyPast: GraphSnapshot[];
   historyFuture: GraphSnapshot[];
   clipboard: GraphClipboard | null;
@@ -19,6 +21,7 @@ type StudioState = {
   setNodes: (nodes: Node[]) => void;
   setEdges: (edges: Edge[]) => void;
   setComponents: (components: ComponentDefinition[]) => void;
+  setNodeIssues: (issues: Record<string, string[]>) => void;
   setProject: (project: ProjectDocument | null) => void;
   setTimeline: (timeline: TimelineEvent[]) => void;
   setScene: (scene: SceneConfig) => void;
@@ -149,6 +152,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   dirty: false,
   selectedNodeId: null,
   components: [],
+  nodeIssues: {},
   historyPast: [],
   historyFuture: [],
   clipboard: null,
@@ -168,6 +172,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     };
   }),
   setComponents: (components) => set({ components }),
+  setNodeIssues: (nodeIssues) => set({ nodeIssues }),
   setProject: (project) => set({ project }),
   setTimeline: (timeline) => set((state) => {
     const owners = animationGroupOwners(state.nodes, state.edges);
