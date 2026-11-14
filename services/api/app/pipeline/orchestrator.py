@@ -167,12 +167,22 @@ class Pipeline:
                                                timeline=self.scene.timeline, scene=self.scene.scene)
                 try:
                     result = self.tools.generate(request)
-                    break
                 except HTTPException as error:
                     _reraise_stop(error)
                     reason = _rejection_reason(error.detail)
                     entry.update(status="failed", detail=reason[:300], attempts=attempt + 1)
                     feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
+                    continue
+                hidden = self._never_shown(result, before_nodes)
+                entry["attempts"] = attempt + 1
+                if not hidden or attempt == 1:
+                    # A second attempt that still hides objects is kept: its verified content beats dropping the beat.
+                    if hidden:
+                        entry["hiddenObjects"] = hidden
+                    break
+                reason = (f"These new objects are never shown: {', '.join(hidden)}. Give each one an introducing animation "
+                          "(animation.write for formulas and text, animation.create for shapes) with a timeline event in this beat.")
+                feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
             if result is None:
                 if index == 0:
                     raise HTTPException(status_code=422, detail=f"The first storyboard beat could not be built: {entry['detail']}")
@@ -193,6 +203,15 @@ class Pipeline:
         lowered = sum(beat["status"] == "lowered" for beat in self.state["beats"])
         self._log("lowering", started, "ok" if lowered == len(storyboard.beats) else "partial",
                   f"{lowered}/{len(storyboard.beats)} beats lowered")
+
+    def _never_shown(self, result: GraphGenerationResponse, before_nodes: set[str]) -> list[str]:
+        """New objects in a generated beat that no animation ever shows (they would be invisible in the video)."""
+        analysis = self._analysis(GraphRequest(graph=result.graph, timeline=result.timeline, scene=self.scene.scene))
+        if analysis.ir is None:
+            return []
+        return list(dict.fromkeys(finding.node_id for finding in run_twin(analysis.ir).findings
+                                  if finding.code == "twin.never_visible" and finding.node_id
+                                  and finding.node_id not in before_nodes))
 
     def validate(self) -> CompileResult:
         started = self._enter("validating")

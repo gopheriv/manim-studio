@@ -43,12 +43,13 @@ def _append(scene: GraphRequest, nodes: list[dict], edges: list[dict], events: l
 
 class FakeTools:
     def __init__(self, *, title_x: float = 0.0, vision_issue: bool = False, stop_at: str | None = None,
-                 fail_beat: int | None = None, fail_once: bool = False):
+                 fail_beat: int | None = None, fail_once: bool = False, hide: str | None = None):
         self.stages: list[str] = []
         self.renders = 0
         self.repairs: list[list] = []
         self.prompts: list[str] = []
         self.title_x, self.vision_issue, self.stop_at, self.fail_beat, self.fail_once = title_x, vision_issue, stop_at, fail_beat, fail_once
+        self.hide = hide  # "once" or "always": beat 2 adds its circle without any animation showing it
 
     def generate(self, request):
         self.prompts.append(request.prompt)
@@ -63,6 +64,8 @@ class FakeTools:
                                     "parameters": {"text": "Area", "font_size": 36, "x": self.title_x, "y": 3}},
                                    {"id": "write_title", "componentId": "animation.write"}],
                            [{"id": "e1", "source": "title", "target": "write_title"}], [("write_title", 0)])
+        if self.hide == "always" or (self.hide == "once" and not retried):
+            return _append(scene, [{"id": "region", "componentId": "geometry.circle"}], [], [])
         return _append(scene, [{"id": "region", "componentId": "geometry.circle"}, {"id": "draw", "componentId": "animation.create"}],
                        [{"id": "e2", "source": "region", "target": "draw"}], [("draw", 0)])
 
@@ -241,3 +244,18 @@ def test_a_rejected_beat_is_retried_with_the_rejection_reason():
     retry = fake.prompts[-1]
     assert "previous attempt was rejected" in retry and "'start' must contain exactly two finite numbers." in retry
     assert "(blocks: tangent)" in retry and len(retry) <= 1200
+
+
+def test_a_beat_whose_new_objects_are_never_shown_is_retried_with_that_reason():
+    fake = FakeTools(hide="once")
+    outcome = Pipeline(request(), fake.tools(vision=False)).run()
+    assert "never shown: region" in fake.prompts[-1] and "animation.create" in fake.prompts[-1]
+    beat = outcome.state["beats"][1]
+    assert beat["status"] == "lowered" and beat["attempts"] == 2 and "hiddenObjects" not in beat
+    assert {event.node_id for event in outcome.candidate.timeline} >= {"draw"}
+
+
+def test_a_beat_that_still_hides_objects_after_its_retry_is_kept_and_reported():
+    outcome = Pipeline(request(), FakeTools(hide="always").tools(vision=False)).run()
+    beat = outcome.state["beats"][1]
+    assert beat["status"] == "lowered" and beat["attempts"] == 2 and beat["hiddenObjects"] == ["region"]
