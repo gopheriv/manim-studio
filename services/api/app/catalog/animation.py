@@ -88,3 +88,12 @@ ANIMATION_TAGGED_FILES = {
         "transform_matching_parts": ("TransformMatchingShapes",), "indication": ("ApplyWave", "FocusOn", "ShowPassingFlash"),
     }.items() for symbol in symbols
 }
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+ANIMATION_PRESENTATION: dict[str, dict] = {
+    "animation.spin_in": {"parameters": {"angle": {"label": "Spin", "help": "Total rotation while the object grows in.", "unit": "°", "widget": "number", "group": "Options"}}},
+    "animation.wave": {"parameters": {"amplitude": {"help": "Height of the ripple.", "unit": "units", "group": "Options"}}},
+    "animation.show_passing_flash": {"parameters": {
+        "width": {"label": "Flash length", "help": "Fraction of the outline that is lit at any moment.", "unit": None, "widget": "slider", "group": "Options"}}},
+    "animation.animate_style": {"parameters": {"color": {"help": "Color the outline and fill change to."}}},
+}

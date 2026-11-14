@@ -148,3 +148,21 @@ def statistics_parameter_error(kind: str, values: dict[str, Any]) -> str | None:
     if kind == "statistics_frequency_table" and len(set(values["samples"])) > 20:
         return "A frequency table supports at most 20 distinct values."
     return None
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+STATISTICS_PRESENTATION: dict[str, dict] = {
+    "statistics.histogram": {"summary": ["samples", "bins"], "parameters": {
+        "minimum": {"help": "Lower edge of the first bin.", "unit": "axis units"},
+        "maximum": {"help": "Upper edge of the last bin.", "unit": "axis units"}}},
+    "statistics.cumulative_frequency": {"summary": ["samples", "bins"], "parameters": {
+        "minimum": {"help": "Lower edge of the first bin.", "unit": "axis units"},
+        "maximum": {"help": "Upper edge of the last bin.", "unit": "axis units"}}},
+    "statistics.scatter_plot": {"parameters": {"radius": {"label": "Dot size", "help": "Radius of each dot."}}},
+    "statistics.bar_chart": {"parameters": {
+        "labels": {"help": "Name of each category, in order."},
+        "values": {"help": "Height of each category's bar, in the same order as the labels."}}},
+    "statistics.stacked_bar": {"parameters": {"labels": {"help": "Name of each category (one per column of Series)."}}},
+    "statistics.pie_chart": {"parameters": {
+        "labels": {"help": "Name of each slice, in order."},
+        "values": {"help": "Size of each slice; slices are drawn in proportion to these."}}},
+}

@@ -174,3 +174,19 @@ def three_d_parameter_error(kind: str, p: dict[str, Any]) -> str | None:
         if normal is None or any(abs(sum(n * v for n, v in zip(normal, vec, strict=True))) > 1e-5 for vec in vectors):
             return "Face vertices must be coplanar and must not all lie on one line."
     return None
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+THREE_D_PRESENTATION: dict[str, dict] = {
+    "camera.ambient_rotation": {"parameters": {"axis": {
+        "label": "Rotation", "group": "Camera",
+        "help": "Which camera angle keeps changing: Orbit circles the vertical axis, Tilt raises or lowers the view, Roll spins it.",
+        "optionLabels": {"theta": "Orbit (theta)", "phi": "Tilt (phi)", "gamma": "Roll (gamma)"}}}},
+    "three_d.point": {"parameters": {"radius": {"label": "Dot size", "help": "Radius of the marker."}}},
+    "three_d.coordinate_grid": {"parameters": {"extent": {"help": "How many units the grid reaches each side of the origin."}}},
+    "three_d.cone": {"parameters": {"height": {"help": "Height of the cone from base to tip."}, "cap": {"label": "Closed base", "help": "Close the base with a flat disc."}}},
+    "three_d.cylinder": {"parameters": {"height": {"help": "Height of the cylinder."}}},
+    "three_d.height_surface": {"parameters": {"expression": {"label": "Height z", "help": "Height as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
+    "three_d.tangent_plane": {"parameters": {
+        "point": {"label": "Point", "help": "(x, y) on the surface where the plane touches, in the axes' units.", "unit": "axis units"},
+        "extent": {"label": "Half size", "help": "Half the side length of the plane patch, along x and y.", "unit": "axis units"}}},
+}
