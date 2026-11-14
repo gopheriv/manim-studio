@@ -196,6 +196,7 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   const creates = node(page, 'Create');
   const createCount = await creates.count();
   const fadeCount = await node(page, 'Fade In').count();
+  const fadeEvents = await page.getByLabel('Fade In duration').count();
   const edgeCount = await page.locator('.react-flow__edge').count();
 
   // Show with: one click adds the animation, wires it and schedules it; one undo removes all three.
@@ -244,7 +245,8 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   await expect(menu).toHaveCount(0);
   await expect(node(page, 'Fade In')).toHaveCount(fadeCount + 1);
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
-  await expect(page.getByLabel('Fade In duration')).toBeVisible();
+  // The new animation is also on the timeline.
+  await expect(page.getByLabel('Fade In duration')).toHaveCount(fadeEvents + 1);
 
   // Escape closes the menu without adding anything.
   await star.click();
