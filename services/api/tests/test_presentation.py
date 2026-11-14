@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -146,3 +148,36 @@ def test_presentation_is_never_sent_to_the_model():
     assert len(sent) == 4
     for body in sent:
         assert "presentation" not in body and "Distance from the center to the edge." not in body
+
+
+def test_the_editor_draws_every_icon_and_accents_every_category():
+    # The icon vocabulary and the category list live here; the editor maps them in apps/web/src/blockVisuals.ts.
+    source = (Path(__file__).parents[3] / "apps" / "web" / "src" / "blockVisuals.ts").read_text(encoding="utf-8")
+
+    def keys(name: str) -> set[str]:
+        body = source.split(f"const {name}", 1)[1].split("};", 1)[0]
+        return set(re.findall(r"'([^']+)':", body))
+
+    assert keys("BLOCK_ICONS") == set(ICONS)
+    categories = {component["category"] for component in COMPONENTS}
+    assert keys("CATEGORY_ACCENT") == categories
+    assert keys("CATEGORY_ICON") == categories
+
+
+def test_the_block_reference_is_up_to_date():
+    from app.catalog import docs
+
+    checked_in = docs.BLOCKS_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert checked_in == docs.render(), "docs/BLOCKS.md is stale: run `python -m app.catalog.docs` in services/api."
+
+
+def test_release_gate_passes_and_fails_on_a_gap(monkeypatch, capsys):
+    from app.catalog import release
+
+    assert release.main() == 0
+    assert "Catalog release passed" in capsys.readouterr().out
+    broken = copy.deepcopy(COMPONENT_BY_ID["geometry.circle"])
+    broken["presentation"]["parameters"]["radius"]["help"] = ""
+    monkeypatch.setattr(release, "COMPONENTS", [broken])
+    assert release.main() == 1
+    assert "geometry.circle.radius: needs a help sentence" in capsys.readouterr().out

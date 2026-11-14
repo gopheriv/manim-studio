@@ -201,6 +201,22 @@ def _base_bounds(kind: str, p: dict[str, Any], axes: Bounds | None) -> Bounds | 
     return None
 
 
+def unsized_components() -> list[str]:
+    """Visual blocks whose size the twin cannot estimate from parameters; scenes using them report a coverage gap."""
+    unsized = []
+    for component in COMPONENT_BY_ID.values():
+        kind = component["kind"]
+        if component["executionBehavior"] != "object" or kind in NON_VISUAL_KINDS or kind in ANCHORED_LABELS:
+            continue
+        if not any(port["type"] == "mobject" for port in component["outputs"]):
+            continue
+        defaults = {name: spec["default"] for name, spec in component["parameters"].items()}
+        on_axes = any(port["id"] == "axes" for port in component["inputs"])
+        if _base_bounds(kind, defaults, (-1.0, -1.0, 1.0, 1.0) if on_axes else None) is None:
+            unsized.append(component["id"])
+    return unsized
+
+
 def _frame(ir: AnimationSceneIR) -> tuple[float, float]:
     config = ir.config
     frame_width = config.frame_width
