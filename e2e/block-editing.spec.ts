@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { node } from './catalog-helpers';
+import { connect, node } from './catalog-helpers';
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -174,7 +174,7 @@ async function emptyCanvasPoint(page: Page) {
     const bounds = pane.getBoundingClientRect();
     for (let y = bounds.top + 40; y < bounds.bottom - 60; y += 20) {
       for (let x = bounds.left + 90; x < bounds.right - 60; x += 20) {
-        const clear = [[0, 0], [-14, 0], [14, 0], [0, -14], [0, 14]].every(([dx, dy]) =>
+        const clear = [[0, 0], [-30, 0], [30, 0], [0, -30], [0, 30], [-30, -30], [30, 30], [-30, 30], [30, -30]].every(([dx, dy]) =>
           document.elementFromPoint(x + dx, y + dy)?.classList.contains('react-flow__pane'));
         if (clear) return { x, y };
       }
@@ -189,11 +189,13 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   await page.goto('/');
   await addBlock(page, 'Geometry', 'star', /^Star Draw a star/);
   await addBlock(page, 'Animation', 'indicate', /^Indicate /);
+  await addBlock(page, 'Control', 'sequence', /^Sequence /);
   await page.locator('.react-flow__controls-fitview').click();
   const star = node(page, 'Star');
   const indicate = node(page, 'Indicate');
   const creates = node(page, 'Create');
   const createCount = await creates.count();
+  const fadeCount = await node(page, 'Fade In').count();
   const edgeCount = await page.locator('.react-flow__edge').count();
 
   // Show with: one click adds the animation, wires it and schedules it; one undo removes all three.
@@ -210,9 +212,19 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount);
   await expect(showWith).toBeVisible();
 
+  // A wire released on a port that cannot take it is a failed connection: no menu, and the next wire still works.
+  const output = star.locator('.react-flow__handle.source').first();
+  const menu = page.getByRole('dialog', { name: 'Connect Object to a new block' });
+  await connect(page, output, node(page, 'Sequence').locator('.react-flow__handle.target[data-handleid="steps"]'));
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount);
+  await expect(menu).toHaveCount(0);
+  await connect(page, output, indicate.locator('.react-flow__handle.target[data-handleid="object"]'));
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount);
+
   // While a wire is dragged, ports that can take it are highlighted and the others are dimmed.
   await page.locator('.react-flow__controls-fitview').click();
-  const output = star.locator('.react-flow__handle.source').first();
   const from = await output.boundingBox();
   if (!from) throw new Error('The Star output must be visible');
   const drop = await emptyCanvasPoint(page);
@@ -224,14 +236,13 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
 
   // Released over empty canvas, the wire offers blocks that can take it; the pick is added there, connected.
   await page.mouse.up();
-  const menu = page.getByRole('dialog', { name: 'Connect Object to a new block' });
   await expect(menu.getByRole('option').first()).toHaveText(/^Create/);
   await expect(indicate.locator('.react-flow__handle.source')).not.toHaveClass(/port-dimmed/);
   await menu.getByRole('searchbox', { name: 'Filter blocks' }).fill('fade in');
   await expect(menu.getByRole('option')).toHaveCount(1);
   await page.keyboard.press('Enter');
   await expect(menu).toHaveCount(0);
-  await expect(node(page, 'Fade In')).toHaveCount(1);
+  await expect(node(page, 'Fade In')).toHaveCount(fadeCount + 1);
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
   await expect(page.getByLabel('Fade In duration')).toBeVisible();
 

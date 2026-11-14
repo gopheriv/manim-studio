@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canLinkTo, compatiblePort, pendingLinkFor, showWithOptions, suggestBlocks, type PendingLink } from './connectionSuggestions';
+import { canLinkTo, compatiblePort, isNearAnyBlock, pendingLinkFor, showWithOptions, suggestBlocks, type PendingLink } from './connectionSuggestions';
 import type { ComponentDefinition, PortDefinition, StudioNode } from './types';
 
 const port = (id: string, type: string, extra: Partial<PortDefinition> = {}): PortDefinition => ({ id, label: id, type, required: false, multiple: false, ...extra });
@@ -51,6 +51,24 @@ describe('pending links', () => {
     const needsAxes = from(histogram, 'axes', 'target');
     expect(canLinkTo(needsAxes, axesOut, 'source')).toBe(true);
     expect(canLinkTo(needsAxes, object, 'source')).toBe(false);
+  });
+});
+
+describe('empty-canvas drops', () => {
+  const blocks = [{ left: 100, top: 100, right: 300, bottom: 220 }];
+
+  it('treats a wire released on or beside a block as a connection attempt', () => {
+    // A port sits on the block's left edge, half outside it.
+    expect(isNearAnyBlock({ x: 100, y: 160 }, blocks)).toBe(true);
+    expect(isNearAnyBlock({ x: 94, y: 160 }, blocks)).toBe(true);
+    expect(isNearAnyBlock({ x: 200, y: 150 }, blocks)).toBe(true);
+    expect(isNearAnyBlock({ x: 312, y: 228 }, blocks)).toBe(true);
+  });
+
+  it('treats a wire released clear of every block as empty canvas', () => {
+    expect(isNearAnyBlock({ x: 60, y: 160 }, blocks)).toBe(false);
+    expect(isNearAnyBlock({ x: 200, y: 260 }, blocks)).toBe(false);
+    expect(isNearAnyBlock({ x: 200, y: 150 }, [])).toBe(false);
   });
 });
 

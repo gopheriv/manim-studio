@@ -6,7 +6,7 @@ import { useStudio } from '../../store';
 import type { ComponentDefinition, StudioEdge, StudioNode } from '../../types';
 import { animationGroupOwners, isAnimationGroupInput, isPortConnectionCompatible } from '../../connectionValidation';
 import { accentColor } from '../../blockVisuals';
-import { pendingLinkFor, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
+import { isNearAnyBlock, pendingLinkFor, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
 import { ConnectMenu } from './ConnectMenu';
 
 export const nodeTypes = { studio: StudioNodeView };
@@ -63,12 +63,17 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
 
   // A wire released over empty canvas offers the blocks that could take its other end.
   const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+    // A wire that ended on a port, valid or not, is a connection attempt, not a request for a new block.
+    if (state.isValid || !state.fromHandle || state.toHandle || state.toNode) return;
+    const canvas = canvasRef.current;
     const target = event.target as Element | null;
-    if (state.isValid || !state.fromHandle || !target?.classList.contains('react-flow__pane')) return;
-    const pending = pendingLinkFor(useStudio.getState().nodes.find((node) => node.id === state.fromHandle?.nodeId), state.fromHandle.id, state.fromHandle.type);
-    const bounds = canvasRef.current?.getBoundingClientRect();
-    if (!pending || !bounds) return;
     const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+    if (!canvas || !point || !target || !canvas.contains(target) || target.closest('.react-flow__panel, .connect-menu')) return;
+    const bounds = canvas.getBoundingClientRect();
+    const blocks = Array.from(canvas.querySelectorAll('.react-flow__node'), (element) => element.getBoundingClientRect());
+    if (isNearAnyBlock({ x: point.clientX, y: point.clientY }, blocks)) return;
+    const pending = pendingLinkFor(useStudio.getState().nodes.find((node) => node.id === state.fromHandle?.nodeId), state.fromHandle.id, state.fromHandle.type);
+    if (!pending) return;
     // New blocks are about 200 px wide: one added for an input sits to the left of the drop point.
     const position = screenToFlowPosition({ x: point.clientX - (pending.handleType === 'target' ? 200 : 0), y: point.clientY - 40 });
     setConnectMenu({ pending, position, left: Math.min(point.clientX - bounds.left, bounds.width - 236), top: Math.min(point.clientY - bounds.top, bounds.height - 250) });

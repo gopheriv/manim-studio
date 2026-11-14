@@ -20,6 +20,17 @@ export function canLinkTo(pending: PendingLink, port: PortDefinition, portType: 
   return pending.handleType === 'source' ? isPortConnectionCompatible(pending.port, port) : isPortConnectionCompatible(port, pending.port);
 }
 
+export type ScreenRect = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * Whether a point is on or just beside a block. Ports stick out of a block's edge, and the element under the
+ * pointer is unreliable there, so a wire released within `margin` of a block is never treated as dropped on empty canvas.
+ */
+export function isNearAnyBlock(point: { x: number; y: number }, blocks: ScreenRect[], margin = 18): boolean {
+  return blocks.some((rect) => point.x >= rect.left - margin && point.x <= rect.right + margin
+    && point.y >= rect.top - margin && point.y <= rect.bottom + margin);
+}
+
 /** The first port of `component` that the pending end can connect to. */
 export function compatiblePort(component: ComponentDefinition, pending: PendingLink): PortDefinition | undefined {
   return pending.handleType === 'source'
