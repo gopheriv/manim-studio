@@ -30,21 +30,7 @@ def _tangent_at_x(axes, graph, x0, half_width, color):
     slope = (function(x0 + 1e-6) - function(x0 - 1e-6)) / 2e-6
     line = Line(axes.c2p(x0 - half_width, y0 - slope * half_width),
                 axes.c2p(x0 + half_width, y0 + slope * half_width), color=color)
-    anchor = [graph.get_start().copy()]
-
-    # Until the tangent is introduced it follows its graph, so moving the axes and graph first still
-    # draws it on the curve. Once it is in the scene it is an ordinary object again.
-    def follow_graph(moved):
-        line.shift(moved.get_start() - anchor[0])
-        anchor[0] = moved.get_start().copy()
-
-    def stop_following(_line):
-        graph.remove_updater(follow_graph)
-        line.remove_updater(stop_following)
-
-    graph.add_updater(follow_graph)
-    line.add_updater(stop_following)
-    return line
+    return _follow_until_shown(line, graph)
 '''
 
 
