@@ -165,3 +165,88 @@ test('node cards and the library tell blocks apart and flag what is missing', as
   await expect(card.getByRole('img', { name: /^\d+ problems?$/ })).toHaveCount(0);
   await expect(card.locator('.node-param').filter({ hasText: 'Bins' })).toContainText('5');
 });
+
+/** A point on the canvas with no block, control or minimap under it. */
+async function emptyCanvasPoint(page: Page) {
+  const point = await page.evaluate(() => {
+    const pane = document.querySelector('.react-flow__pane');
+    if (!pane) return null;
+    const bounds = pane.getBoundingClientRect();
+    for (let y = bounds.top + 40; y < bounds.bottom - 60; y += 20) {
+      for (let x = bounds.left + 90; x < bounds.right - 60; x += 20) {
+        const clear = [[0, 0], [-14, 0], [14, 0], [0, -14], [0, 14]].every(([dx, dy]) =>
+          document.elementFromPoint(x + dx, y + dy)?.classList.contains('react-flow__pane'));
+        if (clear) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (!point) throw new Error('The canvas has no empty area to drop on');
+  return point;
+}
+
+test('wires blocks faster: Show with, compatible ports and drop to add', async ({ page }) => {
+  await page.goto('/');
+  await addBlock(page, 'Geometry', 'star', /^Star Draw a star/);
+  await addBlock(page, 'Animation', 'indicate', /^Indicate /);
+  await page.locator('.react-flow__controls-fitview').click();
+  const star = node(page, 'Star');
+  const indicate = node(page, 'Indicate');
+  const creates = node(page, 'Create');
+  const createCount = await creates.count();
+  const edgeCount = await page.locator('.react-flow__edge').count();
+
+  // Show with: one click adds the animation, wires it and schedules it; one undo removes all three.
+  await star.click();
+  const showWith = page.getByRole('group', { name: 'Show this block' });
+  await expect(showWith).toContainText('Not in the video yet');
+  await showWith.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(creates).toHaveCount(createCount + 1);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
+  await expect(showWith).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: 'Outer radius', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(creates).toHaveCount(createCount);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount);
+  await expect(showWith).toBeVisible();
+
+  // While a wire is dragged, ports that can take it are highlighted and the others are dimmed.
+  await page.locator('.react-flow__controls-fitview').click();
+  const output = star.locator('.react-flow__handle.source').first();
+  const from = await output.boundingBox();
+  if (!from) throw new Error('The Star output must be visible');
+  const drop = await emptyCanvasPoint(page);
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(drop.x, drop.y, { steps: 12 });
+  await expect(indicate.locator('.react-flow__handle.target[data-handleid="object"]')).toHaveClass(/port-compatible/);
+  await expect(indicate.locator('.react-flow__handle.source')).toHaveClass(/port-dimmed/);
+
+  // Released over empty canvas, the wire offers blocks that can take it; the pick is added there, connected.
+  await page.mouse.up();
+  const menu = page.getByRole('dialog', { name: 'Connect Object to a new block' });
+  await expect(menu.getByRole('option').first()).toHaveText(/^Create/);
+  await expect(indicate.locator('.react-flow__handle.source')).not.toHaveClass(/port-dimmed/);
+  await menu.getByRole('searchbox', { name: 'Filter blocks' }).fill('fade in');
+  await expect(menu.getByRole('option')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveCount(0);
+  await expect(node(page, 'Fade In')).toHaveCount(1);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
+  await expect(page.getByLabel('Fade In duration')).toBeVisible();
+
+  // Escape closes the menu without adding anything.
+  await star.click();
+  await page.locator('.react-flow__controls-fitview').click();
+  const again = await output.boundingBox();
+  const second = await emptyCanvasPoint(page);
+  if (!again) throw new Error('The Star output must be visible');
+  await page.mouse.move(again.x + again.width / 2, again.y + again.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(second.x, second.y, { steps: 12 });
+  await page.mouse.up();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
+});

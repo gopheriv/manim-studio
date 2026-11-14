@@ -189,6 +189,22 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .studio-node.has-issues { border-color: #9c4a4a; }
 .port.port-missing { border-color: #e9a15f !important; box-shadow: 0 0 0 2px #e9a15f44; }
 .port-label.is-missing { color: #e9a15f; }
+.port.port-compatible { box-shadow: 0 0 0 3px #62d4c455, 0 0 8px #62d4c4aa; }
+.port.port-dimmed { opacity: .25; }
+.connect-menu { position: absolute; z-index: 20; width: 226px; padding: 7px; border: 1px solid #33444f; border-radius: 9px; background: #121b24; box-shadow: 0 12px 28px #000a; }
+.connect-menu-title { color: #8fa0b0; font: 600 8px var(--display); letter-spacing: .4px; padding: 1px 2px 5px; }
+.connect-menu input { width: 100%; height: 24px; padding: 0 7px; border: 1px solid #25323e; border-radius: 5px; background: #0c131a; color: #d0dae2; font: 9px var(--sans); outline: none; }
+.connect-menu input:focus { border-color: #428c82; }
+.connect-menu-list { display: flex; flex-direction: column; gap: 1px; margin-top: 5px; max-height: 190px; overflow-y: auto; scrollbar-width: thin; }
+.connect-menu-list button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 5px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
+.connect-menu-list button.is-active { background: #1c2935; }
+.connect-menu-icon { display: inline-grid; place-items: center; width: 19px; height: 19px; flex: none; border-radius: 5px; }
+.connect-menu-name { flex: 1; min-width: 0; color: #d3dde5; font: 9.5px var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-menu-list small { color: #6c7d8e; font: 7.5px var(--mono); white-space: nowrap; }
+.connect-menu-empty { color: #6e7d8e; font-size: 9px; padding: 6px 4px; }
+.show-with { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0 0 9px; padding: 6px 7px; border: 1px dashed #5d4a33; border-radius: 6px; background: #1d1a15; }
+.show-with > span { flex-basis: 100%; color: #d9b98c; font-size: 8.5px; }
+.show-with .button { height: 22px; padding: 0 8px; font-size: 9px; }
 .port-label.is-missing::after { content: ' · connect'; color: #b98456; }
 .node-subtitle { margin: 6px 0 7px 30px; color: #788899; font: 8px var(--mono); }
 .node-subtitle span { color: #445261; padding: 0 3px; }

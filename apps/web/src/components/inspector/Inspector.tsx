@@ -6,6 +6,7 @@ import { animationGroupOwners, isTimelineAnimation } from '../../connectionValid
 import { ParameterField } from './ParameterFields';
 import { groupParameters, parameterPresentation } from '../../parameterEditing';
 import { accentClass, blockIcon } from '../../blockVisuals';
+import { compatiblePort, pendingLinkFor, showWithOptions } from '../../connectionSuggestions';
 
 const HELP_KEY = 'manim-studio.parameter-help';
 
@@ -32,6 +33,12 @@ export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, 
     setShowHelp(next);
     try { window.localStorage.setItem(HELP_KEY, next ? 'on' : 'off'); } catch { /* storage is optional */ }
   };
+  // A visual block whose object is not used anywhere yet will not appear in the video: offer to animate it in.
+  const unused = useStudio((state) => !state.edges.some((edge) => edge.source === node.id));
+  const components = useStudio((state) => state.components);
+  const addConnectedNode = useStudio((state) => state.addConnectedNode);
+  const objectLink = node.data.executionBehavior === 'object' && unused ? pendingLinkFor(node, 'object', 'source') : null;
+  const showWith = objectLink?.port.type === 'mobject' ? showWithOptions(components, node.data.category) : [];
   const isAnimation = isTimelineAnimation(node.data);
   const event = useStudio((state) => state.timeline.find((item) => item.nodeId === node.id));
   const groupName = useStudio((state) => {
@@ -43,6 +50,14 @@ export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, 
     <p className="inspector-description">{node.data.description}</p>
     <div className="explain-action"><button className="button button-quiet compact" disabled={!canExplain || explaining} title={canExplain ? 'Explain this block and its current values' : 'Configure an LLM provider on the API server to enable explanations'} onClick={onExplain}>{explaining ? <LoaderCircle className="spin" size={13} /> : <CircleHelp size={13} />}{explaining ? 'Explaining' : 'Explain with AI'}</button>{!canExplain && <small>LLM unavailable</small>}</div>
     {explanation && <section className="node-explanation" aria-label="AI node explanation"><p>{explanation.explanation}</p>{explanation.parameterNotes.length > 0 && <div className="explanation-notes">{explanation.parameterNotes.map((note) => <div key={note.parameter}><strong>{note.parameter.replaceAll('_', ' ')}</strong><span>{note.note}</span></div>)}</div>}{explanation.caveats.length > 0 && <ul>{explanation.caveats.map((caveat, index) => <li key={`${index}-${caveat}`}>{caveat}</li>)}</ul>}{explanation.evidence.length > 0 && <div className="explanation-sources"><span>GROUNDED IN</span>{explanation.evidence.map((item) => <a key={item.recordId} href={item.sourceUrl} target="_blank" rel="noreferrer">{item.sourceTitle}<ExternalLink size={10} /></a>)}</div>}</section>}
+    {objectLink && showWith.length > 0 && <div className="show-with" role="group" aria-label="Show this block">
+      <span>Not in the video yet. Show it with</span>
+      {showWith.map((animation) => {
+        const port = compatiblePort(animation, objectLink);
+        return port && <button key={animation.id} type="button" className="button button-outline compact" title={`Add ${animation.name}, connect it and put it on the timeline`}
+          onClick={() => addConnectedNode(animation, { x: node.position.x + 270, y: node.position.y }, { nodeId: node.id, handleId: objectLink.handleId, handleType: 'source', portId: port.id, select: false })}>{animation.name}</button>;
+      })}
+    </div>}
     <div className="form-section-label parameters-heading"><span>PARAMETERS</span>
       {groups.length > 0 && <label className="help-toggle"><input type="checkbox" checked={showHelp} onChange={(event) => toggleHelp(event.target.checked)} />Show help</label>}</div>
     <div ref={parameterList}>

@@ -33,6 +33,8 @@ type StudioState = {
   pasteNodes: () => void;
   duplicateNodes: (ids: string[]) => void;
   addNode: (component: ComponentDefinition, position: { x: number; y: number }) => string;
+  /** Add a block already wired to one end of an existing block, as a single undo step. */
+  addConnectedNode: (component: ComponentDefinition, position: { x: number; y: number }, link: NodeLink) => string;
   updateParameter: (nodeId: string, name: string, value: unknown) => void;
   connect: (connection: Connection) => void;
   removeNodes: (ids: string[], edgeIds?: string[]) => void;
@@ -41,6 +43,15 @@ type StudioState = {
   applyGeneratedGraph: (graph: ProjectDocument['graph'], timeline: TimelineEvent[], scene?: SceneConfig) => void;
   insertGraphTemplate: (graph: ProjectGraph, timeline: TimelineEvent[]) => string | null;
   selectScene: (sceneId: string) => void;
+};
+
+export type NodeLink = {
+  /** The existing block and the handle the wire starts from. */
+  nodeId: string; handleId: string; handleType: 'source' | 'target';
+  /** The port of the new block that takes the other end. */
+  portId: string;
+  /** Select the new block (default) or keep the current selection. */
+  select?: boolean;
 };
 
 type GraphSnapshot = {
@@ -55,6 +66,20 @@ type GraphClipboard = Pick<GraphSnapshot, 'nodes' | 'edges' | 'timeline'>;
 const HISTORY_LIMIT = 100;
 
 const defaultScene: SceneConfig = { background: '#101722', quality: 'preview', frameRate: 30, frameWidth: 14.222, frameHeight: 8 };
+
+function nodeDataFor(component: ComponentDefinition): StudioNodeData {
+  return {
+    componentId: component.id,
+    name: component.name,
+    category: component.category,
+    description: component.description,
+    kind: component.kind,
+    executionBehavior: component.executionBehavior,
+    parameters: Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
+    inputs: component.inputs,
+    outputs: component.outputs,
+  };
+}
 
 function makeTimelineEvent(nodeId: string, timeline: TimelineEvent[]): TimelineEvent {
   const end = timeline.reduce((latest, event) => Math.max(latest, event.start + event.duration), 0);
@@ -270,23 +295,28 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   addNode: (component, position) => {
     const id = nextNodeId();
-    const data: StudioNodeData = {
-      componentId: component.id,
-      name: component.name,
-      category: component.category,
-      description: component.description,
-      kind: component.kind,
-      executionBehavior: component.executionBehavior,
-      parameters: Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
-      inputs: component.inputs,
-      outputs: component.outputs,
-    };
-    const node: StudioNode = { id, type: 'studio', position, data, selected: true };
+    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: true };
     set((state) => {
       const nodes = [...state.nodes.map((entry) => ({ ...entry, selected: false })), node];
       const timeline = isTimelineAnimation(component)
         ? [...state.timeline, makeTimelineEvent(id, state.timeline)] : state.timeline;
       return { ...historyBeforeChange(state), nodes, timeline, selectedNodeId: id, dirty: true };
+    });
+    return id;
+  },
+  addConnectedNode: (component, position, link) => {
+    const id = nextNodeId();
+    const select = link.select ?? true;
+    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: select };
+    set((state) => {
+      const nodes = [...(select ? state.nodes.map((entry) => ({ ...entry, selected: false })) : state.nodes), node];
+      const connection = link.handleType === 'source'
+        ? { source: link.nodeId, sourceHandle: link.handleId, target: id, targetHandle: link.portId }
+        : { source: id, sourceHandle: link.portId, target: link.nodeId, targetHandle: link.handleId };
+      const edges = addEdge({ ...connection, id: crypto.randomUUID(), type: 'smoothstep', animated: true }, state.edges);
+      const scheduled = isTimelineAnimation(component) ? [...state.timeline, makeTimelineEvent(id, state.timeline)] : state.timeline;
+      const timeline = regroupTimeline({ ...state, timeline: scheduled }, nodes, edges);
+      return { ...historyBeforeChange(state), nodes, edges, timeline, selectedNodeId: select ? id : state.selectedNodeId, dirty: true };
     });
     return id;
   },

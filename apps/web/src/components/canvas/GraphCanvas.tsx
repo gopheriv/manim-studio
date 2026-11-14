@@ -1,11 +1,13 @@
-import { useCallback, type DragEvent } from 'react';
-import { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, useReactFlow, type Connection, type EdgeChange, type NodeChange } from '@xyflow/react';
+import { useCallback, useState, type DragEvent } from 'react';
+import { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, useReactFlow, type Connection, type EdgeChange, type FinalConnectionState, type NodeChange } from '@xyflow/react';
 import { Plus } from 'lucide-react';
 import StudioNodeView from './StudioNodeView';
 import { useStudio } from '../../store';
 import type { ComponentDefinition, StudioEdge, StudioNode } from '../../types';
 import { animationGroupOwners, isAnimationGroupInput, isPortConnectionCompatible } from '../../connectionValidation';
 import { accentColor } from '../../blockVisuals';
+import { pendingLinkFor, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
+import { ConnectMenu } from './ConnectMenu';
 
 export const nodeTypes = { studio: StudioNodeView };
 
@@ -17,6 +19,8 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
   const connect = useStudio((state) => state.connect);
   const addNode = useStudio((state) => state.addNode);
   const beginHistory = useStudio((state) => state.beginHistory);
+  const addConnectedNode = useStudio((state) => state.addConnectedNode);
+  const [connectMenu, setConnectMenu] = useState<{ pending: PendingLink; left: number; top: number; position: { x: number; y: number } } | null>(null);
   const { screenToFlowPosition } = useReactFlow();
 
   // Deletions arrive through onDelete as one batch, so a node and its connections
@@ -57,6 +61,27 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
     return true;
   }, [edges, nodes]);
 
+  // A wire released over empty canvas offers the blocks that could take its other end.
+  const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+    const target = event.target as Element | null;
+    if (state.isValid || !state.fromHandle || !target?.classList.contains('react-flow__pane')) return;
+    const pending = pendingLinkFor(useStudio.getState().nodes.find((node) => node.id === state.fromHandle?.nodeId), state.fromHandle.id, state.fromHandle.type);
+    const bounds = canvasRef.current?.getBoundingClientRect();
+    if (!pending || !bounds) return;
+    const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+    // New blocks are about 200 px wide: one added for an input sits to the left of the drop point.
+    const position = screenToFlowPosition({ x: point.clientX - (pending.handleType === 'target' ? 200 : 0), y: point.clientY - 40 });
+    setConnectMenu({ pending, position, left: Math.min(point.clientX - bounds.left, bounds.width - 236), top: Math.min(point.clientY - bounds.top, bounds.height - 250) });
+  }, [canvasRef, screenToFlowPosition]);
+
+  const pickSuggestion = useCallback((suggestion: BlockSuggestion) => {
+    if (!connectMenu) return;
+    const { pending, position } = connectMenu;
+    addConnectedNode(suggestion.component, position, { nodeId: pending.nodeId, handleId: pending.handleId, handleType: pending.handleType, portId: suggestion.port.id });
+    setConnectMenu(null);
+  }, [addConnectedNode, connectMenu]);
+  const closeConnectMenu = useCallback(() => setConnectMenu(null), []);
+
   const onDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     const id = event.dataTransfer.getData('application/manim-component');
@@ -67,7 +92,7 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
 
   return <div className="flow-canvas" ref={canvasRef} onDrop={onDrop} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}>
     <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onDelete={onDelete}
-      onConnect={connect} isValidConnection={isValidConnection} onNodeDragStart={beginHistory} onNodeClick={(_, node) => onSelect(node.id)}
+      onConnect={connect} onConnectEnd={onConnectEnd} isValidConnection={isValidConnection} onNodeDragStart={beginHistory} onNodeClick={(_, node) => onSelect(node.id)}
       onPaneClick={() => onSelect(null)} onSelectionChange={({ nodes: selected }) => onSelect(selected[0]?.id ?? null)}
       fitView fitViewOptions={{ padding: 0.24 }} minZoom={0.2} maxZoom={1.7} deleteKeyCode={['Backspace', 'Delete']}
       defaultEdgeOptions={{ type: 'smoothstep', animated: true }} connectionLineStyle={{ stroke: '#63d6c7', strokeWidth: 2 }}>
@@ -76,5 +101,7 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
       <Controls position="bottom-left" showInteractive={false} />
       {nodes.length === 0 && <div className="canvas-empty"><div className="canvas-empty-mark"><Plus size={18} /></div><strong>Start with a component</strong><span>Drag one from the library or click a block to add it.</span></div>}
     </ReactFlow>
+    {connectMenu && <ConnectMenu components={components} pending={connectMenu.pending} left={connectMenu.left} top={connectMenu.top}
+      onPick={pickSuggestion} onClose={closeConnectMenu} />}
   </div>;
 }
