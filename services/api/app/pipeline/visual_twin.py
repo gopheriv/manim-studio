@@ -31,8 +31,11 @@ INTRODUCERS = {"create", "write", "fade_in", "grow"} | MOTION_INTRODUCERS
 REMOVERS = {"fade_out", "uncreate"}
 TRANSFORMS = {"transform", "replacement_transform", "transform_matching_tex"} | MOTION_TARGETS
 TEXT_KINDS = {"text", "formula", "math_terms", "text_bullet_list", "text_title", "text_callout"}
+# Labels positioned from another object: (anchor input handle, default gap). They follow the anchor until shown.
+ANCHORED_LABELS = {"text_point_label": ("point", 0.25), "text_coordinate_label": ("axes", 0.12)}
 NON_VISUAL_KINDS = {"scalar_tracker"} | set(ANALYTIC_PATH_KINDS)
-ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale", "x_length", "y_length")
+ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale", "x_length", "y_length",
+              "direction", "buff")
 
 
 class TwinFinding(StrictModel):
@@ -145,6 +148,27 @@ def _text_box(kind: str, p: dict[str, Any]) -> Bounds:
     return _box(_num(p.get("x")), _num(p.get("y")), width, height)
 
 
+def _label_size(text: str) -> tuple[float, float]:
+    """Manim Text at its default size, measured: about 0.3 units per character and 0.6 units tall."""
+    return 0.3 * max(len(text), 1), 0.6
+
+
+def _beside(anchor: Bounds, direction: str, buff: float, width: float, height: float) -> Bounds:
+    left, bottom, right, top = anchor
+    cx, cy = (left + right) / 2, (bottom + top) / 2
+    if direction == "up":
+        return _box(cx, top + buff + height / 2, width, height)
+    if direction == "left":
+        return _box(left - buff - width / 2, cy, width, height)
+    if direction == "right":
+        return _box(right + buff + width / 2, cy, width, height)
+    return _box(cx, bottom - buff - height / 2, width, height)
+
+
+def _union(first: Bounds, second: Bounds) -> Bounds:
+    return min(first[0], second[0]), min(first[1], second[1]), max(first[2], second[2]), max(first[3], second[3])
+
+
 def _axes_box(p: dict[str, Any]) -> Bounds:
     return _box(_num(p.get("x")), _num(p.get("y")), _num(p.get("x_length"), 10), _num(p.get("y_length"), 6))
 
@@ -231,8 +255,14 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
 
     gaps: list[TwinGap] = []
     objects: dict[str, _Object] = {}
+    anchored: dict[str, str] = {}
     for node_id, kind in kinds.items():
         if behaviors[node_id] != "object" or kind in NON_VISUAL_KINDS:
+            continue
+        if kind in ANCHORED_LABELS and (anchor_id := source(node_id, ANCHORED_LABELS[kind][0])):
+            # Placed once the anchor's position at the label's first appearance is known (below).
+            anchored[node_id] = anchor_id
+            objects[node_id] = _Object(node_id, kind, names[node_id], (0.0, 0.0, 0.0, 0.0), True)
             continue
         axes_id = source(node_id, "axes")
         axes = _axes_box(params[axes_id]) if axes_id and kinds.get(axes_id) in {"axes", "number_plane"} else None
@@ -282,6 +312,33 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
             consumed = any(window.kind in TRANSFORMS and source(window.node_id, "target") == node_id for window in windows)
             if not consumed:
                 obj.appear = 0.0  # used without an introducer: the compiler adds it at the start
+
+    def place(node_id: str, depth: int = 0) -> bool:
+        """Position an anchored label beside its anchor as it is when the label first appears."""
+        anchor = objects.get(anchored[node_id])
+        if anchor is None or depth > 8 or (anchor.node_id in anchored and not place(anchor.node_id, depth + 1)):
+            return False
+        p, kind, label = params[node_id], kinds[node_id], objects[node_id]
+        moment = label.appear if label.appear is not None else 0.0
+        width, height = _label_size(str(p.get("label", "")))
+        default_gap = ANCHORED_LABELS[kind][1]
+        if kind == "text_point_label":
+            label.base = _beside(anchor.bounds_at(moment), str(p.get("direction", "right")), _num(p.get("buff"), default_gap), width, height)
+        else:
+            axes = params[anchor.node_id]
+            left, bottom, right, top = anchor.bounds_at(moment)
+            x_min, x_max = _num(axes.get("x_min"), -5), _num(axes.get("x_max"), 5)
+            y_min, y_max = _num(axes.get("y_min"), -3), _num(axes.get("y_max"), 3)
+            px = (left + right) / 2 + (_num(p.get("x")) - (x_min + x_max) / 2) * (right - left) / max(x_max - x_min, 1e-9)
+            py = (bottom + top) / 2 + (_num(p.get("y")) - (y_min + y_max) / 2) * (top - bottom) / max(y_max - y_min, 1e-9)
+            dot = _box(px, py, 0.16, 0.16)
+            label.base = _union(dot, _beside(dot, str(p.get("direction", "up")), default_gap, width, height))
+        return True
+
+    for node_id in anchored:
+        if node_id in objects and not place(node_id):
+            del objects[node_id]
+            gaps.append(TwinGap(nodeId=node_id, reason=f"{names[node_id]}: its anchor needs a rendered frame."))
 
     frame_width, frame_height = _frame(ir)
     half_w, half_h = frame_width / 2, frame_height / 2

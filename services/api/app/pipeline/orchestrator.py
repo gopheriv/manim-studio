@@ -51,7 +51,8 @@ def _reraise_stop(error: Exception) -> None:
     if isinstance(error, HTTPException) and error.status_code in STOPPING:
         raise error
 VISION_LAYOUT_TYPES = {"clipping", "unreadable_label", "overlap", "layout"}
-ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale", "x_length", "y_length")
+ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale", "x_length", "y_length",
+              "direction", "buff")
 
 
 class PipelineRequest(GraphRequest):

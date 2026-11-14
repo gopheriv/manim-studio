@@ -112,3 +112,49 @@ def test_transform_targets_are_not_reported_as_never_shown():
                      {"id": "t", "source": "after", "target": "morph", "sourceHandle": "object", "targetHandle": "target"}],
                     [{"nodeId": "w1", "start": 0, "duration": 1}, {"nodeId": "morph", "start": 1, "duration": 1}])
     assert not [item for item in twin(request).findings if item.code == "twin.never_visible"]
+
+
+def test_coordinate_label_follows_axes_moved_before_it_appears():
+    # (1, 1) on these axes is scene (0.75, -0.5) before the move and (-2.75, -0.3) after it. A note placed just
+    # right of the moved point is overlapped only if the label followed the axes.
+    def build(shift_x):
+        w, e = write("w_note", "note")
+        return scene([
+            {"id": "axes", "componentId": "geometry.axes",
+             "parameters": {"x_min": -1.5, "x_max": 2, "y_min": -1.5, "y_max": 4.5, "x_length": 3.5, "y_length": 6}},
+            {"id": "draw", "componentId": "animation.create"},
+            {"id": "move", "componentId": "animation.shift", "parameters": {"x": shift_x, "y": 0.2}},
+            {"id": "mark", "componentId": "typography.coordinate_label", "parameters": {"x": 1, "y": 1, "label": "(1, 1)", "direction": "right"}},
+            {"id": "show", "componentId": "animation.write"},
+            text("note", x=-1.6, y=-0.3, value="here"), w,
+        ], [
+            {"id": "a", "source": "axes", "target": "draw"}, {"id": "b", "source": "axes", "target": "move"},
+            {"id": "c", "source": "axes", "target": "mark", "targetHandle": "axes"}, {"id": "d", "source": "mark", "target": "show"}, e,
+        ], [{"nodeId": "draw", "start": 0, "duration": 1}, {"nodeId": "move", "start": 1, "duration": 1},
+            {"nodeId": "w_note", "start": 1.5, "duration": 0.5}, {"nodeId": "show", "start": 2, "duration": 1}])
+
+    def overlapped(shift_x):
+        return any(item.code == "twin.overlap" and {item.node_id, item.related_node_id} == {"mark", "note"}
+                   for item in twin(build(shift_x)).findings)
+
+    assert overlapped(-3.5)
+    assert not overlapped(0)
+
+
+def test_point_labels_stacked_under_a_formula_are_caught_and_adjustable():
+    formula = {"id": "formula", "componentId": "typography.formula", "parameters": {"tex": "f(x)=x^2", "x": 4, "y": 2}}
+    w1, e1 = write("w1", "formula")
+    first = {"id": "first", "componentId": "typography.point_label", "parameters": {"label": "f'(x) = 2x", "direction": "down", "buff": 0.1}}
+    second = {"id": "second", "componentId": "typography.point_label", "parameters": {"label": "(1, 1)", "direction": "down", "buff": 0.1}}
+    w2, e2 = write("w2", "first")
+    w3, e3 = write("w3", "second")
+    request = scene([formula, w1, first, second, w2, w3],
+                    [e1, e2, e3, {"id": "p1", "source": "formula", "target": "first", "targetHandle": "point"},
+                     {"id": "p2", "source": "formula", "target": "second", "targetHandle": "point"}],
+                    [{"nodeId": "w1", "start": 0, "duration": 1}, {"nodeId": "w2", "start": 1, "duration": 1},
+                     {"nodeId": "w3", "start": 2, "duration": 1}])
+    report = twin(request)
+    overlap = [item for item in report.findings if item.code == "twin.overlap" and item.severity == "error"]
+    assert overlap and overlap[0].node_id == "second" and overlap[0].related_node_id == "first"
+    issue = next(item for item in to_issues(report, request) if item.node_id == "second")
+    assert set(issue.parameters) == {"direction", "buff"}
