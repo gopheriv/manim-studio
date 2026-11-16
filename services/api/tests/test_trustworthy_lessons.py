@@ -166,8 +166,25 @@ def test_each_claim_reports_its_own_outcome_and_check():
 def test_a_check_with_another_name_is_linked_by_the_kind_of_claim_it_can_test():
     by_id = claims(run(LessonTools(check_id="slope_check")))
     assert by_id["slope_c1"]["checkNodeId"] == "slope_check" and by_id["slope_c1"]["outcome"] == "verified"
-    # An "other" claim could also be tested by it, but the check is used once, by the first claim that fits.
-    assert by_id["slope_c2"]["checkNodeId"] is None
+    # A claim of kind "other" is credited to a check only by name.
+    assert by_id["slope_c2"]["checkNodeId"] is None and "ambiguousChecks" not in by_id["slope_c2"]
+
+
+def test_a_check_that_could_test_two_claims_is_credited_to_neither():
+    # From a live run: an unnamed tangent check at x = 1 was credited to "for every x, f'(x) = 2x" by kind, while the
+    # claim it tests, "f'(1) = 2", was reported unsupported. Now an ambiguous check is credited to no claim.
+    lesson = copy.deepcopy(LESSON)
+    lesson["beats"][1]["claims"] = [{"kind": "derivative", "statement": "For every real x, f'(x) = 2x"},
+                                    {"kind": "derivative", "statement": "f'(1) = 2"}]
+    by_id = claims(run(LessonTools(check_id="slope_check", storyboard=lesson)))
+    for claim_id in ("slope_c1", "slope_c2"):
+        assert by_id[claim_id]["checkNodeId"] is None and by_id[claim_id]["outcome"] == "unsupported"
+        assert by_id[claim_id]["ambiguousChecks"] == ["slope_check"]
+        assert "slope_check could test this claim or another" in by_id[claim_id]["detail"]
+        assert f"check_{claim_id}" in by_id[claim_id]["detail"]
+    # Named for one of them, the same check is credited to that claim only.
+    by_id = claims(run(LessonTools(check_id="check_slope_c2", storyboard=lesson)))
+    assert by_id["slope_c2"]["outcome"] == "verified" and by_id["slope_c1"]["outcome"] == "unsupported"
 
 
 def test_a_claim_whose_check_failed_is_disproved_even_when_the_rebuilt_beat_drops_the_check():

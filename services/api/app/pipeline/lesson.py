@@ -23,7 +23,7 @@ ClaimOutcome = Literal["verified", "disproved", "unsupported", "skipped"]
 OUTCOMES: tuple[ClaimOutcome, ...] = ("verified", "disproved", "unsupported", "skipped")
 _EXPRESSION = "control.verify_expression"
 
-# Verification blocks that can test a claim of each kind. A claim of kind "other" can be tested by any of them.
+# Verification blocks that can test a claim of each kind. A claim of kind "other" is credited to a check only by name.
 CHECKS_BY_KIND: dict[str, frozenset[str]] = {
     "derivative": frozenset({_EXPRESSION, "control.verify_tangent"}),
     "integral": frozenset({_EXPRESSION}),
@@ -43,7 +43,7 @@ def _named_for(node_id: str, claim_id: str | None) -> bool:
 
 
 def _can_test(component_id: str, kind: str) -> bool:
-    return component_id.startswith("control.verify") and (kind == "other" or component_id in CHECKS_BY_KIND.get(kind, ()))
+    return component_id in CHECKS_BY_KIND.get(kind, ())
 
 
 def initial_claims(beat: StoryboardBeat) -> list[dict[str, Any]]:
@@ -52,22 +52,30 @@ def initial_claims(beat: StoryboardBeat) -> list[dict[str, Any]]:
 
 
 def link_claims(beat: StoryboardBeat, claims: list[dict[str, Any]], new_nodes: list[GraphNode]) -> None:
-    """Link each claim to the verification block added for it: by the requested node ID first, then by kind."""
+    """Link each claim to the verification block added for it.
+
+    By the requested node ID first. Otherwise only by an unambiguous match of kind: the block is the only remaining check
+    that can test the claim, and the claim is the only remaining claim the block can test. When a check could test two
+    claims (say a tangent check at x = 1 and the claims "f'(x) = 2x" and "f'(1) = 2"), it is credited to neither, so a
+    claim is never reported as verified by a check that tests another claim. Such claims note the checks in question.
+    """
     checks = [node for node in new_nodes if node.component_id.startswith("control.verify")]
     used: set[str] = set()
     for claim in claims:
         claim["checkNodeId"] = None
+        claim.pop("ambiguousChecks", None)
         match = next((node for node in checks if node.id not in used and _named_for(node.id, claim["id"])), None)
         if match is not None:
             claim["checkNodeId"] = match.id
             used.add(match.id)
-    for claim in claims:
-        if claim["checkNodeId"] is not None:
-            continue
-        match = next((node for node in checks if node.id not in used and _can_test(node.component_id, claim["kind"])), None)
-        if match is not None:
-            claim["checkNodeId"] = match.id
-            used.add(match.id)
+    open_claims = [claim for claim in claims if claim["checkNodeId"] is None]
+    open_checks = [node for node in checks if node.id not in used]
+    for claim in open_claims:
+        fits = [node for node in open_checks if _can_test(node.component_id, claim["kind"])]
+        if len(fits) == 1 and sum(_can_test(fits[0].component_id, other["kind"]) for other in open_claims) == 1:
+            claim["checkNodeId"] = fits[0].id
+        elif fits:
+            claim["ambiguousChecks"] = [node.id for node in fits]
 
 
 def record_rejected_checks(beat: StoryboardBeat, claims: list[dict[str, Any]], detail: Any,
@@ -122,6 +130,11 @@ def settle_claims(storyboard: MathStoryboard, beats: list[dict[str, Any]], findi
             elif finding is not None:
                 claim["outcome"] = "unsupported"
                 claim["detail"] = f"The check could not decide ({finding.status}): {finding.message}"[:300]
+            elif claim.get("ambiguousChecks"):
+                claim["outcome"] = "unsupported"
+                claim["detail"] = (f"Not credited: {', '.join(claim['ambiguousChecks'])} could test this claim or another "
+                                   f"claim of the beat, and only a check named {check_node_id(claim['id'])} is credited "
+                                   "when that is unclear.")[:300]
             else:
                 claim["outcome"] = "unsupported"
                 claim["detail"] = "No verification block in the scene tests this claim."

@@ -134,7 +134,8 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]
     lines += [f"* {action.verb} {', '.join(action.targets)}: {action.description}" for action in beat.actions]
     if beat.claims:
-        lines.append("Verify each claim with a verification block where one fits, using the node ID given for it:")
+        lines.append("Verify each claim with its own verification block where one fits. Give that block exactly the node ID "
+                     "listed, or the check is not credited to the claim:")
         lines += [f"- {check_node_id(claim.id or '')}: {claim.kind}: {claim.statement}" for claim in beat.claims]
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     text = "\n".join(lines)

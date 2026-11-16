@@ -440,6 +440,7 @@ export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' 
 
 export type PipelineClaim = {
   id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
+  ambiguousChecks?: string[];
 };
 
 export type LessonProblem =
