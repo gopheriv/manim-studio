@@ -1174,7 +1174,18 @@ function StudioWorkspace() {
     setPipelineApplied(false);
     setDockTab('AI Search');
     try {
-      const run = await api.startPipeline(snapshot, prompt);
+      // One ID for every attempt: a retry after a dropped connection or a server hiccup finds the same run.
+      const runId = crypto.randomUUID();
+      let run: PipelineRun | undefined;
+      for (let attempt = 0; run === undefined; attempt += 1) {
+        try {
+          run = await api.startPipeline(snapshot, prompt, runId);
+        } catch (error) {
+          const transient = !(error instanceof ApiError) || [502, 503, 504].includes(error.status ?? 0);
+          if (!transient || attempt >= 2) throw error;
+          await new Promise((resolve) => window.setTimeout(resolve, 800 * (attempt + 1)));
+        }
+      }
       rememberProposalRun(recovery, run.id);
       setPipelineRun(run);
       setPipelineWatch({ id: run.id, identity, recovery });

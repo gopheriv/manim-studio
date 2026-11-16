@@ -137,7 +137,8 @@ export const api = {
   applyGraphPatch: (scene: EditorSceneRequest, patch: GraphPatch, proposalRunId?: string) => request<GraphPatchResult>('/api/graph-patches/apply', { method: 'POST', body: JSON.stringify({ ...scene, patch, proposalRunId }) }),
   commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch, proposalRunId?: string) => request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt, patch, proposalRunId }) }),
   sceneRevisions: (projectId: string, sceneId: string) => request<ScenePatchRevision[]>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`),
-  startPipeline: (scene: EditorSceneRequest, prompt: string) => request<PipelineRun>('/api/ai/pipeline-runs', { method: 'POST', body: JSON.stringify({ ...scene, prompt }) }),
+  // runId makes the start idempotent: retrying with the same ID returns the same run instead of starting another.
+  startPipeline: (scene: EditorSceneRequest, prompt: string, runId: string) => request<PipelineRun>('/api/ai/pipeline-runs', { method: 'POST', body: JSON.stringify({ ...scene, prompt, runId }) }),
   pipelineRun: (runId: string, signal?: AbortSignal) => request<PipelineRun>(`/api/ai/proposal-runs/${runId}`, { signal }),
   checkTwin: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig) => request<TwinReport>('/api/graphs/twin', { method: 'POST', body: JSON.stringify({ graph, timeline, scene }) }),
   checkModel: () => request<{ llmModel: string | null; llmModelPreferred: string | null; llmModelVerified: boolean | null; reasoningEffort: string | null; source: string; detail: string }>('/api/ai/model'),

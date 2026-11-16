@@ -26,13 +26,15 @@ createServer(async (request, response) => {
     if (format === 'manim_math_storyboard') {
       // The AI pipeline plans a two-beat storyboard; each beat is lowered by the graph generator below.
       const { request: prompt } = JSON.parse(body.input[1].content);
-      const beat = (id, title, description) => ({
+      const beat = (id, title, description, claims = []) => ({
         id, title, narration: `${title} for: ${prompt}`.slice(0, 380), durationSeconds: 1,
         objects: [{ id: `${id}_shape`, role: 'shape', description, componentHint: null, region: 'center' }],
-        actions: [{ verb: 'introduce', targets: [`${id}_shape`], description: `Create ${description}` }], claims: [],
+        actions: [{ verb: 'introduce', targets: [`${id}_shape`], description: `Create ${description}` }], claims,
       });
       const storyboard = { schemaVersion: 'm2m.msir.v1', title: 'Fixture storyboard', learningGoal: 'See a circle drawn twice.',
-        audience: 'Test', beats: [beat('first', 'Draw a circle', 'a circle'), beat('second', 'Draw another circle', 'a second circle')] };
+        audience: 'Test', beats: [beat('first', 'Draw a circle', 'a circle'), beat('second', 'Draw another circle', 'a second circle',
+          // The fixture generator adds no check block, so the editor must report this claim as not checked.
+          [{ kind: 'other', statement: 'Both circles have the same radius' }])] };
       response.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(storyboard), usage: { input_tokens: 800, output_tokens: 120 } }));
       return;
     }

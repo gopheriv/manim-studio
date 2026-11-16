@@ -21,6 +21,13 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
   await expect(panel).toContainText('VISUAL TWIN · passed');
   await expect(panel).toContainText('PREVIEW · succeeded');
   await expect(panel).toContainText('VISION · clear · fixture-proposal');
+  // The lesson status and each claim's own outcome: nothing checks the fixture's claim, so it is not reported as verified.
+  const lesson = panel.getByRole('status', { name: 'Lesson status' });
+  await expect(lesson).toContainText('Complete lesson');
+  await expect(lesson).toContainText('0 verified · 0 disproved · 1 not checked');
+  const claims = panel.getByRole('list', { name: 'Claims in Draw another circle' });
+  await expect(claims.getByRole('listitem')).toHaveText(/Both circles have the same radius\s*not checked/);
+  await expect(panel).not.toContainText('verified claim');
   await expect(review.getByRole('list', { name: 'Proposed edits' }).getByRole('listitem')).not.toHaveCount(0);
 
   await review.getByRole('button', { name: 'Apply proposal' }).click();

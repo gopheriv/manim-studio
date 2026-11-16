@@ -1,5 +1,5 @@
 import { AlertCircle, Check, CircleDashed, LoaderCircle, X } from 'lucide-react';
-import type { PipelineRun, PipelineStage, TwinFinding } from '../../types';
+import type { ClaimOutcome, LessonProblem, PipelineClaim, PipelineRun, PipelineStage, TwinFinding } from '../../types';
 
 const STAGES: { id: PipelineStage; label: string }[] = [
   { id: 'storyboarding', label: 'Storyboard' },
@@ -21,6 +21,22 @@ function stageState(run: PipelineRun, index: number): 'done' | 'active' | 'pendi
   if (index < current) return 'done';
   if (index > current) return 'pending';
   return isPipelineActive(run.status) ? 'active' : 'failed';
+}
+
+const CLAIM_LABEL: Record<ClaimOutcome, string> = {
+  verified: 'verified', disproved: 'disproved', unsupported: 'not checked', skipped: 'skipped', pending: 'pending',
+};
+const CLAIM_MARK: Record<ClaimOutcome, string> = { verified: '✓', disproved: '✕', unsupported: '?', skipped: '–', pending: '…' };
+
+function problemText(problem: LessonProblem): string {
+  if (problem.kind === 'beat_dropped') return `Beat “${problem.title}” was not built: ${problem.detail}`;
+  if (problem.kind === 'check_failed') return `Check failed${problem.statement ? ` for “${problem.statement}”` : ''}: ${problem.detail}`;
+  return problem.detail;
+}
+
+function stopMessage(run: PipelineRun): string {
+  if (run.status === 'budget_exhausted') return run.failureStatus === 408 ? 'The run timed out.' : 'The run used its model budget.';
+  return run.status === 'cancelled' ? 'The run was cancelled.' : 'The run stopped.';
 }
 
 function formatSeconds(milliseconds: number): string {
@@ -59,16 +75,31 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
       })}
     </ol>
     {failed && <p className="pipeline-error" role="alert">
-      {run.status === 'budget_exhausted' ? 'The run used its model budget.' : run.status === 'cancelled' ? 'The run was cancelled.' : 'The run stopped.'}
+      {stopMessage(run)}
       {pipeline?.error ? ` ${pipeline.error}` : ''}
     </p>}
+    {pipeline?.lesson && <div className={`pipeline-lesson lesson-${pipeline.lesson.status}`} role="status" aria-label="Lesson status">
+      <strong>{pipeline.lesson.status === 'complete' ? 'Complete lesson' : 'Partial lesson'}</strong>
+      <small>{pipeline.lesson.claims.verified} verified · {pipeline.lesson.claims.disproved} disproved · {pipeline.lesson.claims.unsupported} not checked{pipeline.lesson.claims.skipped ? ` · ${pipeline.lesson.claims.skipped} skipped` : ''}</small>
+      {pipeline.lesson.problems.length > 0 && <ul>{pipeline.lesson.problems.map((problem, index) => <li key={index} data-problem={problem.kind}>{problemText(problem)}</li>)}</ul>}
+    </div>}
     {storyboard && <div className="pipeline-section">
       <div className="pipeline-section-title">STORYBOARD · {storyboard.learningGoal}</div>
       <ol className="pipeline-beats">{storyboard.beats.map((beat) => {
         const status = beatStatus.get(beat.id);
+        const claims: PipelineClaim[] = status?.claims ?? beat.claims.map((claim) => ({
+          id: claim.id ?? claim.statement, kind: claim.kind, statement: claim.statement, checkNodeId: null, outcome: 'pending', detail: null,
+        }));
         return <li key={beat.id} className={`pipeline-beat beat-${status?.status ?? 'pending'}`}>
-          <strong>{beat.title}</strong> <small>{beat.durationSeconds}s{status?.verifies ? ' · verified claim' : ''}{status?.status === 'failed' ? ' · not built' : ''}</small>
+          <strong>{beat.title}</strong> <small>{beat.durationSeconds}s{status?.status === 'failed' ? ' · not built' : ''}</small>
           <p>{beat.narration}</p>
+          {claims.length > 0 && <ul className="pipeline-claims" aria-label={`Claims in ${beat.title}`}>{claims.map((claim) => <li key={claim.id} className={`pipeline-claim claim-${claim.outcome}`} title={claim.detail ?? undefined}>
+            <span className="claim-mark" aria-hidden="true">{CLAIM_MARK[claim.outcome]}</span>
+            <span className="claim-statement">{claim.statement}</span>
+            {claim.checkNodeId
+              ? <button type="button" className="text-button claim-outcome" onClick={() => onFocusNode(claim.checkNodeId!, claim.detail ?? claim.statement)}>{CLAIM_LABEL[claim.outcome]}</button>
+              : <small className="claim-outcome">{CLAIM_LABEL[claim.outcome]}</small>}
+          </li>)}</ul>}
         </li>;
       })}</ol>
     </div>}
@@ -85,6 +116,12 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
       <div className="pipeline-section-title">TARGETED REPAIRS</div>
       <ul className="pipeline-findings">{pipeline!.repairs.map((repair, index) => <li key={index}>
         <span>{repair.outcome === 'applied' ? '✓' : '✕'} {repair.stage}: {repair.summary ?? repair.detail ?? repair.issues[0]}</span>
+      </li>)}</ul>
+    </div>}
+    {(pipeline?.repairChecks?.length ?? 0) > 0 && <div className="pipeline-section">
+      <div className="pipeline-section-title">REPAIR RE-CHECK · on the confirming render</div>
+      <ul className="pipeline-findings">{pipeline!.repairChecks!.map((check, index) => <li key={index} className={`repair-check check-${check.outcome}`}>
+        <span>{check.outcome === 'fixed' ? '✓ fixed' : check.outcome === 'remains' ? '✕ still there' : '? not checked'} · {check.message}{check.detail ? ` — ${check.detail}` : ''}</span>
       </li>)}</ul>
     </div>}
     {pipeline?.preview && <div className="pipeline-section">
