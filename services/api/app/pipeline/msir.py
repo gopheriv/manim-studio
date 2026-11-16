@@ -19,6 +19,12 @@ Region = Literal["center", "left", "right", "top", "bottom", "top_left", "top_ri
 Verb = Literal["introduce", "transform", "highlight", "move", "trace", "remove", "wait"]
 ClaimKind = Literal["derivative", "integral", "limit", "equation", "identity", "matrix", "point", "physics", "other"]
 _ID = r"^[a-z][a-z0-9_]{0,39}$"
+_CLAIM_ID = r"^[a-z][a-z0-9_]{0,47}$"
+
+
+def check_node_id(claim_id: str) -> str:
+    """The node ID a beat is asked to give the verification block that tests a claim."""
+    return f"check_{claim_id}"
 
 
 class MSIRObject(StrictModel):
@@ -36,6 +42,8 @@ class MSIRAction(StrictModel):
 
 
 class MSIRClaim(StrictModel):
+    # Assigned by ``MathStoryboard.normalized`` (the model does not choose it): "<beat id>_c<n>", stable for the run.
+    id: str | None = Field(default=None, pattern=_CLAIM_ID)
     kind: ClaimKind
     statement: str = Field(min_length=1, max_length=240)
 
@@ -58,7 +66,7 @@ class MathStoryboard(StrictModel):
     beats: list[StoryboardBeat] = Field(min_length=1, max_length=6)
 
     def normalized(self) -> MathStoryboard:
-        """Drop component hints that are not registered and make beat/object ids unique."""
+        """Drop unregistered component hints, make beat ids unique and give every claim a stable id."""
         seen: set[str] = set()
         beats = []
         for index, beat in enumerate(self.beats):
@@ -66,7 +74,8 @@ class MathStoryboard(StrictModel):
             seen.add(beat_id)
             objects = [obj.model_copy(update={"component_hint": obj.component_hint if obj.component_hint in COMPONENT_BY_ID else None})
                        for obj in beat.objects]
-            beats.append(beat.model_copy(update={"id": beat_id, "objects": objects}))
+            claims = [claim.model_copy(update={"id": f"{beat_id}_c{number}"}) for number, claim in enumerate(beat.claims, 1)]
+            beats.append(beat.model_copy(update={"id": beat_id, "objects": objects, "claims": claims}))
         return self.model_copy(update={"beats": beats})
 
 
@@ -125,7 +134,9 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]
     lines += [f"* {action.verb} {', '.join(action.targets)}: {action.description}" for action in beat.actions]
     if beat.claims:
-        lines.append("Verify with a verification block where one fits: " + "; ".join(f"{claim.kind}: {claim.statement}" for claim in beat.claims))
+        lines.append("Verify each claim with its own verification block where one fits. Give that block exactly the node ID "
+                     "listed, or the check is not credited to the claim:")
+        lines += [f"- {check_node_id(claim.id or '')}: {claim.kind}: {claim.statement}" for claim in beat.claims]
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     text = "\n".join(lines)
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

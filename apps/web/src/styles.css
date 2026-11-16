@@ -635,6 +635,23 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .pipeline-beats { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
 .pipeline-beat p { margin: 2px 0 0; color: #9fb0bd; }
 .pipeline-beat.beat-failed strong { color: #ff9f94; }
+.pipeline-lesson { display: grid; gap: 3px; padding: 7px 9px; border-radius: 6px; border: 1px solid #2d5b4f; background: #11251f; }
+.pipeline-lesson strong { color: #8be3c9; font: 600 11px var(--display); }
+.pipeline-lesson.lesson-partial { border-color: #6b5326; background: #241d10; }
+.pipeline-lesson.lesson-partial strong { color: #f0c27a; }
+.pipeline-lesson small { color: #9fb0bd; }
+.pipeline-lesson ul { margin: 2px 0 0; padding-left: 16px; color: #e8d6b8; }
+.pipeline-claims { display: grid; gap: 2px; margin: 4px 0 0; padding: 0; list-style: none; }
+.pipeline-claim { display: flex; align-items: baseline; gap: 6px; font-size: 10px; }
+.claim-mark { width: 10px; flex: none; text-align: center; font-weight: 700; }
+.claim-statement { flex: 1; min-width: 0; color: #b9c7d2; overflow-wrap: anywhere; }
+.claim-outcome { flex: none; font: 9px var(--mono); }
+.claim-verified .claim-mark, .claim-verified .claim-outcome { color: #73d9b4; }
+.claim-disproved .claim-mark, .claim-disproved .claim-outcome { color: #ff9f94; }
+.claim-unsupported .claim-mark, .claim-unsupported .claim-outcome, .claim-skipped .claim-mark, .claim-skipped .claim-outcome,
+.claim-pending .claim-mark, .claim-pending .claim-outcome { color: #93a3b1; }
+.repair-check.check-fixed span { color: #8be3c9; }
+.repair-check.check-remains span { color: #ffb4a8; }
 .pipeline-findings { display: grid; gap: 2px; max-height: 120px; overflow: auto; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .pipeline-findings .text-button { text-align: left; font-size: 11px; }
 .pipeline-final { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid #243647; }

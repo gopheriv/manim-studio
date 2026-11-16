@@ -433,7 +433,30 @@ export type StoryboardBeat = {
   durationSeconds: number;
   objects: { id: string; role: string; description: string; componentHint: string | null; region: string }[];
   actions: { verb: string; targets: string[]; description: string }[];
-  claims: { kind: string; statement: string }[];
+  claims: { id: string | null; kind: string; statement: string }[];
+};
+
+export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' | 'pending';
+
+export type PipelineClaim = {
+  id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
+  ambiguousChecks?: string[];
+};
+
+export type LessonProblem =
+  | { kind: 'beat_dropped'; beatId: string; title: string; detail: string }
+  | { kind: 'check_failed'; beatId: string; claimId: string | null; statement: string | null; detail: string }
+  | { kind: 'preview_missing'; detail: string };
+
+export type LessonStatus = {
+  status: 'complete' | 'partial';
+  problems: LessonProblem[];
+  claims: Record<'verified' | 'disproved' | 'unsupported' | 'skipped', number>;
+};
+
+export type RepairCheck = {
+  source: 'visual' | 'vision'; nodeId: string | null; message: string; outcome: 'fixed' | 'remains' | 'unchecked';
+  detail: string | null;
 };
 
 export type PipelineStage = 'storyboarding' | 'lowering' | 'validating' | 'simulating' | 'rendering_preview' | 'inspecting';
@@ -442,7 +465,10 @@ export type PipelineState = {
   stage: PipelineStage;
   storyboard?: { title: string; learningGoal: string; audience: string; beats: StoryboardBeat[] };
   beats: { id: string; title: string; status: 'lowering' | 'lowered' | 'failed'; summary?: string; detail?: string;
-    nodeIds?: string[]; start?: number | null; end?: number | null; verifies?: boolean }[];
+    nodeIds?: string[]; start?: number | null; end?: number | null; claims?: PipelineClaim[]; checkFailures?: string[] }[];
+  renders?: string[];
+  lesson?: LessonStatus;
+  repairChecks?: RepairCheck[];
   twin?: TwinReport;
   twinHistory?: { round: number; passed: boolean; errors: number }[];
   autoFixes: string[];
