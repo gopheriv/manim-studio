@@ -181,6 +181,13 @@ def _tangent_claim(curve_id: str, line_id: str, at_x: float, definitions: dict[s
         message = "Connect an explicit Axes or Number Plane block to the Function Graph."
     elif not curve["x_min"] < at_x < curve["x_max"]:
         message = "Choose an x strictly inside the plotted interval."
+    elif definitions[line_id]["kind"] == "plot_tangent_at_x":
+        if next(iter(incoming.get((line_id, "graph"), [])), None) != curve_id:
+            message = "Connect the Tangent at x block to the same Function Graph that supplies the expression."
+        elif next(iter(incoming.get((line_id, "axes"), [])), None) != axes_id:
+            message = "Connect the Tangent at x block to the same axes as its Function Graph."
+        elif not curve["x_min"] < parameters[line_id]["at_x"] < curve["x_max"]:
+            message = "Place the tangent strictly inside the plotted interval."
     elif parameters[line_id]["start"] == parameters[line_id]["end"]:
         message = "The line segment needs distinct endpoints."
     if message:
@@ -189,9 +196,12 @@ def _tangent_claim(curve_id: str, line_id: str, at_x: float, definitions: dict[s
                            assumptions=["Authored geometry before timeline transforms"], message=message)
     axes = parameters[axes_id]
     line = parameters[line_id]
+    bounds = (axes["x_min"], axes["x_max"], axes["y_min"], axes["y_max"])
+    if definitions[line_id]["kind"] == "plot_tangent_at_x":
+        return TangentClaim(expression=curve["expression"], at_x=at_x, start=(0, 0), end=(0, 0), axes_bounds=bounds,
+                            axes_lengths=(axes["x_length"], axes["y_length"]), line_at_x=line["at_x"])
     return TangentClaim(expression=curve["expression"], at_x=at_x, start=tuple(line["start"]), end=tuple(line["end"]),
-                        axes_bounds=(axes["x_min"], axes["x_max"], axes["y_min"], axes["y_max"]),
-                        axes_lengths=(axes["x_length"], axes["y_length"]))
+                        axes_bounds=bounds, axes_lengths=(axes["x_length"], axes["y_length"]))
 
 
 def verify_scene_math(definitions: dict[str, dict[str, Any]], parameters: dict[str, dict[str, Any]],

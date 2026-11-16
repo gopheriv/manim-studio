@@ -279,6 +279,14 @@ def verify_tangent(claim: TangentClaim) -> MathFinding:
         if agreement is not True:
             return finding("unknown", "The one-sided slopes could not be proved equal.")
 
+        if claim.line_at_x is not None:
+            # Built through (x0, f(x0)) with slope f'(x0) on this graph; the claim holds exactly when x0 is the claimed x.
+            if _rational(claim.line_at_x) != point:
+                return finding("disproved", "The tangent is drawn at a different x than the claim.",
+                               counterexample=f"Tangent at x = {claim.line_at_x:g}")
+            return finding("verified", "The tangent is constructed on this graph at the claimed point with slope "
+                                       f"{sp.simplify(left)}, and the derivative is finite there.")
+
         x_min, x_max, y_min, y_max = map(_rational, claim.axes_bounds)
         width, height_units = map(_rational, claim.axes_lengths)
         sx, sy = width / (x_max - x_min), height_units / (y_max - y_min)

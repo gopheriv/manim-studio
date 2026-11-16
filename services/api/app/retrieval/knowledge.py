@@ -491,6 +491,10 @@ class KnowledgeIndex:
         if (set(_tokens(query)) & {"move", "shift", "translate", "raise", "transform", "morph"}
                 or any(item["kind"] in {"shift", "move_to", "transform"} for item in definitions)):
             companions.extend(("animation.shift", "animation.transform"))
+        has_axes = "geometry.axes" in existing or any(item["id"] == "geometry.axes" for item in definitions)
+        if has_axes and set(_tokens(query)) & {"point", "label", "mark", "coordinate", "coordinates", "contact"}:
+            # Anchored point labels stay on the axes when they move; hand-placed x/y labels do not.
+            companions.extend(("typography.coordinate_label", "typography.point_label"))
         return self._expand_results(ranked, 24, version, existing=existing, companions=tuple(companions), selected_only=True)
 
     def repair_evidence(self, component_ids: list[str], affected: dict[str, set[str]],

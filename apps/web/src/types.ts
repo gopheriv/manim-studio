@@ -373,3 +373,72 @@ export type ScenePatchRevision = {
   applied_at: string; patch: GraphPatch; scene: SceneDocument;
 };
 export type CommittedScenePatch = GraphPatchResult & { project: ProjectDocument; revision: ScenePatchRevision };
+
+export type TwinFinding = {
+  code: 'twin.offscreen' | 'twin.clipped' | 'twin.overlap' | 'twin.empty_frame' | 'twin.never_visible' | 'twin.too_small';
+  severity: 'error' | 'warning';
+  time: number;
+  nodeId: string | null;
+  relatedNodeId: string | null;
+  message: string;
+  resolution: string;
+  bounds: [number, number, number, number] | null;
+};
+
+export type TwinReport = {
+  version: 'm2m.twin.v1';
+  passed: boolean;
+  duration: number;
+  frameWidth: number;
+  frameHeight: number;
+  samples: number;
+  quantum: number;
+  estimatedNodes: number;
+  findings: TwinFinding[];
+  gaps: { nodeId: string; reason: string }[];
+};
+
+export type StoryboardBeat = {
+  id: string;
+  title: string;
+  narration: string;
+  durationSeconds: number;
+  objects: { id: string; role: string; description: string; componentHint: string | null; region: string }[];
+  actions: { verb: string; targets: string[]; description: string }[];
+  claims: { kind: string; statement: string }[];
+};
+
+export type PipelineStage = 'storyboarding' | 'lowering' | 'validating' | 'simulating' | 'rendering_preview' | 'inspecting';
+
+export type PipelineState = {
+  stage: PipelineStage;
+  storyboard?: { title: string; learningGoal: string; audience: string; beats: StoryboardBeat[] };
+  beats: { id: string; title: string; status: 'lowering' | 'lowered' | 'failed'; summary?: string; detail?: string;
+    nodeIds?: string[]; start?: number | null; end?: number | null; verifies?: boolean }[];
+  twin?: TwinReport;
+  twinHistory?: { round: number; passed: boolean; errors: number }[];
+  autoFixes: string[];
+  repairs: { stage: string; outcome: 'applied' | 'failed'; issues: string[]; summary?: string; detail?: string }[];
+  preview?: { jobId: string; status: string; attempts: { jobId: string; status: string; irDigest: string }[] };
+  visual?: { status: string; findings: VisualFinding[] };
+  vision?: { status: string; model?: string; detail?: string;
+    issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number }[] };
+  log: { stage: string; durationMs: number; outcome: string; detail: string }[];
+  error?: string;
+};
+
+export type PipelineRun = {
+  id: string;
+  status: string;
+  mode: 'generate' | 'repair' | 'pipeline' | null;
+  model: string | null;
+  projectId: string | null;
+  sceneId: string | null;
+  proposal: GraphProposalReview | null;
+  candidateRender: RenderJob | null;
+  candidateRenderJobId: string | null;
+  repairRunId: string | null;
+  pipeline: PipelineState | null;
+  failureStatus: number | null;
+  modelUsage: { outputCharged: number; outputLimit: number | null; calls: number; reportedInputTokens: number; reportedOutputTokens: number } | null;
+};

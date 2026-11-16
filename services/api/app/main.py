@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import api_support
 from .api_support import animation_engine, render_manager  # noqa: F401  (re-exported for scripts and tests)
 from .hosted_controls import HostedControls
-from .routers import ai, catalog, graphs, projects, renders, system
+from .routers import ai, catalog, graphs, pipeline, projects, renders, system
 from .telemetry import RequestTelemetry
 
 
@@ -44,5 +44,5 @@ app.add_middleware(
 )
 app.add_middleware(RequestTelemetry)
 
-for module in (system, catalog, ai, graphs, projects, renders):
+for module in (system, catalog, ai, pipeline, graphs, projects, renders):
     app.include_router(module.router)

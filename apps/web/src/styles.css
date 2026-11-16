@@ -39,15 +39,21 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .brand-name { font: 700 17px var(--display); letter-spacing: -.7px; color: #ecf4f7; position: relative; white-space: nowrap; }
 .brand-name span { color: #73d9cb; }
 .brand-name small { font: 500 8px var(--mono); letter-spacing: .7px; color: #738498; margin-left: 8px; vertical-align: 2px; }
-.project-bar { min-width: 190px; flex: 1; display: flex; align-items: center; gap: 10px; }
+/* The project bar takes the space the actions leave. Its name and scene picker shrink first; anything that still does not
+   fit is clipped, so it can never be drawn over (and take the clicks of) the action buttons. */
+.project-bar { min-width: 0; flex: 1 1 auto; overflow: hidden; display: flex; align-items: center; gap: 10px; }
+.project-bar > * { flex: none; }
+/* The decorative crumb gives up its space before the name or the scene picker shrink. */
+.project-bar > .project-crumb { flex: 0 1000 auto; min-width: 0; overflow: hidden; }
 .project-crumb { color: #637284; font: 500 9px var(--mono); letter-spacing: .75px; white-space: nowrap; }
 .project-crumb span { color: #3c4a58; margin: 0 6px; }
-.project-name { width: min(270px, 30vw); min-width: 100px; background: transparent; border: 0; outline: none; color: #e7edf2; font: 600 13px var(--display); padding: 6px 4px; border-bottom: 1px solid transparent; }
+.project-bar > .project-name { flex: 0 1 270px; }
+.project-name { width: auto; min-width: 80px; text-overflow: ellipsis; background: transparent; border: 0; outline: none; color: #e7edf2; font: 600 13px var(--display); padding: 6px 4px; border-bottom: 1px solid transparent; }
 .project-name:focus { border-color: #32897e; }
 .save-state { display: inline-flex; align-items: center; gap: 6px; color: #718092; font-size: 10px; white-space: nowrap; }
 .save-state > span, .status-dot, .live-dot { width: 6px; height: 6px; border-radius: 50%; background: #4ec8a9; box-shadow: 0 0 8px #4ec8a954; display: inline-block; }
 .save-state.unsaved > span { background: #dcaa6e; box-shadow: 0 0 8px #dcaa6e44; }
-.top-actions { display: flex; align-items: center; gap: 7px; }
+.top-actions { display: flex; flex: none; align-items: center; gap: 7px; }
 .engine-status { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid #23362f; background: #11211e; border-radius: 20px; color: #86c9b7; font-size: 10px; white-space: nowrap; margin-right: 3px; }
 .engine-status.offline { background: #291c1d; border-color: #482a2c; color: #e79a93; }
 .engine-status.offline .status-dot { background: #ed7979; }
@@ -67,7 +73,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .top-separator { width: 1px; height: 22px; background: #293440; margin: 0 2px; }
 .open-control { display: flex; align-items: center; gap: 3px; color: #8291a1; position: relative; padding: 0 5px; height: 30px; }
 .open-control select { width: 48px; appearance: none; border: 0; outline: 0; background: transparent; color: #aab6c3; font-size: 10px; cursor: pointer; }
-.scene-control select { width: 112px; }
+.project-bar > .scene-control { flex: 0 1 132px; min-width: 64px; }
+.scene-control select { width: 100%; min-width: 0; padding-right: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .example-control select { width: 64px; }
 .open-control option, select option { background: #131c27; color: #dce5ee; }
 .open-control > svg:last-child { pointer-events: none; position: absolute; right: -1px; }
@@ -490,11 +497,23 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .loading-screen .brand-mark { margin-right: -4px; }
 .error-screen { color: #f09a91; }
 
+/* Action labels give way by priority: secondary ones first, then all but the icons. Every button keeps its tooltip and name. */
+@media (max-width: 1500px) {
+  .top-action-label.secondary { display: none; }
+}
+
+/* The status bar already reports ManimCE, so its header chip goes before any action loses its label. */
+@media (max-width: 1400px) {
+  .engine-status { display: none; }
+}
+
 @media (max-width: 1300px) {
+  .top-action-label { display: none; }
   .workspace-grid { grid-template-columns: var(--library-panel-width, 215px) 9px minmax(320px, 1fr) 9px var(--inspector-panel-width, 290px); }
   .brand-lockup { width: 194px; min-width: 194px; }
   .topbar { gap: 12px; }
   .engine-status { display: none; }
+  .project-crumb { display: none; }
   .timeline-ruler, .timeline-row { grid-template-columns: 112px minmax(160px, 1fr) 220px; }
 }
 
@@ -506,11 +525,40 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
   .brand-name small { display: none; }
   .project-bar { min-width: 100px; gap: 5px; }
   .project-crumb { display: none; }
-  .project-name { width: min(160px, 20vw); min-width: 70px; }
+  .project-bar > .project-name { flex-basis: 160px; }
+  .project-name { min-width: 70px; }
   .top-actions { gap: 4px; }
   .top-actions .button.compact { padding: 0 7px; font-size: 9px; }
   .top-action-label { display: none; }
   .workspace-grid { grid-template-columns: minmax(160px, min(var(--library-panel-width, 235px), 25vw)) 8px minmax(300px, 1fr) 8px minmax(220px, min(var(--inspector-panel-width, 290px), 30vw)); }
   .panel-resizer { width: 8px; min-width: 8px; }
-  .scene-control select { width: 84px; }
+  .project-bar > .scene-control { flex-basis: 96px; }
 }
+
+/* AI animation pipeline */
+.pipeline-run { display: grid; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #243647; color: #cbd7df; font-size: 11px; }
+.pipeline-run-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.pipeline-run-heading div { display: grid; gap: 2px; min-width: 0; }
+.pipeline-run-heading strong { font: 600 13px var(--display); color: #e2ebf1; }
+.pipeline-run-heading small, .pipeline-section small { color: #7d8f9e; overflow-wrap: anywhere; }
+.pipeline-stages { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pipeline-stage { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid #2a3b4b; border-radius: 999px; color: #7d8f9e; }
+.pipeline-stage.stage-done { color: #7dd3c0; border-color: #2c5a52; }
+.pipeline-stage.stage-active { color: #e6bd73; border-color: #705d37; }
+.pipeline-stage.stage-failed { color: #ff9f94; border-color: #703d42; }
+.pipeline-error { margin: 0; color: #ffc0b6; overflow-wrap: anywhere; }
+.pipeline-section { display: grid; gap: 4px; }
+.pipeline-section summary { cursor: pointer; color: #9fb0bd; }
+.pipeline-section-title { color: #8fa3b3; font: 600 9px var(--mono); letter-spacing: .4px; overflow-wrap: anywhere; }
+.pipeline-beats { display: grid; gap: 6px; margin: 0; padding-left: 18px; }
+.pipeline-beat p { margin: 2px 0 0; color: #9fb0bd; }
+.pipeline-beat.beat-failed strong { color: #ff9f94; }
+.pipeline-findings { display: grid; gap: 2px; max-height: 120px; overflow: auto; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.pipeline-findings .text-button { text-align: left; font-size: 11px; }
+.pipeline-final { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid #243647; }
+.twin-summary { display: grid; gap: 4px; margin: 6px 12px 0; padding: 8px 10px; border: 1px solid #2a3b4b; border-radius: 6px; background: #121c26; font-size: 10px; color: #cbd7df; }
+.twin-summary header { display: flex; align-items: center; gap: 8px; }
+.twin-summary header strong { display: inline-flex; align-items: center; gap: 4px; }
+.twin-summary header small { flex: 1; color: #7d8f9e; }
+.twin-summary ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 90px; overflow: auto; }
+.twin-summary .text-button { text-align: left; }

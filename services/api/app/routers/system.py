@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import os
 import shutil
 
 from fastapi import APIRouter
 from sqlalchemy.exc import SQLAlchemyError
 
+from .. import model_gateway
 from ..ai import llm_is_configured
 from ..db import database_is_ready
 from ..registry import COMPONENT_BY_ID
@@ -36,6 +38,37 @@ def health() -> dict[str, object]:
         "knowledgeRecords": len(knowledge_index.records),
         "semanticRetrievalConfigured": knowledge_index.semantic_configured,
         "llmConfigured": llm_is_configured(),
+        **model_status(),
     }
+
+
+def model_status() -> dict[str, object]:
+    """Model selection as last checked (no network call; see GET /api/ai/model)."""
+    provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    if provider == "codex":
+        return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or model_gateway.preferred_model(),
+                "llmModelPreferred": model_gateway.preferred_model(), "llmModelVerified": None,
+                "reasoningEffort": model_gateway.reasoning_effort()}
+    if provider != "openai":
+        return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or None,
+                "llmModelPreferred": None, "llmModelVerified": None, "reasoningEffort": None}
+    resolution = model_gateway.cached_resolution()
+    model = model_gateway.active_model()
+    return {
+        "llmProvider": provider,
+        "llmModel": model,
+        "llmModelPreferred": model_gateway.preferred_model(),
+        "llmModelVerified": resolution.verified if resolution else None,
+        "reasoningEffort": None if model_gateway.reasoning_rejected(model) else model_gateway.reasoning_effort(),
+    }
+
+
+@router.get("/api/ai/model")
+def check_model() -> dict[str, object]:
+    """Check the preferred model against the provider's model listing and report the model calls will use."""
+    if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai":
+        resolution = model_gateway.resolve_openai_model(force=True)
+        return {**model_status(), "source": resolution.source, "detail": resolution.detail}
+    return {**model_status(), "source": "configured", "detail": ""}
 
 
