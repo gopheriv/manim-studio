@@ -50,3 +50,36 @@ test('recovers an unavailable saved project as a new copy with all scenes', asyn
   expect(staleRequests).toEqual([]);
   await expect(page.getByText('Project saved locally.', { exact: true })).toBeVisible();
 });
+
+test('keeps every header control clickable with long project and scene names', async ({ page, request }) => {
+  const examples = await request.get('/api/examples');
+  expect(examples.ok()).toBe(true);
+  const parabola = (await examples.json() as ProjectDocument[]).find((example) => example.name === 'Algebra · Shift a parabola')!;
+  const id = randomUUID();
+  const name = 'Quadratic functions: shifting, stretching and reflecting a parabola';
+  expect((await request.post('/api/projects', { data: { ...parabola, id, name } })).status()).toBe(201);
+  expect((await request.post(`/api/projects/${id}/scenes`, { data: { name: 'Second scene: vertical stretch by a factor of two' } })).status()).toBe(201);
+
+  await page.goto('/');
+  await page.getByLabel('Open project').selectOption(id);
+  await expect(page.getByLabel('Project name')).toHaveValue(name);
+  const controls = ['New project', 'Create scene', 'Load example', 'Open project', 'Export project', 'Import project', 'Save project',
+    'Compile scene', 'Render scene', 'Project name', 'Active scene', 'Delete project'];
+  // 1050 px is the narrowest supported window and 1280 x 720 the default CI viewport; the rest sit on each side of
+  // the header's breakpoints (1300, 1400, 1500), where the bar has the least room.
+  for (const width of [1050, 1100, 1280, 1301, 1366, 1401, 1501, 1920]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const label of controls) {
+      const control = page.getByLabel(label, { exact: true });
+      await expect(control, `${label} at ${width} px`).toBeVisible();
+      // The element under the control's centre must be the control itself, not a neighbour drawn over it.
+      const onTop = await control.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      });
+      expect(onTop, `${label} is covered at ${width} px`).toBe(true);
+    }
+  }
+  expect((await request.delete(`/api/projects/${id}`)).status()).toBe(204);
+});
