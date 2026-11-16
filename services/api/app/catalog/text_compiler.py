@@ -58,7 +58,7 @@ def _text_emitters() -> dict[str, ObjectEmitter]:
         direction = _direction(parameters["direction"])
         dot = f"Dot({point}, color={_color(parameters['color'])})"
         label = f"Text({parameters['label']!r}, color={_color(parameters['color'])})"
-        return f"VGroup({dot}, {label}.next_to({point}, {direction}, buff=0.12))"
+        return f"_follow_until_shown(VGroup({dot}, {label}.next_to({point}, {direction}, buff=0.12)), {axes})"
 
     def decimal_number(parameters: dict[str, Any], _inputs: dict[str, str | list[str]]) -> str:
         return (f"DecimalNumber({_num(parameters['value'])}, num_decimal_places={int(parameters['decimal_places'])}, "
@@ -133,8 +133,8 @@ def _text_emitters() -> dict[str, ObjectEmitter]:
     def point_label(parameters: dict[str, Any], inputs: dict[str, str | list[str]]) -> str:
         point = single_input(inputs, "point")
         direction = _direction(parameters["direction"])
-        return (f"Text({parameters['label']!r}, color={_color(parameters['color'])})"
-                f".next_to({point}, {direction}, buff={_num(parameters['buff'])})")
+        return (f"_follow_until_shown(Text({parameters['label']!r}, color={_color(parameters['color'])})"
+                f".next_to({point}, {direction}, buff={_num(parameters['buff'])}), {point})")
 
     def select_tex_part(parameters: dict[str, Any], inputs: dict[str, str | list[str]]) -> str:
         equation = single_input(inputs, "equation")

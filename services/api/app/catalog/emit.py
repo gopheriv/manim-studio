@@ -1,6 +1,28 @@
 """Python-source emit primitives shared by every catalog compiler family (no catalog imports)."""
 from __future__ import annotations
 
+FOLLOW_PREAMBLE = r'''
+def _follow_until_shown(mobject, anchor):
+    # Blocks positioned from another object (a label beside a point, a tangent on a graph) are built when the
+    # scene starts. Until they are introduced they follow their anchor, so moving the anchor first still
+    # draws them in place. Once in the scene they are ordinary objects, so moving both later is not doubled.
+    reference = [anchor.get_center().copy()]
+
+    def follow(moved):
+        mobject.shift(moved.get_center() - reference[0])
+        reference[0] = moved.get_center().copy()
+
+    def stop_following(_mobject):
+        anchor.remove_updater(follow)
+        mobject.remove_updater(stop_following)
+
+    anchor.add_updater(follow)
+    mobject.add_updater(stop_following)
+    return mobject
+'''
+# Object kinds whose emitted code calls _follow_until_shown.
+FOLLOWING_KINDS = frozenset({"plot_tangent_at_x", "text_point_label", "text_coordinate_label"})
+
 from collections.abc import Callable
 from typing import Any
 

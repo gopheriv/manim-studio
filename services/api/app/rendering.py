@@ -99,9 +99,13 @@ def _runtime_diagnostics(job_dir: Path, log_path: Path) -> list[ValidationIssue]
     # Rich may abbreviate the start of the path. The UUID suffix distinguishes
     # the generated file from Manim's own scene/scene.py frames.
     source = re.escape(job_dir.name.rsplit("-", 1)[-1]) + r"[/\\]scene\.py"
+    # Rich draws the traceback in a fixed-width box and wraps a long path onto the next box line, which can split
+    # the UUID suffix ("...-af60-c" / "755ca434bf6\scene.py:13 in"). Join box lines before searching for frames;
+    # a fold at the space before "in" loses that space, so it is optional.
+    unboxed = re.sub(r"[ \t]*[│|][ \t]*\r?\n[ \t]*[│|][ \t]?", "", tail)
     frames = re.findall(
-        rf'^\s*File "[^"\n]*{source}", line (\d+)|^[^\w\r\n]*[│|][^\n]*{source}:(\d+) in ',
-        tail, re.MULTILINE,
+        rf'^\s*File "[^"\n]*{source}", line (\d+)|{source}:(\d+)\s*in\b',
+        unboxed, re.MULTILINE,
     )
     exceptions = re.findall(r"^([A-Za-z_]\w*(?:Error|Exception)):", tail, re.MULTILINE)
     description = exceptions[-1] if exceptions else "an error"

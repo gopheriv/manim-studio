@@ -16,7 +16,7 @@ from uuid import uuid4
 from pydantic import Field
 from sqlalchemy import update
 
-from ..ai import OllamaProvider, OpenAIResponsesProvider, ProviderUnavailable
+from ..ai import CodexCliProvider, OllamaProvider, OpenAIResponsesProvider, ProviderUnavailable
 from ..artifact_storage import ArtifactStore
 from ..db import session_scope
 from ..models import RenderJobRecord
@@ -28,7 +28,7 @@ MAX_FRAMES = 4
 MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 MAX_FRAME_DIMENSION = 768
 REVIEW_LEASE_SECONDS = 180
-VisionProviderName = Literal["openai", "ollama"]
+VisionProviderName = Literal["openai", "ollama", "codex"]
 ReviewOutcome = Literal["clear", "needs_revision", "inconclusive"]
 
 
@@ -163,6 +163,8 @@ def _run_provider(settings: tuple[VisionProviderName, str], objective: str, mani
     if provider_name == "ollama":
         provider = OllamaProvider(model)
         provider.timeout_seconds = min(provider.timeout_seconds, 90)
+    elif provider_name == "codex":
+        provider = CodexCliProvider(model or None)
     else:
         provider = OpenAIResponsesProvider(model)
     frames = [VisionFrame(id=f"frame-{index}", time=sample.time, reasons=sample.reasons,
@@ -230,8 +232,10 @@ def review_state(manifest: ArtifactManifest) -> VisionReviewState:
                                  running=metadata.get("visionLeaseUntil", 0) > time.time(), review=_stored_review(metadata, manifest))
 
 
-def run_review(store: ArtifactStore, manifest: ArtifactManifest, request: VisionReviewRequest) -> VisionReview:
-    settings = vision_settings()
+def run_review(store: ArtifactStore, manifest: ArtifactManifest, request: VisionReviewRequest,
+               settings: tuple[VisionProviderName, str] | None = None) -> VisionReview:
+    """Review sampled frames; ``settings`` overrides the configured vision provider (used by the AI pipeline)."""
+    settings = settings or vision_settings()
     if not settings:
         raise ProviderUnavailable("Configure a vision provider and model to review this export.")
     report = _eligible_report(manifest)

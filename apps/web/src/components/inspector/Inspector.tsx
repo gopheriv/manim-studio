@@ -1,28 +1,44 @@
-import { useEffect, useRef } from 'react';
-import { CircleHelp, Clock3, ExternalLink, LoaderCircle, Plus, Shapes } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CircleHelp, Clock3, ExternalLink, LoaderCircle, Plus } from 'lucide-react';
 import { useStudio } from '../../store';
 import type { NodeExplanation, StudioNode, ValidationIssue } from '../../types';
 import { animationGroupOwners, isTimelineAnimation } from '../../connectionValidation';
 import { ParameterField } from './ParameterFields';
+import { groupParameters, parameterPresentation } from '../../parameterEditing';
+import { accentClass, blockIcon } from '../../blockVisuals';
+import { compatiblePort, pendingLinkFor, showWithOptions } from '../../connectionSuggestions';
+
+const HELP_KEY = 'manim-studio.parameter-help';
 
 export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, explanation, onExplain }: { node: StudioNode; issue?: ValidationIssue; onAddTimeline: () => void; canExplain: boolean; explaining: boolean; explanation: NodeExplanation | null; onExplain: () => void }) {
   const updateParameter = useStudio((state) => state.updateParameter);
   const parameterList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!issue?.parameters?.length) return;
-    const field = parameterList.current?.querySelector<HTMLElement>('.parameter-diagnostic input, .parameter-diagnostic select, .parameter-diagnostic textarea');
+    const field = parameterList.current?.querySelector<HTMLElement>('.parameter-diagnostic :is(input:not([type=range]), select, textarea)');
     field?.scrollIntoView({ block: 'nearest' });
     field?.focus({ preventScroll: true });
   }, [issue]);
   const component = useStudio((state) => state.components.find((item) => item.id === node.data.componentId));
-  const hasFunctionInput = useStudio((state) => state.edges.some((edge) => edge.target === node.id && edge.targetHandle === 'function'));
-  const parameters = Object.entries(component?.parameters ?? {}).filter(([name]) => {
-    if (node.data.kind !== 'control_verify_expression') return true;
-    if (name === 'expression') return !hasFunctionInput;
-    if (name === 'interval') return node.data.parameters.restrict_interval === true;
-    if (name === 'point' || name === 'direction') return node.data.parameters.operation === 'limit';
-    return true;
+  // A joined string keeps the selector stable between renders.
+  const connected = useStudio((state) => state.edges.filter((edge) => edge.target === node.id).map((edge) => edge.targetHandle ?? '').sort().join('|'));
+  const presentation = component?.presentation;
+  const Icon = blockIcon(presentation?.icon, node.data.category);
+  const specs = component?.parameters ?? {};
+  const groups = groupParameters(specs, presentation, node.data.parameters, new Set(connected ? connected.split('|') : []));
+  const [showHelp, setShowHelp] = useState(() => {
+    try { return window.localStorage.getItem(HELP_KEY) !== 'off'; } catch { return true; }
   });
+  const toggleHelp = (next: boolean) => {
+    setShowHelp(next);
+    try { window.localStorage.setItem(HELP_KEY, next ? 'on' : 'off'); } catch { /* storage is optional */ }
+  };
+  // A visual block whose object is not used anywhere yet will not appear in the video: offer to animate it in.
+  const unused = useStudio((state) => !state.edges.some((edge) => edge.source === node.id));
+  const components = useStudio((state) => state.components);
+  const addConnectedNode = useStudio((state) => state.addConnectedNode);
+  const objectLink = node.data.executionBehavior === 'object' && unused ? pendingLinkFor(node, 'object', 'source') : null;
+  const showWith = objectLink?.port.type === 'mobject' ? showWithOptions(components, node.data.category) : [];
   const isAnimation = isTimelineAnimation(node.data);
   const event = useStudio((state) => state.timeline.find((item) => item.nodeId === node.id));
   const groupName = useStudio((state) => {
@@ -30,17 +46,37 @@ export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, 
     return state.nodes.find((candidate) => candidate.id === owner)?.data.name;
   });
   return <div className="inspector-content">
-    <div className="inspector-title"><span className={`inspector-icon accent-${node.data.category.toLowerCase()}`}><Shapes size={15} /></span><div><strong>{node.data.name}</strong><small>{node.data.componentId}</small></div></div>
+    <div className="inspector-title"><span className={`inspector-icon ${accentClass(node.data.category)}`}><Icon size={15} /></span><div><strong>{node.data.name}</strong><small>{node.data.componentId}</small></div></div>
     <p className="inspector-description">{node.data.description}</p>
     <div className="explain-action"><button className="button button-quiet compact" disabled={!canExplain || explaining} title={canExplain ? 'Explain this block and its current values' : 'Configure an LLM provider on the API server to enable explanations'} onClick={onExplain}>{explaining ? <LoaderCircle className="spin" size={13} /> : <CircleHelp size={13} />}{explaining ? 'Explaining' : 'Explain with AI'}</button>{!canExplain && <small>LLM unavailable</small>}</div>
     {explanation && <section className="node-explanation" aria-label="AI node explanation"><p>{explanation.explanation}</p>{explanation.parameterNotes.length > 0 && <div className="explanation-notes">{explanation.parameterNotes.map((note) => <div key={note.parameter}><strong>{note.parameter.replaceAll('_', ' ')}</strong><span>{note.note}</span></div>)}</div>}{explanation.caveats.length > 0 && <ul>{explanation.caveats.map((caveat, index) => <li key={`${index}-${caveat}`}>{caveat}</li>)}</ul>}{explanation.evidence.length > 0 && <div className="explanation-sources"><span>GROUNDED IN</span>{explanation.evidence.map((item) => <a key={item.recordId} href={item.sourceUrl} target="_blank" rel="noreferrer">{item.sourceTitle}<ExternalLink size={10} /></a>)}</div>}</section>}
-    <div className="form-section-label">PARAMETERS</div>
-    <div className="parameter-list" ref={parameterList}>
-      {parameters.map(([name, spec]) => <ParameterField key={`${node.id}-${name}`} name={name} spec={spec} value={node.data.parameters[name] ?? spec.default} onChange={(value) => updateParameter(node.id, name, value)} highlighted={issue?.parameters?.includes(name)} invalid={issue?.code === 'parameter.invalid' && issue.parameters?.includes(name)} />)}
-      {!parameters.length && <div className="no-parameters">This block has no editable parameters.</div>}
+    {objectLink && showWith.length > 0 && <div className="show-with" role="group" aria-label="Show this block">
+      <span>Not in the video yet. Show it with</span>
+      {showWith.map((animation) => {
+        const port = compatiblePort(animation, objectLink);
+        return port && <button key={animation.id} type="button" className="button button-outline compact" title={`Add ${animation.name}, connect it and put it on the timeline`}
+          onClick={() => addConnectedNode(animation, { x: node.position.x + 270, y: node.position.y }, { nodeId: node.id, handleId: objectLink.handleId, handleType: 'source', portId: port.id, select: false })}>{animation.name}</button>;
+      })}
+    </div>}
+    <div className="form-section-label parameters-heading"><span>PARAMETERS</span>
+      {groups.length > 0 && <label className="help-toggle"><input type="checkbox" checked={showHelp} onChange={(event) => toggleHelp(event.target.checked)} />Show help</label>}</div>
+    <div ref={parameterList}>
+      {groups.map(({ group, names }) => <section key={group} className="parameter-group" aria-label={`${group} parameters`}>
+        {groups.length > 1 && <h4 className="parameter-group-title">{group}</h4>}
+        <div className="parameter-list">{names.map((name) => <ParameterField key={`${node.id}-${name}`} name={name} spec={specs[name]}
+          item={parameterPresentation(presentation, name, specs[name])} value={node.data.parameters[name] ?? specs[name].default}
+          onChange={(value) => updateParameter(node.id, name, value)} highlighted={issue?.parameters?.includes(name)}
+          invalid={issue?.code === 'parameter.invalid' && issue.parameters?.includes(name)} showHelp={showHelp} />)}</div>
+      </section>)}
+      {!groups.length && <div className="no-parameters">This block has no editable parameters.</div>}
     </div>
     <div className="form-section-label ports-heading">PORTS</div>
-    <div className="port-list">{node.data.inputs.map((port) => <span key={`in-${port.id}`} className="port-chip"><span className={`tiny-port port-${port.type}`} />{port.label}<small>IN · {port.type}</small></span>)}{node.data.outputs.map((port) => <span key={`out-${port.id}`} className="port-chip"><span className={`tiny-port port-${port.type}`} />{port.label}<small>OUT · {port.type}</small></span>)}</div>
+    <div className="port-list">{node.data.inputs.map((port) => {
+      const shown = presentation?.ports.inputs[port.id];
+      return <span key={`in-${port.id}`} className="port-chip" title={shown?.accepts ? `Accepts ${shown.accepts}` : undefined}><span className={`tiny-port port-${port.type}`} />{port.label}
+        <small>IN · {shown?.typeLabel ?? port.type}{port.required ? ' · required' : ''}</small></span>;
+    })}{node.data.outputs.map((port) => <span key={`out-${port.id}`} className="port-chip"><span className={`tiny-port port-${port.type}`} />{port.label}
+      <small>OUT · {presentation?.ports.outputs[port.id]?.typeLabel ?? port.type}</small></span>)}</div>
     {isAnimation && <div className="timeline-inspector">{groupName ? <div className="timeline-event-brief"><Clock3 size={13} /> Timed by {groupName}</div> : event ? <div className="timeline-event-brief"><Clock3 size={13} /> Timeline · starts {event.start.toFixed(1)}s · {event.duration.toFixed(1)}s</div> : <button className="button button-outline full-width" onClick={onAddTimeline}><Plus size={14} /> Add to timeline</button>}</div>}
   </div>;
 }

@@ -95,7 +95,7 @@ class KnowledgeRetrievalTests(unittest.TestCase):
             incompatible = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.22.0",
                                                    include_dependencies=True)
             filtered = index.search_components("GEOMETRY.FUNCTION_GRAPH", limit=2, manim_version="0.21.0",
-                                               include_dependencies=True, category="Graphs")
+                                               include_dependencies=True, category="Plotting & Calculus")
         self.assertEqual([item["component"]["id"] for item in exact], ["geometry.function_graph"])
         self.assertEqual([(item["component"]["id"], item["matchKind"]) for item in expanded], [
             ("geometry.function_graph", "exact"), ("geometry.axes", "dependency"),
@@ -108,7 +108,8 @@ class KnowledgeRetrievalTests(unittest.TestCase):
         self.assertNotIn({"componentId": "geometry.circle", "portId": "object"}, axes["providers"])
         self.assertEqual(expanded[1]["evidence"][0]["recordId"], "registry:geometry.axes")
         self.assertEqual(incompatible, [])
-        self.assertEqual([item["component"]["id"] for item in filtered], ["geometry.function_graph"])
+        # The category filter drops Geometry's Axes; Complex Plane is the axes provider inside Plotting & Calculus.
+        self.assertEqual([item["component"]["id"] for item in filtered], ["geometry.function_graph", "plot.complex_plane"])
 
     def test_known_error_queries_return_validated_fix_evidence(self) -> None:
         cases = [

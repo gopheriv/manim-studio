@@ -23,6 +23,17 @@ def _expression(source: str, *, from_name: str | None = None, to_name: str | Non
     return ast.unparse(ast.fix_missing_locations(Convert().visit(tree)))
 
 
+TANGENT_PREAMBLE = r'''
+def _tangent_at_x(axes, graph, x0, half_width, color):
+    function = graph.underlying_function
+    y0 = function(x0)
+    slope = (function(x0 + 1e-6) - function(x0 - 1e-6)) / 2e-6
+    line = Line(axes.c2p(x0 - half_width, y0 - slope * half_width),
+                axes.c2p(x0 + half_width, y0 + slope * half_width), color=color)
+    return _follow_until_shown(line, graph)
+'''
+
+
 def _axes(inputs: dict[str, str | list[str]], key: str = "axes") -> str:
     return _var(_input_id(inputs, key))
 
@@ -93,6 +104,10 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         alpha = (float(p["at_x"]) - float(p["x_min"])) / (float(p["x_max"]) - float(p["x_min"]))
         tangent = f"TangentLine(_graph, {_num(alpha)}, length=2.5, color=RED)"
         return f"(lambda _f: (lambda _graph: VGroup(_graph, {derivative}, {tangent}))({graph}))(lambda x: {f})"
+
+    def tangent_at_x(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
+        return (f"_tangent_at_x({_axes(i)}, {_var(_input_id(i, 'graph'))}, {_num(p['at_x'])}, "
+                f"{_num(p['half_width'])}, {_color(p['color'])})")
 
     def differential_solution(p: dict[str, Any], i: dict[str, str | list[str]]) -> str:
         axes = _axes(i)
@@ -288,6 +303,7 @@ def _plot_emitters() -> dict[str, ObjectEmitter]:
         "plot_contour_lines": lambda p, i: contours(p, i, labeled=False),
         "plot_derivative_graph": derivative_graph,
         "plot_derivative_tangent_pair": derivative_tangent_pair,
+        "plot_tangent_at_x": tangent_at_x,
         "plot_differential_solution": differential_solution,
         "plot_discontinuity_marker": discontinuity,
         "plot_discrete_plot": discrete_plot,

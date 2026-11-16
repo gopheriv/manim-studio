@@ -22,7 +22,7 @@ test('only animates mutable trackers and exports the measured path of a calculat
 
   await example.selectOption({ label: 'Trackers · Trace a moving point' });
   await calc.click();
-  const expression = page.getByRole('textbox', { name: 'expression', exact: true });
+  const expression = page.getByRole('textbox', { name: 'Formula', exact: true });
   await expect(expression).toHaveValue('2*a');
   await expression.fill('a');
   await expression.press('Tab');

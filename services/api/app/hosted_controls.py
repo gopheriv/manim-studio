@@ -27,7 +27,7 @@ _UPLOAD_ROUTE = re.compile(r"^/api/projects/[^/]+/assets/?$")
 _PUBLIC_ROUTES = frozenset({"/api/health"})
 _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
-    ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|explain-node|suggest-animation|reindex"
+    ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|pipeline-runs|model|explain-node|suggest-animation|reindex"
                       r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair))/?$")),
 )
 

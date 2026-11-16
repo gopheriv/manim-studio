@@ -50,7 +50,7 @@ The bug checks used the same reproduction before and after each fix. They covere
 
 - The [catalog evaluation](../services/api/tests/fixtures/rag_eval.json) covers all 320 IDs, including the alias. It retrieved **349 of 355** expected matches across 300 queries at top 12. The **98.31%** recall clears the 95% gate.
 - The [lesson evaluation](../services/api/tests/fixtures/rag_lesson_queries.json) retrieved **51 of 51** expected matches across 23 realistic queries. A separate API test verifies that a projection prompt supplies a compatible vector block within the 24-block model context limit. It uses local retrieval and a test provider.
-- The release command exits nonzero below 300 qualifying blocks. The CI workflow runs it for tagged releases. The check failed with a simulated count of 299 and passed with the current count of 319.
+- The release command checked a minimum of 300 qualifying blocks until November 2026 (it failed with a simulated count of 299 and passed with 319). It now checks quality instead of quantity: it fails when any block lacks an icon, a node-card summary, or a label, help sentence, group and fitting control for any parameter, and it only reports the block count. The CI workflow runs it for tagged releases, and `tests/test_presentation.py` runs the same checks on every change.
 - The final local runs passed 141 backend tests, 40 frontend tests, the production build, and all 10 Chromium workflows. The backend run recorded 660 passing subtests, including the 320 registry fixtures. All 15 bundled examples compiled.
 
 Run these commands from the repository root in PowerShell.

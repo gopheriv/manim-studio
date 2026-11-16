@@ -14,7 +14,7 @@ test('edits and saves the parabola example, reloads it, then downloads a decodab
 
   await page.getByRole('button', { name: 'Select Shift block' }).click();
   await expect(page.getByRole('region', { name: 'Lesson step 1 of 3' })).toContainText('change the Shift block');
-  const shiftValue = page.getByLabel('y', { exact: true });
+  const shiftValue = page.getByLabel('Shift y', { exact: true });
   await expect(shiftValue).toHaveValue('2');
   await shiftValue.fill('3');
   await expect(page.getByRole('region', { name: 'Lesson step 2 of 3' })).toBeVisible();

@@ -8,6 +8,10 @@ createServer(async (request, response) => {
     response.end('{}');
     return;
   }
+  if (request.method === 'GET' && request.url === '/v1/models') {
+    response.end(JSON.stringify({ object: 'list', data: [{ id: 'fixture-proposal', object: 'model' }] }));
+    return;
+  }
   if (request.method !== 'POST' || !['/v1/responses', '/v1/responses/input_tokens'].includes(request.url)) {
     response.writeHead(404).end('{}');
     return;
@@ -18,7 +22,25 @@ createServer(async (request, response) => {
     const body = JSON.parse(Buffer.concat(chunks).toString());
     assert.equal(request.headers.authorization, 'Bearer fixture-only');
     assert.equal(body.model, 'fixture-proposal');
-    assert.equal(body.text.format.name, 'manim_graph_addition');
+    const format = body.text.format.name;
+    if (format === 'manim_math_storyboard') {
+      // The AI pipeline plans a two-beat storyboard; each beat is lowered by the graph generator below.
+      const { request: prompt } = JSON.parse(body.input[1].content);
+      const beat = (id, title, description) => ({
+        id, title, narration: `${title} for: ${prompt}`.slice(0, 380), durationSeconds: 1,
+        objects: [{ id: `${id}_shape`, role: 'shape', description, componentHint: null, region: 'center' }],
+        actions: [{ verb: 'introduce', targets: [`${id}_shape`], description: `Create ${description}` }], claims: [],
+      });
+      const storyboard = { schemaVersion: 'm2m.msir.v1', title: 'Fixture storyboard', learningGoal: 'See a circle drawn twice.',
+        audience: 'Test', beats: [beat('first', 'Draw a circle', 'a circle'), beat('second', 'Draw another circle', 'a second circle')] };
+      response.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(storyboard), usage: { input_tokens: 800, output_tokens: 120 } }));
+      return;
+    }
+    if (format === 'manim_vision_review') {
+      response.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify({ status: 'clear', issues: [] }) }));
+      return;
+    }
+    assert.equal(format, 'manim_graph_addition');
     const { request: prompt, components, existingTimeline } = JSON.parse(body.input[1].content);
     if (request.url.endsWith('/input_tokens')) {
       response.end(JSON.stringify({ object: 'response.input_tokens', input_tokens: 1000 }));

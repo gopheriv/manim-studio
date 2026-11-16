@@ -1,4 +1,4 @@
-import type { CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
+import type { CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
 
@@ -34,7 +34,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ status: string; databaseReady: boolean; manimCE: string | null; ffmpeg: boolean; latex: boolean; components: number; llmConfigured: boolean; semanticRetrievalConfigured: boolean }>('/api/health'),
+  health: () => request<{ status: string; databaseReady: boolean; manimCE: string | null; ffmpeg: boolean; latex: boolean; components: number; llmConfigured: boolean; semanticRetrievalConfigured: boolean; llmModel?: string | null; llmModelPreferred?: string | null; llmModelVerified?: boolean | null; reasoningEffort?: string | null }>('/api/health'),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),
   examples: () => request<ProjectDocument[]>('/api/examples'),
@@ -137,4 +137,8 @@ export const api = {
   applyGraphPatch: (scene: EditorSceneRequest, patch: GraphPatch, proposalRunId?: string) => request<GraphPatchResult>('/api/graph-patches/apply', { method: 'POST', body: JSON.stringify({ ...scene, patch, proposalRunId }) }),
   commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch, proposalRunId?: string) => request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, { method: 'POST', body: JSON.stringify({ expectedUpdatedAt, patch, proposalRunId }) }),
   sceneRevisions: (projectId: string, sceneId: string) => request<ScenePatchRevision[]>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`),
+  startPipeline: (scene: EditorSceneRequest, prompt: string) => request<PipelineRun>('/api/ai/pipeline-runs', { method: 'POST', body: JSON.stringify({ ...scene, prompt }) }),
+  pipelineRun: (runId: string, signal?: AbortSignal) => request<PipelineRun>(`/api/ai/proposal-runs/${runId}`, { signal }),
+  checkTwin: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig) => request<TwinReport>('/api/graphs/twin', { method: 'POST', body: JSON.stringify({ graph, timeline, scene }) }),
+  checkModel: () => request<{ llmModel: string | null; llmModelPreferred: string | null; llmModelVerified: boolean | null; reasoningEffort: string | null; source: string; detail: string }>('/api/ai/model'),
 };

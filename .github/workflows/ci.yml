@@ -81,10 +81,10 @@ jobs:
         run: npm run build
       - name: Browser smoke tests (render, recovery, AI review)
         run: npm run e2e:smoke
-      - name: Proposal decisions with the local provider fixture
+      - name: Proposal decisions and the AI animation pipeline with the local provider fixture
         env:
           MANIM_STUDIO_E2E_PROPOSALS: '1'
-        run: npx playwright test e2e/proposal-decisions.spec.ts
+        run: npx playwright test e2e/proposal-decisions.spec.ts e2e/ai-pipeline.spec.ts
       - name: Vision review with the local provider fixture
         env:
           MANIM_STUDIO_E2E_VISION: '1'

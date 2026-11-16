@@ -56,7 +56,7 @@ test('locates a crossing object and updates approximate framing when scrubbing',
   const shift = page.locator('.react-flow__node[data-id="shift"]');
   await shift.focus();
   await shift.press('Enter');
-  await page.getByRole('spinbutton', { name: 'x', exact: true }).fill('12');
+  await page.getByRole('spinbutton', { name: 'Shift x', exact: true }).fill('12');
   const playhead = page.getByLabel('Timeline playhead');
   await playhead.fill('1.7');
   const framing = page.getByRole('button', { name: /^Framing/ });

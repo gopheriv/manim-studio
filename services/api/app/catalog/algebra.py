@@ -133,3 +133,8 @@ def algebra_input_error(kind: str, sources: dict[str, dict[str, Any]]) -> str | 
         elif abs(det) < 1e-8:
             return "Connect an invertible matrix: its determinant must be nonzero."
     return None
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+ALGEBRA_PRESENTATION: dict[str, dict] = {
+    "algebra.scale_vector": {"parameters": {"factor": {"label": "Scalar", "help": "Number the vector is multiplied by; negative values reverse it.", "group": "Math"}}},
+}

@@ -27,7 +27,7 @@ test('moves a child off the timeline and exports staggered reveals in wire order
   await example.selectOption({ label: 'Animation · Stagger two reveals' });
   const group = node(page, 'Lagged Start');
   await group.click();
-  const lag = page.getByRole('spinbutton', { name: 'lag ratio' });
+  const lag = page.getByRole('spinbutton', { name: 'Lag', exact: true });
   await lag.fill('0.7');
   await lag.press('Tab');
   await page.getByRole('button', { name: 'Save project' }).click();

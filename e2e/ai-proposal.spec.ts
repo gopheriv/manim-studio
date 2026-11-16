@@ -35,7 +35,7 @@ from unittest.mock import Mock, patch
 
 with tempfile.TemporaryDirectory() as isolated:
     os.environ['MANIM_STUDIO_DATA_DIR'] = isolated
-    from app.main import ai_proposal
+    from app.routers.ai import ai_proposal
     from app.graph_patches import AIProposalRequest
     from app.schemas import RepairEdits
 
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as isolated:
         'nodes': [{'nodeId': 'parabola', 'parameters': [{'name': 'expression', 'value': 'x**2'}]}],
         'summary': 'Restore the quadratic expression.',
     })
-    with patch('app.main.configured_provider', return_value=provider):
+    with patch('app.routers.ai.configured_provider', return_value=provider):
         result = ai_proposal(request)
     print(result.model_dump_json(by_alias=True))
 `;

@@ -1,0 +1,175 @@
+"""AI animation pipeline runs: one prompt to a reviewed, previewed candidate scene."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import logging
+import os
+import threading
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, HTTPException
+
+from .. import api_support, model_gateway
+from ..ai import GraphGenerationProvider, ProviderUnavailable, configured_provider, llm_is_configured
+from ..graph_patches import GraphProposalReview, InvalidPatch, PatchApplication, PatchConflict, apply_graph_patch, propose_patch
+from ..pipeline.orchestrator import Pipeline, PipelineOutcome, PipelineRequest, PipelineTools
+from ..proposal_runs import (
+    ProposalRun,
+    finish_proposal_run,
+    pipeline_checkpoint,
+    proposal_checkpoint,
+    read_proposal_run,
+    track_proposal_run,
+)
+from ..rendering import RenderQueueUnavailable, job_response
+from ..retrieval.knowledge import knowledge_index
+from ..schemas import GraphRequest, RenderJobResponse, ValidationIssue
+from ..visual.repair import VisualRepairRequest, propose_visual_repair
+from ..visual.vision_review import VisionReviewRequest, run_review, vision_settings
+from . import ai as ai_routes
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def pipeline_vision_settings() -> tuple[str, str] | None:
+    """Vision for pipeline runs: the configured vision model, else the resolved OpenAI model (it accepts images)."""
+    if os.environ.get("MANIM_STUDIO_PIPELINE_VISION", "on").strip().casefold() in {"off", "0", "false", "no"}:
+        return None
+    if settings := vision_settings():
+        return settings
+    provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    if provider == "openai" and os.environ.get("OPENAI_API_KEY", "").strip():
+        return "openai", model_gateway.active_model()
+    if provider == "codex":
+        # The Codex CLI login can review images too (frames are attached with --image).
+        return "codex", os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or model_gateway.preferred_model()
+    return None
+
+
+def build_tools(request: PipelineRequest, provider: GraphGenerationProvider) -> PipelineTools:
+    base = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+
+    def local_repair(scene: GraphRequest, issues: list[ValidationIssue], prompt: str) -> tuple[GraphRequest, str]:
+        # The user's existing blocks are protected; only pipeline-created blocks can be edited.
+        repaired, summary, _evidence = ai_routes._request_local_repair(provider, scene, issues, prompt, protected=base,
+                                                                      evidence_limit=8)
+        return repaired, summary
+
+    def render(scene: GraphRequest, compiled, analysis) -> str:
+        if importlib.util.find_spec("manim") is None:
+            raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+        try:
+            job = api_support.render_manager.create(
+                scene.graph, scene.timeline, scene.scene, compiled.code, scene_id=request.scene_id,
+                revision=compiled.ir_digest, scene_name="AI pipeline preview", source_map=compiled.source_map,
+                ir_digest=compiled.ir_digest, compiler=compiled.compiler_version,
+                profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+                scene_ir=analysis.ir)
+        except RenderQueueUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        return job.id
+
+    def job(job_id: str) -> RenderJobResponse | None:
+        found = api_support.render_manager.get(job_id)
+        return job_response(found) if found is not None else None
+
+    def visual_repair(scene: GraphRequest, manifest, index: int) -> GraphRequest | None:
+        try:
+            review = propose_visual_repair(VisualRepairRequest(
+                graph=scene.graph, timeline=scene.timeline, scene=scene.scene, projectId=request.project_id,
+                sceneId=request.scene_id, sourceRevision=manifest.revision, findingIndex=index,
+            ), manifest, knowledge_index)
+        except (InvalidPatch, PatchConflict, LookupError, ValueError):
+            return None
+        return GraphRequest(graph=review.graph, timeline=review.timeline, scene=review.scene)
+
+    settings = pipeline_vision_settings()
+
+    def vision(manifest, objective: str):
+        return run_review(api_support.render_manager.artifact_store, manifest, VisionReviewRequest(objective=objective),
+                          settings=settings)
+
+    return PipelineTools(provider=provider, generate=ai_routes.generate_graph, local_repair=local_repair, render=render,
+                         job=job, manifest=lambda job_id: api_support.render_manager.manifest(job_id),
+                         visual_repair=visual_repair, vision=vision if settings else None, checkpoint=pipeline_checkpoint)
+
+
+def _review(request: PipelineRequest, outcome: PipelineOutcome) -> GraphProposalReview:
+    proposal_checkpoint("validating")
+    try:
+        patch = propose_patch(request, outcome.candidate, reason=outcome.summary, project_id=request.project_id,
+                              scene_id=request.scene_id, evidence_ids=outcome.evidence_ids)
+        review = apply_graph_patch(PatchApplication(
+            graph=request.graph, timeline=request.timeline, scene=request.scene,
+            projectId=request.project_id, sceneId=request.scene_id, patch=patch,
+        ))
+    except InvalidPatch as error:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in error.issues]) from error
+    return GraphProposalReview(graph=review.graph, timeline=review.timeline, scene=review.scene,
+                               ir_digest=review.ir_digest, mathFindings=review.math_findings, patch=patch,
+                               retrievedComponents=outcome.retrieved)
+
+
+def execute_pipeline(run_id: str, request: PipelineRequest, started: threading.Event) -> None:
+    try:
+        with track_proposal_run(run_id, request, mode="pipeline",
+                                timeout_seconds=_positive_int("MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS", 1800)):
+            started.set()
+            if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai":
+                model_gateway.resolve_openai_model()
+            try:
+                provider = ai_routes.configured_provider()
+            except ProviderUnavailable as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            pipeline = Pipeline(request, build_tools(request, provider),
+                                repair_rounds=min(_positive_int("MANIM_STUDIO_PIPELINE_REPAIR_ROUNDS", 2), 4),
+                                render_deadline_seconds=_positive_int("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", 240) + 60)
+            try:
+                outcome = pipeline.run()
+                # Publish the final state (vision results and the last stage log are recorded after the last checkpoint).
+                pipeline_checkpoint("validating", outcome.state)
+                review = _review(request, outcome)
+            except Exception as error:
+                detail = error.detail if isinstance(error, HTTPException) else str(error)
+                if not (isinstance(error, HTTPException) and error.status_code in {409, 429}):
+                    with contextlib.suppress(HTTPException):
+                        pipeline_checkpoint(pipeline.state["stage"], {**pipeline.state, "error": str(detail)[:600]})
+                raise
+            # The preview is linked only when it rendered exactly the scene being proposed.
+            attempts = outcome.state.get("preview", {}).get("attempts", [])
+            matches = bool(outcome.preview_job_id and attempts and attempts[-1].get("irDigest") == review.ir_digest)
+            finish_proposal_run(review.model_copy(update={"run_id": UUID(run_id)}),
+                                candidate_render_job_id=outcome.preview_job_id if matches else None)
+    except Exception:  # the run record carries the failure status for the client
+        logger.exception("AI pipeline run %s failed", run_id)
+    finally:
+        started.set()
+
+
+@router.post("/api/ai/pipeline-runs", response_model=ProposalRun, status_code=202)
+def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
+    """Start storyboard -> blocks -> compile -> visual twin -> preview -> vision -> repair; poll the returned run."""
+    if not llm_is_configured():
+        raise HTTPException(status_code=503,
+                            detail="Configure an LLM provider (OPENAI_API_KEY, the Codex CLI, or Ollama) to create animations.")
+    run_id = str(uuid4())
+    started = threading.Event()
+    api_support.pipeline_executor.submit(execute_pipeline, run_id, request, started)
+    started.wait(15)
+    run = read_proposal_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=503, detail="The AI pipeline could not start. Try again.")
+    return run
+
+
+__all__ = ["router", "configured_provider", "execute_pipeline", "start_pipeline_run"]

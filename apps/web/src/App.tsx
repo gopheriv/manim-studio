@@ -14,7 +14,7 @@ import { forgetProposalRun, readProposalRun, rememberProposalRun } from './propo
 import { renderStageLabel, sceneOutputKey, updateSceneOutputMap, type SceneOutput } from './sceneOutputs';
 import ApproximatePreview from './components/preview/ApproximatePreview';
 import VisualChecks from './components/preview/VisualChecks';
-import type { GraphProposalReview, NodeExplanation, ProjectAsset, ProjectDocument, RenderJob, SavedGraphComponentSummary, SceneConfig, SceneDocument, SearchResult, StudioNode, ValidationIssue, VisualFinding } from './types';
+import type { GraphProposalReview, PipelineRun, TwinReport, NodeExplanation, ProjectAsset, ProjectDocument, RenderJob, SavedGraphComponentSummary, SceneConfig, SceneDocument, SearchResult, StudioNode, ValidationIssue, VisualFinding } from './types';
 import { validationFocusTarget } from './validationFocus';
 import { type PendingProjectAsset, type PortableProjectFile, projectFromApi, makeStarterGraph, apiGraph, captureSceneIdentity, sceneIdForDraft, proposalScene, fileSlug, IS_MAC, portableAssetFile } from './workspace/projectDocuments';
 import { useStudioQueryComponents, useStudioQueryProjects, useStudioQueryExamples, useStudioQuerySavedComponents, useStudioQueryHealth, useStudioQueriesRenders, useStudioQueryRenderHistory } from './workspace/queries';
@@ -28,6 +28,8 @@ import { CodePanel } from './components/dock/CodePanel';
 import { AssetsPanel } from './components/dock/AssetsPanel';
 import { SearchPanel } from './components/dock/SearchPanel';
 import { LogsPanel } from './components/dock/LogsPanel';
+import PipelineRunPanel, { isPipelineActive } from './components/pipeline/PipelineRunPanel';
+import TwinSummary from './components/pipeline/TwinSummary';
 
 const DOCK_TABS = ['Timeline', 'History', 'Assets', 'Code', 'AI Search', 'Logs'] as const;
 const EMPTY_SCENES: SceneDocument[] = [];
@@ -102,6 +104,12 @@ function StudioWorkspace() {
   const pendingProposal = useRef<{ id: string; identity: SceneRevisionIdentity; controller: AbortController } | null>(null);
   const [proposal, setProposal] = useState<{ review: GraphProposalReview; identity: SceneRevisionIdentity } | null>(null);
   const [proposalDecision, setProposalDecision] = useState<'apply' | 'reject' | null>(null);
+  const [pipelineRun, setPipelineRun] = useState<PipelineRun | null>(null);
+  const [pipelineWatch, setPipelineWatch] = useState<{ id: string; identity: SceneRevisionIdentity; recovery: SceneRevisionIdentity } | null>(null);
+  const [pipelineApplied, setPipelineApplied] = useState(false);
+  const [finalRenderRequested, setFinalRenderRequested] = useState(false);
+  const [twinCheck, setTwinCheck] = useState<{ identity: SceneRevisionIdentity; report: TwinReport } | null>(null);
+  const [twinChecking, setTwinChecking] = useState(false);
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [pendingImportAssets, setPendingImportAssets] = useState<PendingProjectAsset[]>([]);
   const [assetUploading, setAssetUploading] = useState(false);
@@ -199,6 +207,15 @@ function StudioWorkspace() {
   }, [currentProject?.id, currentSceneId, currentGraph, timeline, scene]);
   const compiledStale = Boolean(currentOutput?.compiledIdentity && !sameSceneRevision(currentOutput.compiledIdentity, currentIdentity));
   const renderStale = Boolean(currentOutput?.renderIdentity && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity));
+  // Node cards show a badge for problems from the last compile, until the scene changes.
+  const setNodeIssues = useStudio((state) => state.setNodeIssues);
+  useEffect(() => {
+    const byNode: Record<string, string[]> = {};
+    if (!compiledStale) {
+      for (const issue of compileIssues) if (issue.nodeId) (byNode[issue.nodeId] ??= []).push(issue.message);
+    }
+    setNodeIssues(byNode);
+  }, [compileIssues, compiledStale, setNodeIssues]);
   const focusedIssue = sameSceneRevision(diagnosticFocus?.identity, currentIdentity) ? diagnosticFocus?.issue : undefined;
   useEffect(() => {
     if (!focusedIssue?.edgeId || focusedIssue.nodeId) return;
@@ -1057,10 +1074,10 @@ function StudioWorkspace() {
     };
     const poll = async () => {
       try {
-        let status = await api.proposalRun(id, run.controller.signal);
+        let status = await api.pipelineRun(id, run.controller.signal);
         if (pendingProposal.current !== run) return;
         if (status.status === 'superseded' && status.repairRunId) {
-          status = await api.proposalRun(status.repairRunId, run.controller.signal);
+          status = await api.pipelineRun(status.repairRunId, run.controller.signal);
           if (pendingProposal.current !== run) return;
         }
         if (status.projectId !== run.identity.projectId || status.sceneId !== run.identity.sceneId) {
@@ -1068,6 +1085,7 @@ function StudioWorkspace() {
           finish();
           return;
         }
+        if (status.mode === 'pipeline') setPipelineRun(status);
         if (status.status === 'ready_for_review' && status.proposal) {
           rememberProposalRun(recovery, status.id);
           setProposal({ review: { ...status.proposal, runId: status.id }, identity: run.identity });
@@ -1075,7 +1093,7 @@ function StudioWorkspace() {
           finish();
           return;
         }
-        if (['created', 'retrieving', 'proposing', 'validating', 'repairing'].includes(status.status)) {
+        if (isPipelineActive(status.status)) {
           timer = window.setTimeout(() => void poll(), 1000);
           return;
         }
@@ -1141,6 +1159,112 @@ function StudioWorkspace() {
     }
   }, [assistantRepairing, currentSceneId, persistCurrentDraft, proposalDecision, stopPendingProposal]);
 
+  const createAnimation = useCallback(async () => {
+    const prompt = assistantQuery.trim();
+    if (prompt.length < 5 || pendingProposal.current || assistantRepairing || proposalDecision) return;
+    persistCurrentDraft();
+    const state = useStudio.getState();
+    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    const snapshot = proposalScene(state, identity);
+    const recovery = { ...identity, revision: proposalRecoveryRevision(
+      identity.projectId, identity.sceneId, snapshot.graph, snapshot.timeline, snapshot.scene) };
+    setAssistantGenerating(true);
+    setMessage(null);
+    setProposal(null);
+    setPipelineApplied(false);
+    setDockTab('AI Search');
+    try {
+      const run = await api.startPipeline(snapshot, prompt);
+      rememberProposalRun(recovery, run.id);
+      setPipelineRun(run);
+      setPipelineWatch({ id: run.id, identity, recovery });
+    } catch (error) {
+      setAssistantGenerating(false);
+      setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not start the animation pipeline.' });
+    }
+  }, [assistantQuery, assistantRepairing, currentSceneId, persistCurrentDraft, proposalDecision]);
+
+  useEffect(() => {
+    if (!pipelineWatch) return;
+    const run = { id: pipelineWatch.id, identity: pipelineWatch.identity, controller: new AbortController() };
+    pendingProposal.current = run;
+    let timer: number | undefined;
+    let failures = 0;
+    const finish = () => {
+      if (pendingProposal.current === run) pendingProposal.current = null;
+      setAssistantGenerating(false);
+      setPipelineWatch(null);
+    };
+    const poll = async () => {
+      try {
+        const status = await api.pipelineRun(run.id, run.controller.signal);
+        if (pendingProposal.current !== run) return;
+        failures = 0;
+        setPipelineRun(status);
+        if (status.status === 'ready_for_review' && status.proposal) {
+          setProposal({ review: { ...status.proposal, runId: status.id }, identity: run.identity });
+          setAssistantResults(status.proposal.retrievedComponents);
+          finish();
+          return;
+        }
+        if (isPipelineActive(status.status)) {
+          timer = window.setTimeout(() => void poll(), 1000);
+          return;
+        }
+        forgetProposalRun(pipelineWatch.recovery, run.id);
+        if (status.status !== 'cancelled' && status.status !== 'superseded') {
+          setMessage({ kind: 'error', text: status.pipeline?.error ?? (status.status === 'budget_exhausted'
+            ? 'The animation run used its model budget.' : 'The animation run stopped before a candidate was ready.') });
+        }
+        finish();
+      } catch (error) {
+        if (pendingProposal.current !== run || run.controller.signal.aborted) return;
+        if (++failures < 5) {
+          timer = window.setTimeout(() => void poll(), 2000);
+          return;
+        }
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Lost contact with the animation run.' });
+        finish();
+      }
+    };
+    void poll();
+    return () => {
+      window.clearTimeout(timer);
+      run.controller.abort();
+    };
+  }, [pipelineWatch]);
+
+  const cancelPipeline = useCallback(() => {
+    stopPendingProposal('cancelled');
+    setPipelineWatch(null);
+    setPipelineRun((current) => current ? { ...current, status: 'cancelled' } : current);
+  }, [stopPendingProposal]);
+
+  const renderFinal = useCallback(() => {
+    // Switch to 1080p, then render on the next pass so the job captures the updated scene identity.
+    setScene({ ...useStudio.getState().scene, quality: 'production' });
+    setFinalRenderRequested(true);
+  }, [setScene]);
+
+  useEffect(() => {
+    if (!finalRenderRequested || scene.quality !== 'production') return;
+    setFinalRenderRequested(false);
+    void render();
+  }, [finalRenderRequested, render, scene.quality]);
+
+  const checkLayout = useCallback(async () => {
+    const identity = currentIdentity;
+    setTwinChecking(true);
+    try {
+      const report = await api.checkTwin(currentGraph, timeline, scene);
+      setTwinCheck({ identity, report });
+    } catch (error) {
+      setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not check the layout.' });
+    } finally {
+      setTwinChecking(false);
+    }
+  }, [currentGraph, currentIdentity, scene, timeline]);
+
   const generateGraph = useCallback(() => {
     if (assistantQuery.trim()) return requestProposal('generate', assistantQuery, []);
   }, [assistantQuery, requestProposal]);
@@ -1203,13 +1327,18 @@ function StudioWorkspace() {
       useStudio.getState().applyGeneratedGraph(result.graph, result.timeline, result.scene);
       if (saved) markSaved(saved.project);
       setMessage({ kind: 'success', text: saved ? 'Applied and saved the revision.' : 'Applied the proposed edits.' });
-      setDockTab('Timeline');
+      if (pipelineRun && proposal.review.runId === pipelineRun.id) {
+        setPipelineApplied(true);
+        setPipelineRun({ ...pipelineRun, status: saved ? 'committed' : 'applied' });
+      } else {
+        setDockTab('Timeline');
+      }
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not apply the proposal.' });
     } finally {
       setProposalDecision(null);
     }
-  }, [assistantRepairing, currentSceneId, markSaved, proposal, proposalDecision]);
+  }, [assistantRepairing, currentSceneId, markSaved, pipelineRun, proposal, proposalDecision]);
 
   const repairProposalCandidate = useCallback(async (index: number) => {
     const runId = proposal?.review.runId;
@@ -1330,12 +1459,12 @@ function StudioWorkspace() {
           <div className={`engine-status ${healthQuery.data?.manimCE ? 'online' : 'offline'}`} title={healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE not detected'}>
             <span className="status-dot" />{healthQuery.data?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
           </div>
-          <button className="button button-quiet compact" onClick={newProject} title="New project" aria-label="New project"><FilePlus2 size={15} /><span className="top-action-label">New</span></button>
-          <button className="button button-quiet compact" onClick={() => void createScene()} title="Create scene" aria-label="Create scene" disabled={busy === 'save'}><Plus size={15} /><span className="top-action-label">Scene</span></button>
+          <button className="button button-quiet compact" onClick={newProject} title="New project" aria-label="New project"><FilePlus2 size={15} /><span className="top-action-label secondary">New</span></button>
+          <button className="button button-quiet compact" onClick={() => void createScene()} title="Create scene" aria-label="Create scene" disabled={busy === 'save'}><Plus size={15} /><span className="top-action-label secondary">Scene</span></button>
           <div className="open-control example-control"><Shapes size={14} /><select aria-label="Load example" value="" disabled={openingExample || !examplesQuery.data?.length} onChange={(event) => void openExample(event.target.value)}><option value="">{openingExample ? 'Opening' : 'Examples'}</option>{(examplesQuery.data ?? []).map((example) => <option key={example.id} value={example.id}>{example.name}</option>)}</select><ChevronDown size={12} /></div>
           <div className="open-control"><FolderOpen size={15} /><select aria-label="Open project" value="" onChange={(event) => openProject(event.target.value)}><option value="">Open</option>{(projectsQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}{projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}</option>)}{recoverableDrafts.filter((item) => item.key !== activeDraftKeyRef.current && !(item.projectId && savedProjectIds.has(item.projectId))).map((item) => <option key={item.key} value={`draft:${encodeURIComponent(item.key)}`}>Recover: {item.projectName}</option>)}</select><ChevronDown size={12} /></div>
-          <button className="button button-quiet compact" onClick={exportProject} aria-label="Export project"><ArrowDownToLine size={15} /><span className="top-action-label">Export</span></button>
-          <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project"><ArrowUpFromLine size={15} /><span className="top-action-label">Import</span></button>
+          <button className="button button-quiet compact" onClick={exportProject} aria-label="Export project"><ArrowDownToLine size={15} /><span className="top-action-label secondary">Export</span></button>
+          <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project"><ArrowUpFromLine size={15} /><span className="top-action-label secondary">Import</span></button>
           <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(event) => void importProject(event)} />
           <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save'}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
           <span className="top-separator" />
@@ -1421,7 +1550,9 @@ function StudioWorkspace() {
             <div className="preview-controls"><select aria-label="Preview mode" value={previewMode}
               onChange={(event) => setPreviewMode(event.target.value as 'manim' | 'approximate')}>
               <option value="manim">Manim output</option><option value="approximate">Fast geometry</option>
-            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
+            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button><button className="text-button" onClick={() => void checkLayout()} disabled={twinChecking} title="Simulate the scene without Manim and check framing, overlaps and empty frames">{twinChecking ? <LoaderCircle size={13} className="spin" /> : <Shapes size={13} />}{twinChecking ? 'Checking' : 'Check layout'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
+            {twinCheck && sameSceneRevision(twinCheck.identity, currentIdentity) && <TwinSummary report={twinCheck.report} onDismiss={() => setTwinCheck(null)}
+              onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'twin.focus', message: text, nodeId })} />}
             {activeParabolaLesson && <section className="lesson-card" aria-label={`Lesson step ${activeParabolaLesson.step === 'select-shift' || activeParabolaLesson.step === 'change-shift' ? 1 : activeParabolaLesson.step === 'preview' ? 2 : 3} of 3`}>
               <div className="lesson-eyebrow">FIRST LESSON · PARABOLA</div>
               {activeParabolaLesson.step === 'select-shift' && <><strong>1. Change the vertical shift</strong><p>Select the Shift block to edit how far the curve moves up or down.</p><button className="button button-outline compact" onClick={() => focusValidationIssue({ code: 'lesson.focus', message: 'Select the vertical shift block.', nodeId: activeParabolaLesson.shiftNodeId, edgeId: null })}>Select Shift block</button></>}
@@ -1454,14 +1585,18 @@ function StudioWorkspace() {
           {dockTab === 'Assets' && <AssetsPanel projectId={currentProject?.id ?? null} assets={assets} uploading={assetUploading} onUpload={(file) => void uploadAsset(file)} onDelete={(assetId) => void deleteAsset(assetId)} />}
           {dockTab === 'Code' && <CodePanel code={compiledCode} sourceLine={compiledStale ? undefined : currentOutput?.sourceMap?.find((entry) => entry.nodeId === selectedNodeId)?.startLine} issues={compileIssues} findings={mathFindings} repairEnabled={Boolean(healthQuery.data?.llmConfigured)} repairing={assistantRepairing} onCompile={() => void compile()} onRepair={() => void repairGraph()} onIssue={compiledStale ? undefined : focusValidationIssue} onMathField={focusMathField} />}
           {dockTab === 'AI Search' && <>
+            {pipelineRun && <PipelineRunPanel run={pipelineRun} onCancel={cancelPipeline}
+              onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'pipeline.focus', message: text, nodeId })}
+              onRenderFinal={pipelineApplied ? renderFinal : undefined}
+              canRenderFinal={busy !== 'render' && !renderActive} />}
             {proposal && <ProposalReview key={proposal.review.runId ?? proposal.review.ir_digest}
               proposal={proposal.review} baseGraph={currentGraph} baseTimeline={timeline} components={componentsQuery.data ?? []}
               stale={!sameSceneRevision(proposal.identity, currentIdentity)} applying={proposalDecision === 'apply'} rejecting={proposalDecision === 'reject'}
               repairing={assistantRepairing} onApply={(candidateJobId) => void applyProposal(false, candidateJobId)}
               onCommit={currentProject && !dirty ? (candidateJobId) => void applyProposal(true, candidateJobId) : undefined}
               onReject={() => void rejectProposal()} onRepair={(index) => void repairProposalCandidate(index)} />}
-            {pendingProposal.current && <button className="button button-quiet compact" onClick={() => stopPendingProposal('cancelled')}>Cancel proposal</button>}
-            <SearchPanel query={assistantQuery} setQuery={setAssistantQuery} results={assistantResults} loading={assistantLoading} generating={assistantGenerating || assistantRepairing || Boolean(proposalDecision)} reindexing={assistantReindexing} generationEnabled={Boolean(healthQuery.data?.llmConfigured)} semanticConfigured={Boolean(healthQuery.data?.semanticRetrievalConfigured)} onSubmit={runSearch} onSuggest={() => void suggestAnimations()} onGenerate={() => void generateGraph()} onReindex={() => void reindexKnowledge()} onRefreshDocs={() => void reindexKnowledge(true)} onAdd={(id) => addById(id)} />
+            {pendingProposal.current && !pipelineWatch && <button className="button button-quiet compact" onClick={() => stopPendingProposal('cancelled')}>Cancel proposal</button>}
+            <SearchPanel query={assistantQuery} setQuery={setAssistantQuery} results={assistantResults} loading={assistantLoading} generating={assistantGenerating || assistantRepairing || Boolean(proposalDecision)} reindexing={assistantReindexing} generationEnabled={Boolean(healthQuery.data?.llmConfigured)} semanticConfigured={Boolean(healthQuery.data?.semanticRetrievalConfigured)} onSubmit={runSearch} onSuggest={() => void suggestAnimations()} onGenerate={() => void generateGraph()} onCreate={() => void createAnimation()} modelLabel={healthQuery.data?.llmModel ? `${healthQuery.data.llmModel}${healthQuery.data.reasoningEffort ? ` · ${healthQuery.data.reasoningEffort} reasoning` : ''}${healthQuery.data.llmModelVerified === false ? ' · unverified' : ''}` : null} onReindex={() => void reindexKnowledge()} onRefreshDocs={() => void reindexKnowledge(true)} onAdd={(id) => addById(id)} />
           </>}
           {dockTab === 'Logs' && <LogsPanel text={logs} job={job} findings={renderStale ? undefined : mathFindings} onIssue={renderStale ? undefined : focusValidationIssue} onMathField={focusMathField} onCancel={() => void cancelRender()} />}
         </div>

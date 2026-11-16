@@ -11,6 +11,7 @@ from .catalog.network import NETWORK_OPERATION_KINDS, NETWORK_SOURCE_KINDS, buil
 from .catalog.physics import QUANTITY_LABELS
 from .catalog.statistics import statistics_parameter_error
 from .catalog.three_d import three_d_parameter_error
+from .formula_tex import brace_error, formula_error, normalize_formula
 from .registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID, missing_port_capabilities
 from .schemas import MathFinding, NodeGraph, TimelineEvent, ValidationIssue
 from .temporal import TemporalAnalysis, analyze_timeline, event_end
@@ -19,9 +20,6 @@ from .verification.matrix import exact_matrix_rank
 from .verification.safe_expression import InvalidExpression, parse_expression
 from .verification.safe_expression import finite_number as _finite_number
 
-ALLOWED_FORMULA_COMMANDS = {"frac", "sqrt", "pi", "theta", "alpha", "beta", "gamma", "cdot", "times",
-                           "sin", "cos", "tan", "log", "sum", "int", "left", "right", "infty", "pm", "le", "ge"}
-FORMULA_PATTERN = re.compile(r"^[A-Za-z0-9 +\-*/=^_(){}\[\].,\\]+$")
 REPEATABLE_ANIMATION_KINDS = {"indicate", "wiggle", "flash", "circumscribe"}
 
 
@@ -56,12 +54,17 @@ def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
             return f"'{name}' must be non-empty text."
         if len(value) > spec.get("max_length", 1000):
             return f"'{name}' exceeds {spec['max_length']} characters."
+        if spec.get("tex"):
+            return formula_error(value)
     elif kind == "text_list":
         if not isinstance(value, list) or not spec.get("min_items", 0) <= len(value) <= spec.get("max_items", 100):
             return f"'{name}' must contain between {spec.get('min_items')} and {spec.get('max_items')} text items."
         if any(not isinstance(item, str) or not item.strip() or len(item) > spec.get("max_length", 120)
                for item in value):
             return f"Every item in '{name}' must be non-empty text within {spec.get('max_length', 120)} characters."
+        if spec.get("tex"):
+            # Terms are joined into one formula, so a brace may open in one term and close in a later one.
+            return next(filter(None, (formula_error(item, balanced=False) for item in value)), None) or brace_error(" ".join(value))
     elif kind == "number_list":
         if not isinstance(value, list) or not spec.get("min_items", 0) <= len(value) <= spec.get("max_items", 100):
             return f"'{name}' must contain between {spec.get('min_items')} and {spec.get('max_items')} numbers."
@@ -87,6 +90,8 @@ def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
         if any(not isinstance(cell, str) or not cell.strip() or len(cell) > spec.get("max_length", 120)
                for row in value for cell in row):
             return f"Every cell in '{name}' must be non-empty text within {spec.get('max_length', 120)} characters."
+        if spec.get("tex"):
+            return next(filter(None, (formula_error(cell) for row in value for cell in row)), None)
     elif kind == "enum":
         if value not in spec.get("options", []):
             return f"'{name}' must be one of: {', '.join(spec.get('options', []))}."
@@ -131,13 +136,19 @@ def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
     elif kind == "formula":
         if not isinstance(value, str) or not value.strip() or len(value) > spec.get("max_length", 120):
             return f"'{name}' must be a non-empty formula within {spec.get('max_length', 120)} characters."
-        if not FORMULA_PATTERN.fullmatch(value):
-            return "Formula contains characters outside the supported math subset."
-        commands = re.findall(r"\\([A-Za-z]+)", value)
-        unsupported = sorted(set(commands) - ALLOWED_FORMULA_COMMANDS)
-        if unsupported:
-            return f"Formula command(s) not supported: {', '.join(unsupported)}."
+        return formula_error(value)
     return None
+
+
+def _normalize_tex(value: Any, spec: dict[str, Any]) -> Any:
+    """Rewrite Unicode math in parameters rendered as TeX; other values are returned unchanged."""
+    if spec["type"] != "formula" and not spec.get("tex"):
+        return value
+    if isinstance(value, str):
+        return normalize_formula(value)
+    if isinstance(value, list):
+        return [_normalize_tex(item, spec) for item in value]
+    return value
 
 
 def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> ValidationOutcome:
@@ -168,7 +179,8 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
         for name in unknown:
             issue("parameter.unknown", f"'{name}' is not a parameter of {definition['name']}.", node_id=node.id, parameters=(name,))
         values = {name: spec["default"] for name, spec in parameter_specs.items()}
-        values.update((name, value) for name, value in node.parameters.items() if name in parameter_specs)
+        values.update((name, _normalize_tex(value, parameter_specs[name]))
+                      for name, value in node.parameters.items() if name in parameter_specs)
         normalized[node.id] = values
         invalid_value = False
         for name, spec in parameter_specs.items():

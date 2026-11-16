@@ -286,3 +286,13 @@ def resolve_network_operation(kind: str, p: dict[str, Any], graph: NetworkTopolo
             selection.append(edge if kind == "network_highlight_edges" else (start, end))
         return list(dict.fromkeys(selection))
     raise ValueError(f"Unsupported network operation {kind}.")
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+NETWORK_PRESENTATION: dict[str, dict] = {
+    "network.directed_edges": {"parameters": {"edges": {"help": "Pairs of vertex numbers. Each arrow goes from the first to the second."}}},
+    "network.highlight_edges": {"parameters": {"edges": {"help": "Edges to trace. Each pair must already be an edge of the network."}}},
+    "network.node_labels": {"parameters": {"labels": {"help": "One label per vertex, in vertex number order."}}},
+    "network.edge_labels": {"parameters": {"labels": {"help": "One label per edge, in the order the edges were entered."}}},
+    "network.path": {"parameters": {"start_vertex": {"help": "Number of the vertex where the path starts."}}},
+    "network.bipartition": {"parameters": {"color": {"label": "First color", "help": "Color of the first set of vertices."}}},
+}

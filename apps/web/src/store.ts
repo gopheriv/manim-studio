@@ -12,6 +12,8 @@ type StudioState = {
   dirty: boolean;
   selectedNodeId: string | null;
   components: ComponentDefinition[];
+  /** Messages from the last compile, by node; empty while the compiled result is stale. Shown as a badge on node cards. */
+  nodeIssues: Record<string, string[]>;
   historyPast: GraphSnapshot[];
   historyFuture: GraphSnapshot[];
   clipboard: GraphClipboard | null;
@@ -19,6 +21,7 @@ type StudioState = {
   setNodes: (nodes: Node[]) => void;
   setEdges: (edges: Edge[]) => void;
   setComponents: (components: ComponentDefinition[]) => void;
+  setNodeIssues: (issues: Record<string, string[]>) => void;
   setProject: (project: ProjectDocument | null) => void;
   setTimeline: (timeline: TimelineEvent[]) => void;
   setScene: (scene: SceneConfig) => void;
@@ -30,6 +33,8 @@ type StudioState = {
   pasteNodes: () => void;
   duplicateNodes: (ids: string[]) => void;
   addNode: (component: ComponentDefinition, position: { x: number; y: number }) => string;
+  /** Add a block already wired to one end of an existing block, as a single undo step. */
+  addConnectedNode: (component: ComponentDefinition, position: { x: number; y: number }, link: NodeLink) => string;
   updateParameter: (nodeId: string, name: string, value: unknown) => void;
   connect: (connection: Connection) => void;
   removeNodes: (ids: string[], edgeIds?: string[]) => void;
@@ -38,6 +43,15 @@ type StudioState = {
   applyGeneratedGraph: (graph: ProjectDocument['graph'], timeline: TimelineEvent[], scene?: SceneConfig) => void;
   insertGraphTemplate: (graph: ProjectGraph, timeline: TimelineEvent[]) => string | null;
   selectScene: (sceneId: string) => void;
+};
+
+export type NodeLink = {
+  /** The existing block and the handle the wire starts from. */
+  nodeId: string; handleId: string; handleType: 'source' | 'target';
+  /** The port of the new block that takes the other end. */
+  portId: string;
+  /** Select the new block (default) or keep the current selection. */
+  select?: boolean;
 };
 
 type GraphSnapshot = {
@@ -52,6 +66,20 @@ type GraphClipboard = Pick<GraphSnapshot, 'nodes' | 'edges' | 'timeline'>;
 const HISTORY_LIMIT = 100;
 
 const defaultScene: SceneConfig = { background: '#101722', quality: 'preview', frameRate: 30, frameWidth: 14.222, frameHeight: 8 };
+
+function nodeDataFor(component: ComponentDefinition): StudioNodeData {
+  return {
+    componentId: component.id,
+    name: component.name,
+    category: component.category,
+    description: component.description,
+    kind: component.kind,
+    executionBehavior: component.executionBehavior,
+    parameters: Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
+    inputs: component.inputs,
+    outputs: component.outputs,
+  };
+}
 
 function makeTimelineEvent(nodeId: string, timeline: TimelineEvent[]): TimelineEvent {
   const end = timeline.reduce((latest, event) => Math.max(latest, event.start + event.duration), 0);
@@ -98,7 +126,17 @@ function snapshot(state: Pick<StudioState, 'nodes' | 'edges' | 'timeline' | 'sce
   return structuredClone({ nodes: state.nodes, edges: state.edges, timeline: state.timeline, scene: state.scene });
 }
 
-function historyBeforeChange(state: StudioState): Pick<StudioState, 'historyPast' | 'historyFuture'> {
+// Consecutive edits of one parameter (typing a number, dragging a slider) form a single undo step.
+const PARAMETER_MERGE_MS = 1200;
+let lastParameterEdit: { key: string; at: number } | null = null;
+
+function historyBeforeChange(state: StudioState, mergeKey?: string): Pick<StudioState, 'historyPast' | 'historyFuture'> {
+  const now = Date.now();
+  if (mergeKey && lastParameterEdit?.key === mergeKey && now - lastParameterEdit.at < PARAMETER_MERGE_MS && state.historyPast.length > 0) {
+    lastParameterEdit = { key: mergeKey, at: now };
+    return { historyPast: state.historyPast, historyFuture: [] };
+  }
+  lastParameterEdit = mergeKey ? { key: mergeKey, at: now } : null;
   return {
     historyPast: [...state.historyPast, snapshot(state)].slice(-HISTORY_LIMIT),
     historyFuture: [],
@@ -139,6 +177,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   dirty: false,
   selectedNodeId: null,
   components: [],
+  nodeIssues: {},
   historyPast: [],
   historyFuture: [],
   clipboard: null,
@@ -158,6 +197,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     };
   }),
   setComponents: (components) => set({ components }),
+  setNodeIssues: (nodeIssues) => set({ nodeIssues }),
   setProject: (project) => set({ project }),
   setTimeline: (timeline) => set((state) => {
     const owners = animationGroupOwners(state.nodes, state.edges);
@@ -172,6 +212,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   beginHistory: () => set((state) => historyBeforeChange(state)),
   undo: () => set((state) => {
+    lastParameterEdit = null;
     const previous = state.historyPast.at(-1);
     if (!previous) return state;
     return {
@@ -183,6 +224,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     };
   }),
   redo: () => set((state) => {
+    lastParameterEdit = null;
     const next = state.historyFuture[0];
     if (!next) return state;
     return {
@@ -253,18 +295,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   addNode: (component, position) => {
     const id = nextNodeId();
-    const data: StudioNodeData = {
-      componentId: component.id,
-      name: component.name,
-      category: component.category,
-      description: component.description,
-      kind: component.kind,
-      executionBehavior: component.executionBehavior,
-      parameters: Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
-      inputs: component.inputs,
-      outputs: component.outputs,
-    };
-    const node: StudioNode = { id, type: 'studio', position, data, selected: true };
+    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: true };
     set((state) => {
       const nodes = [...state.nodes.map((entry) => ({ ...entry, selected: false })), node];
       const timeline = isTimelineAnimation(component)
@@ -273,11 +304,27 @@ export const useStudio = create<StudioState>((set, get) => ({
     });
     return id;
   },
+  addConnectedNode: (component, position, link) => {
+    const id = nextNodeId();
+    const select = link.select ?? true;
+    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: select };
+    set((state) => {
+      const nodes = [...(select ? state.nodes.map((entry) => ({ ...entry, selected: false })) : state.nodes), node];
+      const connection = link.handleType === 'source'
+        ? { source: link.nodeId, sourceHandle: link.handleId, target: id, targetHandle: link.portId }
+        : { source: id, sourceHandle: link.portId, target: link.nodeId, targetHandle: link.handleId };
+      const edges = addEdge({ ...connection, id: crypto.randomUUID(), type: 'smoothstep', animated: true }, state.edges);
+      const scheduled = isTimelineAnimation(component) ? [...state.timeline, makeTimelineEvent(id, state.timeline)] : state.timeline;
+      const timeline = regroupTimeline({ ...state, timeline: scheduled }, nodes, edges);
+      return { ...historyBeforeChange(state), nodes, edges, timeline, selectedNodeId: select ? id : state.selectedNodeId, dirty: true };
+    });
+    return id;
+  },
   updateParameter: (nodeId, name, value) => set((state) => {
     const node = state.nodes.find((entry) => entry.id === nodeId);
     if (!node || JSON.stringify(node.data.parameters[name]) === JSON.stringify(value)) return state;
     return {
-      ...historyBeforeChange(state),
+      ...historyBeforeChange(state, `${nodeId}::${name}`),
       nodes: state.nodes.map((node) => node.id === nodeId
         ? { ...node, data: { ...node.data, parameters: { ...node.data.parameters, [name]: value } } }
         : node),
@@ -376,9 +423,13 @@ export const useStudio = create<StudioState>((set, get) => ({
       };
     });
     const edges: StudioEdge[] = graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', animated: true }));
-    const previousNodeIds = new Set(get().nodes.map((node) => node.id));
-    const selectedNodeId = nodes.find((node) => !previousNodeIds.has(node.id))?.id ?? null;
-    set((state) => ({ ...historyBeforeChange(state), nodes, edges, timeline, scene: scene ?? state.scene, selectedNodeId, dirty: true }));
+    const previous = get();
+    const previousNodeIds = new Set(previous.nodes.map((node) => node.id));
+    // Select the first added node; otherwise keep the user's selection if that node survived the edit.
+    const kept = previous.selectedNodeId && nodes.some((node) => node.id === previous.selectedNodeId) ? previous.selectedNodeId : null;
+    const selectedNodeId = nodes.find((node) => !previousNodeIds.has(node.id))?.id ?? kept;
+    const selectedNodes = nodes.map((node) => node.id === selectedNodeId ? { ...node, selected: true } : node);
+    set((state) => ({ ...historyBeforeChange(state), nodes: selectedNodes, edges, timeline, scene: scene ?? state.scene, selectedNodeId, dirty: true }));
   },
   insertGraphTemplate: (graph, templateTimeline) => {
     const state = get();

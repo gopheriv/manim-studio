@@ -35,7 +35,7 @@ TEXT_COMPONENTS = [
           {"term_index": _p("integer", 0, min=0, max=40), "buff": _p("number", 0.08, min=0, max=0.5), "color": _COLOR},
           [_port("equation", "Matchable Equation", "mobject", required=True, requires_capabilities=["matchable_equation"])], ["equation", "term", "box"]),
     _text("typography.brace_label", "Brace with Label", "Place a brace and a label around a connected object.", "text_brace_label",
-          {"label": _TEXT, "direction": _p("enum", "down", options=["up", "down", "left", "right"]), "color": _COLOR},
+          {"label": {**_TEXT, "tex": True}, "direction": _p("enum", "down", options=["up", "down", "left", "right"]), "color": _COLOR},
           _object_input(), ["brace", "label", "measurement"]),
     _text("typography.bullet_list", "Bulleted List", "Lay out a short list of learning points with aligned bullet markers.", "text_bullet_list",
           {"items": _p("text_list", ["First idea", "Second idea"], min_items=2, max_items=8, max_length=100),
@@ -102,7 +102,7 @@ TEXT_COMPONENTS = [
           {"term_index": _p("integer", 0, min=0, max=40)},
           [_port("equation", "Matchable Equation", "mobject", required=True, requires_capabilities=["matchable_equation"])], ["math", "term", "selection"]),
     _text("typography.table", "Math Table", "Create a bounded rectangular table whose entries are rendered as mathematics.", "text_math_table",
-          {"entries": _p("text_matrix", [["x", "y"], ["0", "1"]], min_rows=1, max_rows=8, min_cols=1, max_cols=8, max_length=48),
+          {"entries": _p("text_matrix", [["x", "y"], ["0", "1"]], min_rows=1, max_rows=8, min_cols=1, max_cols=8, max_length=48, tex=True),
            "color": _COLOR}, tags=["table", "math", "data"]),
     _text("typography.title", "Title", "Create a prominent scene title with a configurable underline.", "text_title",
           {"text": _p("text", "A New Idea", max_length=100), "include_underline": _p("boolean", True), "color": _COLOR},
@@ -139,4 +139,38 @@ TEXT_MANIM_SYMBOLS = {
     "typography.table": ("MathTable",),
     "typography.title": ("Title",),
     "typography.underline": ("Underline",),
+}
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+TEXT_PRESENTATION: dict[str, dict] = {
+    "typography.arrow_annotation": {"parameters": {
+        "label": {"label": "Note", "help": "Text of the note."},
+        "direction": {"help": "Side of the target where the note is placed."}}},
+    "typography.boxed_term": {"parameters": {"buff": {"label": "Padding", "help": "Space between the term and the box."}}},
+    "typography.brace_label": {"parameters": {
+        "label": {"help": "Label beside the brace, typeset as math."},
+        "direction": {"help": "Side of the object the brace sits on."}}},
+    "typography.callout": {"parameters": {
+        "text": {"label": "Note", "help": "Text of the note."},
+        "direction": {"help": "Side of the target where the note is placed."}}},
+    "typography.code": {"parameters": {"color": {"help": "Not used: the code keeps its syntax-highlighting colors."}}},
+    "typography.coordinate_label": {"summary": ["label", "x", "y"], "parameters": {
+        "x": {"help": "x-coordinate of the point, in the axes' units.", "unit": "axis units"},
+        "y": {"help": "y-coordinate of the point, in the axes' units.", "unit": "axis units"},
+        "label": {"help": "Text beside the dot, for example (1, 1)."},
+        "direction": {"help": "Side of the dot where the label is placed."}}},
+    "typography.legend": {"parameters": {
+        "labels": {"help": "Name of each series, in order."},
+        "colors": {"help": "Color of each series' marker, in the same order as the labels."}}},
+    "typography.line_label": {"parameters": {"direction": {"help": "Side of the line where the label is placed."}}},
+    "typography.matrix_entry_label": {"parameters": {"color": {"help": "Color of the frame around the selected entry."}}},
+    "typography.mobject_table": {"parameters": {
+        "columns": {"help": "Objects per row. Connected objects fill the table row by row.", "group": "Shape"}}},
+    "typography.number_line_labels": {"parameters": {
+        "values": {"label": "Labelled values", "help": "Numbers written under the line. Each must lie within its range."}}},
+    "typography.overline": {"parameters": {"buff": {"help": "Space between the object and the line."}}},
+    "typography.underline": {"parameters": {"buff": {"help": "Space between the object and the line."}}},
+    "typography.point_label": {"parameters": {
+        "label": {"help": "Short name shown beside the point."},
+        "direction": {"help": "Side of the point where the label is placed."}}},
 }

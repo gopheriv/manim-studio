@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -15,16 +15,19 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import model_gateway
 from .db import session_scope
 from .graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, PatchConflict, editor_revision
 from .models import ProposalRunRecord
 from .schemas import RenderJobResponse, StrictModel
 
-ActivePhase = Literal["created", "retrieving", "proposing", "validating", "repairing"]
+PipelinePhase = Literal["storyboarding", "lowering", "simulating", "rendering_preview", "inspecting"]
+ActivePhase = Literal["created", "retrieving", "proposing", "validating", "repairing", PipelinePhase]
 StopStatus = Literal["cancelled", "superseded"]
 ReviewStatus = Literal["applied", "committed", "rejected"]
 RunStatus = Literal[ActivePhase, StopStatus, ReviewStatus, "ready_for_review", "failed", "budget_exhausted"]
-_ACTIVE = ("created", "retrieving", "proposing", "validating", "repairing")
+_ACTIVE = ("created", "retrieving", "proposing", "validating", "repairing",
+           "storyboarding", "lowering", "simulating", "rendering_preview", "inspecting")
 _run_id: ContextVar[str | None] = ContextVar("proposal_run_id", default=None)
 
 
@@ -57,7 +60,7 @@ class ProposalRun(StrictModel):
     project_id: str | None = Field(default=None, alias="projectId")
     scene_id: str | None = Field(default=None, alias="sceneId")
     base_revision: str | None = Field(default=None, alias="baseRevision")
-    mode: Literal["generate", "repair"] | None = None
+    mode: Literal["generate", "repair", "pipeline"] | None = None
     provider: str | None = None
     model: str | None = None
     failure_status: int | None = Field(default=None, alias="failureStatus")
@@ -69,6 +72,7 @@ class ProposalRun(StrictModel):
     model_usage: ModelUsage | None = Field(default=None, alias="modelUsage")
     model_cost: ModelCost | None = Field(default=None, alias="modelCost")
     proposal: GraphProposalReview | None = None
+    pipeline: dict[str, Any] | None = None
 
 
 class StopProposalRun(StrictModel):
@@ -220,6 +224,18 @@ def proposal_checkpoint(phase: ActivePhase) -> None:
         raise HTTPException(status_code=409, detail="This proposal run has stopped.")
 
 
+def pipeline_checkpoint(phase: ActivePhase, state: dict[str, Any]) -> None:
+    """Move a pipeline run to ``phase`` and publish its progress; stops the pipeline when the run was stopped."""
+    run_id = _run_id.get()
+    if run_id is None:
+        return
+    with session_scope() as session:
+        run = session.get(ProposalRunRecord, run_id)
+        context = {**run.context, "pipeline": state} if run is not None else None
+    if context is None or not _transition(run_id, phase, context=context):
+        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+
+
 def _read_model_usage(run_id: str) -> tuple[dict, ModelUsage]:
     with session_scope() as session:
         run = session.get(ProposalRunRecord, run_id)
@@ -313,9 +329,19 @@ def exhaust_model_budget_if_spent(minimum_output: int = 1) -> None:
             exhaust_model_budget("cost")
 
 
-def finish_proposal_run(proposal: GraphProposalReview) -> None:
+def finish_proposal_run(proposal: GraphProposalReview, *, candidate_render_job_id: str | None = None) -> None:
+    """Publish the proposal for review. A pipeline's matching preview is linked in the same update, so a client
+    never sees a run that is ready for review without its preview."""
     run_id = _run_id.get()
-    if run_id and not _transition(run_id, "ready_for_review", result=proposal.model_dump(mode="json", by_alias=True)):
+    if run_id is None:
+        return
+    fields: dict[str, Any] = {"result": proposal.model_dump(mode="json", by_alias=True)}
+    if candidate_render_job_id:
+        with session_scope() as session:
+            run = session.get(ProposalRunRecord, run_id)
+            if run is not None:
+                fields["context"] = {**run.context, "candidateRenderJobId": candidate_render_job_id}
+    if not _transition(run_id, "ready_for_review", **fields):
         raise HTTPException(status_code=409, detail="This proposal run has stopped.")
 
 
@@ -340,24 +366,28 @@ def _configured_model_cost(provider: str) -> ModelCost | None:
 
 
 @contextmanager
-def track_proposal_run(run_id: str | None, request: AIProposalRequest):
+def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: str | None = None,
+                       timeout_seconds: int | None = None):
     if run_id is None:
         yield
         return
     now = _now()
-    timeout = int(os.environ.get("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS", "650"))
+    timeout = timeout_seconds or int(os.environ.get("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS", "650"))
     if timeout <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS must be positive.")
     provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
-    output_limit = int(os.environ.get("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS", "4600"))
+    # Reasoning tokens count as output, so reasoning models get a larger default allowance.
+    reasoning = provider == "openai" and model_gateway.reasoning_effort() is not None
+    output_limit = int(os.environ.get("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS", "").strip() or ("60000" if reasoning else "4600"))
     if output_limit <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS must be positive.")
     usage = ModelUsage(outputLimit=output_limit if provider in {"openai", "ollama"} else None)
     cost = _configured_model_cost(provider)
-    context = {"projectId": request.project_id, "sceneId": request.scene_id, "mode": request.mode,
+    context = {"projectId": request.project_id, "sceneId": request.scene_id, "mode": mode or request.mode,
                "baseRevision": editor_revision(request), "prompt": request.prompt,
                "provider": provider, "modelUsage": usage.model_dump(by_alias=True),
-               "model": os.environ.get("MANIM_STUDIO_LLM_MODEL") or None}
+               "model": (model_gateway.active_model() if provider == "openai"
+                         else os.environ.get("MANIM_STUDIO_LLM_MODEL") or (model_gateway.preferred_model() if provider == "codex" else None))}
     if cost is not None:
         context["modelCost"] = cost.model_dump(mode="json", by_alias=True)
     try:
