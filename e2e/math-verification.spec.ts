@@ -135,7 +135,9 @@ test('checks a drawn tangent against the actual function and axes before exporti
   await endY.press('Tab');
   await refresh.click();
   await expect(report.getByText('verified', { exact: true })).toBeVisible({ timeout: 50_000 });
-  const frame = await renderAndReadFrame(page, testInfo.outputPath('verified-tangent.mp4'), 2.25);
+  // Read the 854x480 render at 640x360: at 320x180 the thin tangent kept only about 20 fully gold pixels (19 on Linux CI,
+  // 21 on Windows), so the check depended on the platform's scaler. At 640x360 it is about 280 gold and 900 teal pixels.
+  const frame = await renderAndReadFrame(page, testInfo.outputPath('verified-tangent.mp4'), 2.25, 640, 360);
   let gold = 0;
   let teal = 0;
   for (let i = 0; i < frame.length; i += 3) {
