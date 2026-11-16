@@ -13,13 +13,13 @@ test('checks the plotted expression, persists the claim, and blocks a false deri
   const report = page.getByRole('region', { name: 'Mathematical verification' });
   await expect(report.getByText('verified', { exact: true })).toBeVisible();
   await report.getByRole('button', { name: 'Inspect input' }).click();
-  await expect(page.getByLabel('expression', { exact: true })).toHaveValue('x**3');
-  await expect(page.getByLabel('expression', { exact: true })).toBeFocused();
+  await expect(page.getByLabel('Expression', { exact: true })).toHaveValue('x**3');
+  await expect(page.getByLabel('Expression', { exact: true })).toBeFocused();
 
   await report.getByRole('button', { name: 'derivative', exact: true }).click();
-  await expect(page.getByLabel('expected', { exact: true })).toHaveValue('3*x**2');
-  await expect(page.getByLabel('expected', { exact: true })).toBeFocused();
-  await page.getByLabel('expected', { exact: true }).fill('2*x');
+  await expect(page.getByLabel('Expected', { exact: true })).toHaveValue('3*x**2');
+  await expect(page.getByLabel('Expected', { exact: true })).toBeFocused();
+  await page.getByLabel('Expected', { exact: true }).fill('2*x');
   await page.getByRole('button', { name: 'Save project' }).click();
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
@@ -33,7 +33,7 @@ test('checks the plotted expression, persists the claim, and blocks a false deri
   await expect(report.getByText('disproved', { exact: true })).toBeVisible();
   await expect(report).toContainText('x = -1');
   await page.locator('.code-issues').getByRole('button', { name: /Parameters: expected/ }).click();
-  await expect(page.getByLabel('expected', { exact: true })).toBeFocused();
+  await expect(page.getByLabel('Expected', { exact: true })).toBeFocused();
   expect(renderCalls).toEqual([]);
 });
 
@@ -48,9 +48,10 @@ test('checks a connected matrix inverse with exact fractional entries', async ({
   await expect(report.getByText('verified', { exact: true })).toBeVisible();
   await expect(report).toContainText('1/2');
   await report.getByRole('button', { name: 'matrix inverse', exact: true }).click();
-  const expected = page.getByRole('textbox', { name: /^expected/ });
-  await expected.fill('[["1/3","-1/2"],["0","1"]]');
-  await expected.press('Tab');
+  const corner = page.getByRole('textbox', { name: 'Expected result row 1 column 1', exact: true });
+  await expect(corner).toHaveValue('1/2');
+  await corner.fill('1/3');
+  await corner.press('Tab');
   await page.getByRole('button', { name: 'Refresh code' }).click();
   await expect(report.getByText('disproved', { exact: true })).toBeVisible();
   await expect(report).toContainText('Row 1, column 1');
@@ -69,10 +70,12 @@ test('checks a projectile position at physical time before rendering the scene',
   await expect(report.getByText('Numerical check', { exact: true })).toBeVisible();
   await expect(report).toContainText('m at 0.5 s');
   await report.getByRole('button', { name: 'path position', exact: true }).click();
-  const expected = page.getByRole('textbox', { name: 'expected', exact: true });
-  await expect(expected).toBeFocused();
-  await expected.fill('[0,0]');
-  await expected.press('Tab');
+  const expectedX = page.getByRole('spinbutton', { name: 'Expected position x', exact: true });
+  const expectedY = page.getByRole('spinbutton', { name: 'Expected position y', exact: true });
+  await expect(expectedX).toBeFocused();
+  await expectedX.fill('0');
+  await expectedY.fill('0');
+  await expectedY.press('Tab');
   const renders: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/renders') renders.push(request.url());
@@ -82,8 +85,9 @@ test('checks a projectile position at physical time before rendering the scene',
   await expect(report).toContainText('Position error');
   expect(renders).toHaveLength(0);
 
-  await expected.fill('[1.434,0.822]');
-  await expected.press('Tab');
+  await expectedX.fill('1.434');
+  await expectedY.fill('0.822');
+  await expectedY.press('Tab');
   await refresh.click();
   await expect(report.getByText('verified', { exact: true })).toBeVisible();
   // 0.5 physical seconds is about 60% of the flight, which starts at 1.4s and plays for 2.5s.
@@ -111,13 +115,14 @@ test('checks a drawn tangent against the actual function and axes before exporti
   const report = page.getByRole('region', { name: 'Mathematical verification' });
   await expect(report.getByText('verified', { exact: true })).toBeVisible({ timeout: 50_000 });
   await report.getByRole('button', { name: 'tangent alignment' }).click();
-  await expect(page.getByRole('spinbutton', { name: 'at x', exact: true })).toBeFocused();
+  await expect(page.getByRole('spinbutton', { name: 'At x', exact: true })).toBeFocused();
   const line = page.locator('.react-flow__node[data-id="tangent"]');
   await line.focus();
   await line.press('Enter');
-  const end = page.getByRole('textbox', { name: 'end', exact: true });
-  await end.fill('[1.5,3]');
-  await end.press('Tab');
+  const endY = page.getByRole('spinbutton', { name: 'End y', exact: true });
+  await expect(page.getByRole('spinbutton', { name: 'End x', exact: true })).toHaveValue('1.5');
+  await endY.fill('3');
+  await endY.press('Tab');
   const renders: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/renders') renders.push(request.url());
@@ -126,8 +131,8 @@ test('checks a drawn tangent against the actual function and axes before exporti
   await expect(report.getByText('disproved', { exact: true })).toBeVisible({ timeout: 50_000 });
   await expect(report).toContainText('line direction differs');
   expect(renders).toHaveLength(0);
-  await end.fill('[1.5,2]');
-  await end.press('Tab');
+  await endY.fill('2');
+  await endY.press('Tab');
   await refresh.click();
   await expect(report.getByText('verified', { exact: true })).toBeVisible({ timeout: 50_000 });
   const frame = await renderAndReadFrame(page, testInfo.outputPath('verified-tangent.mp4'), 2.25);

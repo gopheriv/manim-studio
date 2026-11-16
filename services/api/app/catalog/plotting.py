@@ -156,3 +156,49 @@ PLOTTING_MANIM_SYMBOLS = {
     "plot.vector_field": ("ArrowVectorField",),
     "plot.volume_of_revolution": ("Surface",),
 }
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+PLOTTING_PRESENTATION: dict[str, dict] = {
+    "plot.area_between_curves": {"parameters": {
+        "x_min": {"label": "Left bound", "help": "x-value where the shaded region starts.", "unit": "axis units"},
+        "x_max": {"label": "Right bound", "help": "x-value where the shaded region ends.", "unit": "axis units"}}},
+    "plot.asymptote": {"summary": ["orientation", "value"], "parameters": {
+        "value": {"label": "Position", "help": "x-value of a vertical asymptote, or y-value of a horizontal one.", "unit": "axis units", "group": "Math"},
+        "extent": {"label": "Half length", "help": "How far the line reaches each side of the other axis, in that axis's units.", "unit": "axis units"}}},
+    "plot.bar_plot": {"parameters": {
+        "values": {"label": "Bar heights", "help": "Height of each bar, in the y-axis units.", "unit": "axis units"},
+        "labels": {"help": "Name under each bar, in order."}}},
+    "plot.complex_plane": {"parameters": {
+        "x_min": {"label": "Real minimum", "help": "Smallest real part shown."},
+        "x_max": {"label": "Real maximum", "help": "Largest real part shown."},
+        "y_min": {"label": "Imaginary minimum", "help": "Smallest imaginary part shown."},
+        "y_max": {"label": "Imaginary maximum", "help": "Largest imaginary part shown."}}},
+    "plot.contour_lines": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
+    "plot.level_curves": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
+    "plot.derivative_graph": {"parameters": {
+        "expression": {"help": "Function of x whose derivative is plotted. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."},
+        "delta": {"help": "Step used to estimate the derivative; smaller is more accurate."}}},
+    "plot.derivative_tangent_pair": {"parameters": {"delta": {"help": "Step used to estimate the derivative; smaller is more accurate."}}},
+    "plot.tangent_at_x": {"parameters": {"at_x": {"help": "x-value of the point of tangency, in the graph's units."}}},
+    "plot.discontinuity_marker": {"parameters": {"x": {"help": "x-value where the jump happens.", "unit": "axis units", "group": "Math"}}},
+    "plot.discrete_plot": {"parameters": {"expression": {"label": "Sequence", "help": "Value of the sequence as a function of the index, written as x."}}},
+    "plot.implicit_curve": {"parameters": {"expression": {"help": "The curve is drawn where this function of x and y equals zero."}}},
+    "plot.limit_marker": {"parameters": {
+        "x": {"help": "x-value being approached.", "unit": "axis units", "group": "Math"},
+        "y": {"help": "Limiting y-value, where the marker is drawn.", "unit": "axis units", "group": "Math"}}},
+    "plot.number_line": {"parameters": {"length": {"help": "Length of the line on screen."}}},
+    "plot.number_line_point": {"parameters": {
+        "value": {"help": "Number on the line where the point sits.", "group": "Math"},
+        "label": {"help": "Text above the point."}}},
+    "plot.parametric_implicit": {"parameters": {
+        "expression": {"help": "Function of x and y. Cells where it is below the threshold are shaded."},
+        "columns": {"help": "Number of grid cells across the x range."},
+        "rows": {"help": "Number of grid cells across the y range."}}},
+    "plot.secant_slope_group": {"parameters": {
+        "at_x": {"help": "x-value of the secant's first point."},
+        "delta": {"label": "Run", "help": "Horizontal distance between the secant's two points."}}},
+    "plot.slope_field": {"parameters": {"expression": {"label": "dy/dx", "help": "Slope at each point as a function of x and y."}}},
+    "plot.vector_field": {"parameters": {
+        "columns": {"help": "Not used yet: arrows are drawn at every whole-number grid point."},
+        "rows": {"help": "Not used yet: arrows are drawn at every whole-number grid point."}}},
+}

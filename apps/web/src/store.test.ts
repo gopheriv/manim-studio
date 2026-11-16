@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toProjectDocument, useStudio } from './store';
 import type { ComponentDefinition } from './types';
 
@@ -28,6 +28,63 @@ describe('studio graph state', () => {
     useStudio.setState({ nodes: [], edges: [], timeline: [], project: null, dirty: false,
       selectedNodeId: null, components: [circle, create], historyPast: [], historyFuture: [],
       clipboard: null, pasteCount: 0 });
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('merges consecutive edits of one parameter into a single undo step', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const store = useStudio.getState();
+    const nodeId = store.addNode(circle, { x: 0, y: 0 });
+    const steps = () => useStudio.getState().historyPast.length;
+    const before = steps();
+    // Typing "2.75" stores 2, 2.7 and 2.75 in quick succession.
+    for (const value of [2, 2.7, 2.75]) { store.updateParameter(nodeId, 'radius', value); vi.advanceTimersByTime(150); }
+    expect(steps()).toBe(before + 1);
+    useStudio.getState().undo();
+    expect(useStudio.getState().nodes[0].data.parameters.radius).toBe(1);
+    useStudio.getState().redo();
+    expect(useStudio.getState().nodes[0].data.parameters.radius).toBe(2.75);
+
+    // A pause, another parameter or node, or an undo starts a new step.
+    const afterRedo = steps();
+    store.updateParameter(nodeId, 'radius', 3);
+    vi.advanceTimersByTime(2000);
+    store.updateParameter(nodeId, 'radius', 4);
+    expect(steps()).toBe(afterRedo + 2);
+    const other = store.addNode(circle, { x: 200, y: 0 });
+    const withOther = steps();
+    store.updateParameter(other, 'radius', 2);
+    store.updateParameter(nodeId, 'radius', 5);
+    store.updateParameter(other, 'radius', 3);
+    expect(steps()).toBe(withOther + 3);
+  });
+
+  it('adds a connected animation with its timeline event as one undo step', () => {
+    const store = useStudio.getState();
+    const circleId = store.addNode(circle, { x: 0, y: 0 });
+    const steps = useStudio.getState().historyPast.length;
+    const createId = store.addConnectedNode(create, { x: 270, y: 0 }, { nodeId: circleId, handleId: 'object', handleType: 'source', portId: 'object', select: false });
+    let state = useStudio.getState();
+    expect(state.historyPast).toHaveLength(steps + 1);
+    expect(state.edges).toEqual([expect.objectContaining({ source: circleId, sourceHandle: 'object', target: createId, targetHandle: 'object' })]);
+    expect(state.timeline.map((event) => event.nodeId)).toEqual([createId]);
+    expect(state.selectedNodeId).toBe(circleId);
+    state.undo();
+    state = useStudio.getState();
+    expect(state.nodes.map((node) => node.id)).toEqual([circleId]);
+    expect(state.edges).toEqual([]);
+    expect(state.timeline).toEqual([]);
+
+    state.redo();
+    expect(useStudio.getState().nodes.map((node) => node.id)).toEqual([circleId, createId]);
+
+    // Dragging back from an input adds the provider on the other side and selects it.
+    const second = store.addConnectedNode(circle, { x: -270, y: 0 }, { nodeId: createId, handleId: 'object', handleType: 'target', portId: 'object' });
+    state = useStudio.getState();
+    expect(state.edges.at(-1)).toEqual(expect.objectContaining({ source: second, target: createId, targetHandle: 'object' }));
+    expect(state.selectedNodeId).toBe(second);
   });
 
   it('creates nodes with registry defaults and updates parameters', () => {

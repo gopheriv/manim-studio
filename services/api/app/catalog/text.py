@@ -140,3 +140,37 @@ TEXT_MANIM_SYMBOLS = {
     "typography.title": ("Title",),
     "typography.underline": ("Underline",),
 }
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+TEXT_PRESENTATION: dict[str, dict] = {
+    "typography.arrow_annotation": {"parameters": {
+        "label": {"label": "Note", "help": "Text of the note."},
+        "direction": {"help": "Side of the target where the note is placed."}}},
+    "typography.boxed_term": {"parameters": {"buff": {"label": "Padding", "help": "Space between the term and the box."}}},
+    "typography.brace_label": {"parameters": {
+        "label": {"help": "Label beside the brace, typeset as math."},
+        "direction": {"help": "Side of the object the brace sits on."}}},
+    "typography.callout": {"parameters": {
+        "text": {"label": "Note", "help": "Text of the note."},
+        "direction": {"help": "Side of the target where the note is placed."}}},
+    "typography.code": {"parameters": {"color": {"help": "Not used: the code keeps its syntax-highlighting colors."}}},
+    "typography.coordinate_label": {"summary": ["label", "x", "y"], "parameters": {
+        "x": {"help": "x-coordinate of the point, in the axes' units.", "unit": "axis units"},
+        "y": {"help": "y-coordinate of the point, in the axes' units.", "unit": "axis units"},
+        "label": {"help": "Text beside the dot, for example (1, 1)."},
+        "direction": {"help": "Side of the dot where the label is placed."}}},
+    "typography.legend": {"parameters": {
+        "labels": {"help": "Name of each series, in order."},
+        "colors": {"help": "Color of each series' marker, in the same order as the labels."}}},
+    "typography.line_label": {"parameters": {"direction": {"help": "Side of the line where the label is placed."}}},
+    "typography.matrix_entry_label": {"parameters": {"color": {"help": "Color of the frame around the selected entry."}}},
+    "typography.mobject_table": {"parameters": {
+        "columns": {"help": "Objects per row. Connected objects fill the table row by row.", "group": "Shape"}}},
+    "typography.number_line_labels": {"parameters": {
+        "values": {"label": "Labelled values", "help": "Numbers written under the line. Each must lie within its range."}}},
+    "typography.overline": {"parameters": {"buff": {"help": "Space between the object and the line."}}},
+    "typography.underline": {"parameters": {"buff": {"help": "Space between the object and the line."}}},
+    "typography.point_label": {"parameters": {
+        "label": {"help": "Short name shown beside the point."},
+        "direction": {"help": "Side of the point where the label is placed."}}},
+}

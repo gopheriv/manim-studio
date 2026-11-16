@@ -16,7 +16,6 @@ from ..graph_patches import GraphProposalReview, InvalidPatch, PatchApplication,
 from ..pipeline.orchestrator import Pipeline, PipelineOutcome, PipelineRequest, PipelineTools
 from ..proposal_runs import (
     ProposalRun,
-    attach_candidate_render,
     finish_proposal_run,
     pipeline_checkpoint,
     proposal_checkpoint,
@@ -146,10 +145,11 @@ def execute_pipeline(run_id: str, request: PipelineRequest, started: threading.E
                     with contextlib.suppress(HTTPException):
                         pipeline_checkpoint(pipeline.state["stage"], {**pipeline.state, "error": str(detail)[:600]})
                 raise
-            finish_proposal_run(review.model_copy(update={"run_id": UUID(run_id)}))
+            # The preview is linked only when it rendered exactly the scene being proposed.
             attempts = outcome.state.get("preview", {}).get("attempts", [])
-            if outcome.preview_job_id and attempts and attempts[-1].get("irDigest") == review.ir_digest:
-                attach_candidate_render(run_id, outcome.preview_job_id)
+            matches = bool(outcome.preview_job_id and attempts and attempts[-1].get("irDigest") == review.ir_digest)
+            finish_proposal_run(review.model_copy(update={"run_id": UUID(run_id)}),
+                                candidate_render_job_id=outcome.preview_job_id if matches else None)
     except Exception:  # the run record carries the failure status for the client
         logger.exception("AI pipeline run %s failed", run_id)
     finally:

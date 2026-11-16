@@ -9,7 +9,7 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/api/health` | API, ManimCE, FFmpeg, LaTeX, registry, and optional AI/RAG configuration status |
-| GET | `/api/components` | List blocks; optional `?category=` filter |
+| GET | `/api/components` | List blocks; optional `?category=` filter. Each block includes its editor `presentation` (icon, node-card summary, parameter labels, help, units, groups and widgets; see [NODE_SCHEMA.md](NODE_SCHEMA.md#presentation)) |
 | GET | `/api/components/{component_id}` | Read one stable registry definition |
 | GET | `/api/library/components` | List saved reusable graph components and searchable metadata |
 | POST | `/api/library/components` | Validate and explicitly save a named graph fragment with tags and timeline |

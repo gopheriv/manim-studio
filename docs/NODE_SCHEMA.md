@@ -1,6 +1,6 @@
 # Node schema
 
-The registry serves versioned definitions with stable IDs, category, engine, parameter schemas, input/output ports, descriptions, tags, mapped `manimSymbols`, and `documentationRefs`. Projects store normalized nodes as `{ id, componentId, parameters, position }`; edges store source/target IDs and handle IDs. React Flow-specific fields are not part of the backend graph contract.
+The registry serves versioned definitions with stable IDs, category, engine, parameter schemas, input/output ports, descriptions, tags, mapped `manimSymbols`, `documentationRefs`, and an editor `presentation`. Projects store normalized nodes as `{ id, componentId, parameters, position }`; edges store source/target IDs and handle IDs. React Flow-specific fields are not part of the backend graph contract.
 
 ## Port types
 
@@ -8,13 +8,34 @@ Typed ports include `scene`, `mobject`, `animation`, and dimension-specific phys
 
 ## Registry coverage
 
-The current 60 components cover scene setup (Create Scene, camera frame, background, output resolution, frame rate), geometry (circle, square, rectangle, triangle, polygon, line, arrow, vector, dot, axes, number plane, ellipse, arc, regular polygon, star, brace, surrounding rectangle, group), graphs (function graph), text (plain text and formula with scene-position parameters), algebra (matrix), physics (ideal constant-gravity projectile path, typed position/velocity/acceleration values, a downward gravity vector, force and mass values with an F/m acceleration operation, a connected constant-acceleration path, a frequency-driven oscillator, and a frictionless spring-mass path), animation (create, write, fade in/out, grow, rotate, scale, shift, move to, indicate, wiggle, flash, circumscribe, uncreate, in-place transform, replacement transform, move along path, wait), and Control (Sequence, Parallel, Delay, Repeat). The constant-acceleration path accepts typed position, velocity, and acceleration inputs; these inputs override its scalar fallback parameters and are evaluated with x(t)=x₀+vₓt+½aₓt² and y(t)=y₀+vᵧt+½aᵧt². Typed values use SI units (m, m/s, m/s²), force is measured in newtons, and mass in kilograms. Force ÷ Mass computes acceleration by Newton's second law. The typed kinematics path maps one meter to one Manim scene unit. The spring path computes ω=√(k/m) and x(t)=x_eq+x₀ cos(ωt)+(v₀/ω)sin(ωt), with k in N/m and m in kg; it assumes no damping or external force. These analytic models do not implement numerical multi-body simulation. Scene configuration nodes override the matching project-level renderer settings for that render. Axes and number planes expose both data ranges and scene lengths so users can control coordinate scaling.
+The registry holds 327 blocks in 13 categories: Scene, Geometry, Plotting & Calculus, Text, Algebra, Trackers, Physics, Animation, Control, Layout & Styling, Statistics & Data, Discrete Math & Networks, and 3D & Camera. [BLOCKS.md](BLOCKS.md) lists every block with its ports and parameters; it is generated from the registry (`python -m app.catalog.docs` in `services/api`) and a test fails when it is stale.
 
 Sequence and Parallel blocks connect scheduled animation or Delay outputs. Sequence input order follows edge creation order and validation requires the connected timeline events to follow that order without overlap. Parallel requires all connected events to share a start time; the compiler emits them together as an `AnimationGroup`. Delay is a timeline Wait event. Repeat wraps one scheduled `Indicate`, `Wiggle`, `Flash`, or `Circumscribe` node and emits repeated fresh animation instances within that node's total timeline duration. Unsupported repeat sources and conflicting Sequence/Parallel membership are rejected before compilation. `geometry.group` remains the reusable Mobject group operation.
 
 Physics paths use analytic position functions and Manim `ParametricFunction` geometry. Connect one to `animation.move_along_path` to animate a Mobject; timeline easing must be linear so the motion parameter remains physical time. The kinematic path assumes constant acceleration, and the oscillation path models an ideal one-dimensional harmonic oscillator, while the spring path computes ω=√(k/m) for a frictionless mass-spring system. These paths do not model air resistance, damping, or external forces.
 
 Each definition has a fixed `kind` mapped to compiler logic. `manimSymbols` maps compatible components to public symbols in the installed ManimCE package; `documentationRefs` exposes those symbols as `manim://` references. Studio-only operations can instead point to their repository documentation. Adding a registry item without a generator path is rejected by compiler coverage tests.
+
+## Presentation
+
+Each definition carries a `presentation` object for the editor. It is separate from the parameter schema: validation, the IR, generated code and the catalog sent to the model read `parameters` and never read `presentation`.
+
+```
+presentation: {
+  icon: "circle",                  // token from the icon vocabulary
+  summary: ["radius"],             // up to three parameters shown on the node card
+  groups: ["Shape", "Style"],      // inspector sections, in order
+  parameters: { radius: { label, help, group, widget, unit?, step?, optionLabels?, variables?,
+                          axisLabels?, columnLabels?, visibleWhen? } },
+  ports: { inputs: { axes: { typeLabel, accepts? } }, outputs: { object: { typeLabel } } }
+}
+```
+
+- **Source:** `app/catalog/presentation.py` holds a glossary keyed by parameter name, or `name:type` where one name has several types. Each family module (`app/catalog/*.py`, and `registry.py` for the base blocks) adds a `PRESENTATION` dict with only what differs.
+- **Widgets:** `number`, `slider`, `angle`, `integer`, `toggle`, `select`, `color`, `text`, `multiline`, `formula`, `expression`, `point`, `point3`, `point_list`, `number_list`, `text_list`, `color_list`, `matrix`, `text_matrix`. A widget must fit the parameter type; a slider needs a minimum and a maximum.
+- **Units:** angles state `rad` or `°`. Lengths in scene coordinates use `units`; values in a connected coordinate system use `axis units`; physics blocks use SI units.
+- **`visibleWhen`:** `{ parameter, equals: [...] }` or `{ inputConnected, is }`. The inspector hides the parameter otherwise; the stored value is kept.
+- **Gate:** `presentation_issues()` reports any block without a valid icon and summary, or any parameter without a label, a help sentence, a known group and a fitting widget. `tests/test_presentation.py` runs it on every change and `python -m app.catalog.release` runs it for tagged releases.
 
 ## Parameter validation
 

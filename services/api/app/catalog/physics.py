@@ -108,3 +108,18 @@ PHYSICS_MANIM_SYMBOLS = {
         "constant_force_work": ("Arrow", "MathTex"), "torque_diagram": ("Arrow", "MathTex"),
     }.items()
 }
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+PHYSICS_FAMILY_PRESENTATION: dict[str, dict] = {
+    "physics.force_diagram": {"parameters": {"scale": {"label": "Force scale", "help": "Scene units drawn per newton. Lower it for large forces.", "unit": "units/N"}}},
+    "physics.potential_energy": {"parameters": {"height": {"help": "Height above the level where potential energy is zero.", "unit": "m", "group": "Physics"}}},
+    "physics.pendulum": {"parameters": {"length": {"help": "Length of the pendulum.", "unit": "m", "group": "Physics"}}},
+    "physics.kinematics_time_plot": {"parameters": {"duration": {"help": "Time span plotted, starting at t = 0."}}},
+    "physics.projectile_measures": {"parameters": {
+        "speed": {"label": "Launch speed", "help": "Speed of the projectile at launch."},
+        "angle_degrees": {"label": "Launch angle", "help": "Angle above the horizontal at launch."}}},
+    "physics.centripetal_diagram": {"parameters": {
+        "radius": {"help": "Radius of the circular path.", "unit": "m", "group": "Physics"},
+        "angle_degrees": {"label": "Position on circle", "help": "Where the object sits on the circle, anticlockwise from the right."}}},
+    "physics.inclined_plane": {"parameters": {"angle_degrees": {"label": "Ramp angle", "help": "Angle of the ramp above the horizontal."}}},
+}

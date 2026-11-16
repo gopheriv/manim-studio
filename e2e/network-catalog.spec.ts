@@ -30,7 +30,7 @@ test('wires a network traversal, saves a different start vertex, and exports the
 
   await example.selectOption({ label: 'Networks · Visit vertices in layers' });
   await node(page, 'Breadth First Traversal').click();
-  const start = page.getByRole('spinbutton', { name: 'start vertex', exact: true });
+  const start = page.getByRole('spinbutton', { name: 'Start vertex', exact: true });
   await expect(start).toHaveValue('1');
   await start.fill('3');
   await page.getByRole('button', { name: 'Save project' }).click();

@@ -29,20 +29,25 @@ test('connects a typed vector, saves a new projection direction, and exports the
   await example.selectOption({ label: 'Linear Algebra · Project a vector' });
   const direction = page.locator('.react-flow__node[data-id="direction"]');
   await direction.click();
-  const coordinates = page.getByRole('textbox', { name: /^coordinates/ });
-  await expect(coordinates).toHaveValue('[2,0]');
-  await coordinates.fill('[8,1]');
-  await coordinates.press('Tab');
+  const x = page.getByRole('spinbutton', { name: 'Coordinates x', exact: true });
+  const y = page.getByRole('spinbutton', { name: 'Coordinates y', exact: true });
+  await expect(x).toHaveValue('2');
+  await expect(y).toHaveValue('0');
+  await x.fill('8');
   await expect(page.getByText('Each coordinate must be at most 6.')).toBeVisible();
-  await coordinates.fill('[2,1]');
-  await coordinates.press('Tab');
+  // An out-of-range coordinate never reaches the scene; leaving the field restores the last accepted value.
+  await x.press('Tab');
+  await expect(x).toHaveValue('2');
+  await y.fill('1');
+  await y.press('Tab');
   await page.getByRole('button', { name: 'Save project' }).click();
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const name = await page.getByLabel('Project name').inputValue();
   await page.reload();
   await expect(page.getByLabel('Project name')).toHaveValue(name);
   await direction.click();
-  await expect(coordinates).toHaveValue('[2,1]');
+  await expect(x).toHaveValue('2');
+  await expect(y).toHaveValue('1');
 
   await previewTimelineEnd(page, 2);
   await page.screenshot({ path: testInfo.outputPath('vector-projection-preview.png') });

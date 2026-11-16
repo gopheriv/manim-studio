@@ -173,3 +173,45 @@ EXPANDED_MANIM_SYMBOLS = {
     "layout.rotate_about_point": ("Mobject.rotate",), "layout.scale_about_point": ("Mobject.scale",),
     "layout.set_color_gradient": ("Mobject.set_color_by_gradient",),
 }
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+EXPANSION_PRESENTATION: dict[str, dict] = {
+    "geometry.angle_marker": {"parameters": {"radius": {"help": "Radius of the arc that marks the angle."}}},
+    "geometry.curved_arrow": {"parameters": {"angle": {"label": "Bend", "help": "How strongly the arrow curves; 0 is straight and the sign picks the side."}}},
+    "geometry.curved_double_arrow": {"parameters": {"angle": {"label": "Bend", "help": "How strongly the arrow curves; 0 is straight and the sign picks the side."}}},
+    "geometry.tangent_line": {"parameters": {"length": {"help": "Length of the tangent segment."}}},
+    "geometry.cubic_bezier": {"parameters": {"points": {"help": "Start, first handle, second handle and end, in scene coordinates."}}},
+    "geometry.quadratic_bezier": {"parameters": {"points": {"help": "Start, control point and end, in scene coordinates."}}},
+    "geometry.smooth_path": {"parameters": {"points": {"label": "Points", "help": "Points the curve passes through, in order, in scene coordinates."}}},
+    "geometry.arc_between_points": {"parameters": {"angle": {"label": "Sweep", "help": "Angle the arc covers between the two points; larger values bulge more."}}},
+    "geometry.sector": {"parameters": {"angle": {"label": "Sweep", "help": "Angle the sector covers, anticlockwise from its start angle."}}},
+    "geometry.annular_sector": {"parameters": {"angle": {"label": "Sweep", "help": "Angle the segment covers, anticlockwise from its start angle."}}},
+    "geometry.right_angle_marker": {"parameters": {"length": {"label": "Size", "help": "Side length of the square corner mark."}}},
+    "geometry.tangent_marker": {"parameters": {"length": {"label": "Arrow length", "help": "Length of the direction arrow."}}},
+    "geometry.endpoint_brace": {"parameters": {"direction": {"help": "Side of the segment the brace bulges towards."}}},
+    "layout.arrange": {"parameters": {
+        "direction": {"label": "Direction", "help": "Direction in which each object is placed after the previous one."},
+        "buff": {"label": "Spacing", "help": "Space between neighbouring objects."}}},
+    "layout.arrange_grid": {"summary": ["rows", "cols"], "parameters": {"rows": {"help": "Number of rows in the grid.", "group": "Shape"}}},
+    "layout.align_to": {"parameters": {"direction": {"label": "Edge", "help": "Edge of the object that is lined up with the same edge of the reference."}}},
+    "layout.to_edge": {"parameters": {
+        "direction": {"label": "Edge", "help": "Frame edge the object moves to."},
+        "buff": {"label": "Margin", "help": "Distance kept from the frame edge."}}},
+    "layout.to_corner": {"parameters": {
+        "direction": {"label": "Corner", "help": "Frame corner the object moves to."},
+        "buff": {"label": "Margin", "help": "Distance kept from the frame edges."}}},
+    "layout.set_fill": {"summary": ["opacity"]},
+    "layout.set_stroke": {"summary": ["width"], "parameters": {
+        "width": {"label": "Stroke width", "help": "Thickness of the outline.", "unit": None, "group": "Style"}}},
+    "layout.set_opacity": {"summary": ["opacity"]},
+    "layout.set_z_index": {"summary": ["z_index"]},
+    "layout.set_sheen": {"parameters": {"factor": {"label": "Strength", "help": "Strength of the highlight; negative values darken instead.", "group": "Style"}}},
+    "layout.flip": {"parameters": {"axis": {"label": "Flip", "help": "Which way the object is mirrored.",
+                                           "optionLabels": {"vertical": "Top to bottom", "horizontal": "Left to right"}}}},
+    "layout.stretch": {"parameters": {
+        "factor": {"label": "Stretch factor", "help": "How much longer the object becomes along the chosen axis; 1 leaves it unchanged."},
+        "axis": {"help": "Axis the object is stretched along."}}},
+    "layout.stretch_to_width": {"parameters": {"width": {"label": "New width", "help": "Width the object is stretched to; its height stays the same."}}},
+    "layout.stretch_to_height": {"parameters": {"height": {"label": "New height", "help": "Height the object is stretched to; its width stays the same."}}},
+    "layout.rotate_about_point": {"parameters": {"angle": {"help": "How far the object turns about the pivot; positive is anticlockwise."}}},
+}

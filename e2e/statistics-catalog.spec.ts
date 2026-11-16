@@ -30,7 +30,7 @@ test('browses data blocks and renders an edited histogram through the editor', a
   await example.selectOption({ label: 'Statistics · Bin observations' });
   await expect(node(page, 'Histogram')).toHaveCount(1);
   await node(page, 'Histogram').click();
-  const bins = page.getByLabel('bins', { exact: true });
+  const bins = page.getByLabel('Bins', { exact: true });
   await expect(bins).toHaveValue('4');
   await bins.fill('5');
   await page.getByRole('button', { name: 'Save project' }).click();
@@ -42,7 +42,7 @@ test('browses data blocks and renders an edited histogram through the editor', a
   await page.reload();
   await expect(page.getByLabel('Project name')).toHaveValue(name);
   await node(page, 'Histogram').click();
-  await expect(page.getByLabel('bins', { exact: true })).toHaveValue('5');
+  await expect(page.getByLabel('Bins', { exact: true })).toHaveValue('5');
 
   await previewTimelineEnd(page, 2);
   await page.screenshot({ path: testInfo.outputPath('histogram-preview.png') });

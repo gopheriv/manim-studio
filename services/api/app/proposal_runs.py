@@ -236,19 +236,6 @@ def pipeline_checkpoint(phase: ActivePhase, state: dict[str, Any]) -> None:
         raise HTTPException(status_code=409, detail="This proposal run has stopped.")
 
 
-def attach_candidate_render(run_id: str, job_id: str) -> bool:
-    """Show a finished pipeline preview as the run's candidate render (only while it awaits review)."""
-    with session_scope() as session:
-        run = session.get(ProposalRunRecord, run_id)
-        if run is None:
-            return False
-        changed = session.execute(update(ProposalRunRecord).where(
-            ProposalRunRecord.id == run_id, ProposalRunRecord.status == "ready_for_review",
-            ProposalRunRecord.context["candidateRenderJobId"].as_string().is_(None),
-        ).values(context={**run.context, "candidateRenderJobId": job_id}, updated_at=_now()))
-        return changed.rowcount == 1
-
-
 def _read_model_usage(run_id: str) -> tuple[dict, ModelUsage]:
     with session_scope() as session:
         run = session.get(ProposalRunRecord, run_id)
@@ -342,9 +329,19 @@ def exhaust_model_budget_if_spent(minimum_output: int = 1) -> None:
             exhaust_model_budget("cost")
 
 
-def finish_proposal_run(proposal: GraphProposalReview) -> None:
+def finish_proposal_run(proposal: GraphProposalReview, *, candidate_render_job_id: str | None = None) -> None:
+    """Publish the proposal for review. A pipeline's matching preview is linked in the same update, so a client
+    never sees a run that is ready for review without its preview."""
     run_id = _run_id.get()
-    if run_id and not _transition(run_id, "ready_for_review", result=proposal.model_dump(mode="json", by_alias=True)):
+    if run_id is None:
+        return
+    fields: dict[str, Any] = {"result": proposal.model_dump(mode="json", by_alias=True)}
+    if candidate_render_job_id:
+        with session_scope() as session:
+            run = session.get(ProposalRunRecord, run_id)
+            if run is not None:
+                fields["context"] = {**run.context, "candidateRenderJobId": candidate_render_job_id}
+    if not _transition(run_id, "ready_for_review", **fields):
         raise HTTPException(status_code=409, detail="This proposal run has stopped.")
 
 

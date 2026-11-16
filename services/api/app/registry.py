@@ -36,7 +36,7 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("geometry.dot", "Dot", "Geometry", "Place a dot at a coordinate.", "dot", {"x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8), "radius": _p("number", 0.08, min=0.02, max=0.5), "color": COLOR}, tags=["point", "marker"]),
     _node("geometry.axes", "Axes", "Geometry", "Create a coordinate system with configurable data ranges and scene lengths.", "axes", {"x_min": _p("number", -5, min=-20, max=0), "x_max": _p("number", 5, min=0, max=20), "y_min": _p("number", -3, min=-20, max=0), "y_max": _p("number", 3, min=0, max=20), "x_length": _p("number", 12.8, min=2, max=20), "y_length": _p("number", 7.2, min=2, max=12), "color": COLOR}, outputs=[_port("object", "Coordinate System", "mobject", capabilities=["coordinate_system", "two_dimensional_axes"])], tags=["axes", "coordinates", "graph"]),
     _node("geometry.number_plane", "Number Plane", "Geometry", "Create a two-dimensional number plane with configurable data ranges and scene lengths.", "number_plane", {"x_min": _p("number", -5, min=-20, max=0), "x_max": _p("number", 5, min=0, max=20), "y_min": _p("number", -3, min=-20, max=0), "y_max": _p("number", 3, min=0, max=20), "x_length": _p("number", 12.8, min=2, max=20), "y_length": _p("number", 7.2, min=2, max=12), "color": COLOR}, outputs=[_port("object", "Coordinate System", "mobject", capabilities=["coordinate_system", "two_dimensional_axes"])], tags=["plane", "coordinates", "grid"]),
-    _node("geometry.function_graph", "Function Graph", "Graphs", "Plot a validated real-valued function on coordinate axes.", "function_graph", {"expression": _p("expression", "x**2", max_length=120), "x_min": _p("number", -3, min=-10, max=0), "x_max": _p("number", 3, min=0, max=10), "color": COLOR}, inputs=[_port("axes", "Axes", "mobject", requires_capabilities=["coordinate_system"])], tags=["function", "plot", "parabola", "graph"]),
+    _node("geometry.function_graph", "Function Graph", "Plotting & Calculus", "Plot a validated real-valued function on coordinate axes.", "function_graph", {"expression": _p("expression", "x**2", max_length=120), "x_min": _p("number", -3, min=-10, max=0), "x_max": _p("number", 3, min=0, max=10), "color": COLOR}, inputs=[_port("axes", "Axes", "mobject", requires_capabilities=["coordinate_system"])], tags=["function", "plot", "parabola", "graph"], subcategory="Calculus"),
     _node("typography.text", "Text", "Text", "Display plain text using Manim's Text object at a configurable scene position.", "text", {"text": _p("text", "Hello, math!", max_length=160), "font_size": _p("integer", 36, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, tags=["label", "title", "text"]),
     _node("typography.formula", "Math Formula", "Text", "Render a restricted LaTeX math expression at a configurable scene position.", "formula", {"tex": _p("formula", r"y=x^2", max_length=120), "font_size": _p("integer", 48, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, tags=["equation", "latex", "math"]),
     _node("typography.math_terms", "Matchable Math Terms", "Text", "Render a bounded list of separate LaTeX parts so matching transforms can move identical terms independently.", "math_terms", {"terms": _p("text_list", ["x^2", "+", "y^2", "=", "1"], min_items=1, max_items=20, max_length=120, tex=True), "font_size": _p("integer", 48, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, outputs=[_port("object", "Matchable Equation", "mobject", capabilities=["matchable_equation"])], tags=["equation", "terms", "matching", "latex", "algebra"], subcategory="Equation Terms"),
@@ -139,16 +139,17 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("control.repeat", "Repeat", "Control", "Repeat a transient emphasis animation the selected number of times within its timeline duration.", "control_repeat", {"count": _p("integer", 2, min=2, max=12)}, inputs=[_port("animation", "Animation", "animation", required=True)], outputs=[], tags=["repeat", "loop", "cycle", "emphasis"]),
 ]
 
-from .catalog.algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS, VERIFIABLE_MATRIX_KINDS
-from .catalog.animation import ANIMATION_COMPONENTS, ANIMATION_MANIM_SYMBOLS, ANIMATION_TAGGED_FILES
-from .catalog.expansion import EXPANDED_MANIM_SYMBOLS, EXPANSION_COMPONENTS
-from .catalog.network import NETWORK_COMPONENTS, NETWORK_MANIM_SYMBOLS
-from .catalog.physics import PHYSICS_COMPONENTS, PHYSICS_MANIM_SYMBOLS
-from .catalog.plotting import PLOTTING_COMPONENTS, PLOTTING_MANIM_SYMBOLS
-from .catalog.reactive import REACTIVE_COMPONENTS, REACTIVE_MANIM_SYMBOLS
-from .catalog.statistics import STATISTICS_COMPONENTS, STATISTICS_MANIM_SYMBOLS
-from .catalog.text import TEXT_COMPONENTS, TEXT_MANIM_SYMBOLS
-from .catalog.three_d import THREE_D_COMPONENTS, THREE_D_MANIM_SYMBOLS
+from .catalog import presentation
+from .catalog.algebra import ALGEBRA_COMPONENTS, ALGEBRA_MANIM_SYMBOLS, ALGEBRA_PRESENTATION, VERIFIABLE_MATRIX_KINDS
+from .catalog.animation import ANIMATION_COMPONENTS, ANIMATION_MANIM_SYMBOLS, ANIMATION_PRESENTATION, ANIMATION_TAGGED_FILES
+from .catalog.expansion import EXPANDED_MANIM_SYMBOLS, EXPANSION_COMPONENTS, EXPANSION_PRESENTATION
+from .catalog.network import NETWORK_COMPONENTS, NETWORK_MANIM_SYMBOLS, NETWORK_PRESENTATION
+from .catalog.physics import PHYSICS_COMPONENTS, PHYSICS_FAMILY_PRESENTATION, PHYSICS_MANIM_SYMBOLS
+from .catalog.plotting import PLOTTING_COMPONENTS, PLOTTING_MANIM_SYMBOLS, PLOTTING_PRESENTATION
+from .catalog.reactive import REACTIVE_COMPONENTS, REACTIVE_MANIM_SYMBOLS, REACTIVE_PRESENTATION
+from .catalog.statistics import STATISTICS_COMPONENTS, STATISTICS_MANIM_SYMBOLS, STATISTICS_PRESENTATION
+from .catalog.text import TEXT_COMPONENTS, TEXT_MANIM_SYMBOLS, TEXT_PRESENTATION
+from .catalog.three_d import THREE_D_COMPONENTS, THREE_D_MANIM_SYMBOLS, THREE_D_PRESENTATION
 
 COMPONENTS.extend(EXPANSION_COMPONENTS)
 COMPONENTS.extend(TEXT_COMPONENTS)
@@ -329,6 +330,85 @@ for _component in COMPONENTS:
         for symbol in _symbols if symbol in MANIM_TAGGED_SOURCE_FILES
     })
     _component["documentationRefs"].extend(tagged_refs)
+
+# Editor presentation overrides for the blocks defined in this module (see app/catalog/presentation.py).
+BASE_PRESENTATION: dict[str, dict[str, Any]] = {
+    "geometry.triangle": {"parameters": {"size": {"help": "Diameter of the circle through the three corners."}}},
+    "geometry.vector": {"parameters": {
+        "x": {"label": "x component", "help": "Horizontal component. The vector is drawn from the origin.", "group": "Shape"},
+        "y": {"label": "y component", "help": "Vertical component. The vector is drawn from the origin.", "group": "Shape"}}},
+    "geometry.dot": {"summary": ["x", "y"], "parameters": {"radius": {"label": "Dot size", "help": "Radius of the dot."}}},
+    "geometry.axes": {"summary": ["x_min", "x_max"], "parameters": {
+        "x_min": {"help": "Smallest x shown on the axis."}, "x_max": {"help": "Largest x shown on the axis."},
+        "y_min": {"help": "Smallest y shown on the axis."}, "y_max": {"help": "Largest y shown on the axis."},
+        "color": {"help": "Color of the axes."}}},
+    "geometry.number_plane": {"summary": ["x_min", "x_max"], "parameters": {
+        "x_min": {"help": "Smallest x shown on the plane."}, "x_max": {"help": "Largest x shown on the plane."},
+        "y_min": {"help": "Smallest y shown on the plane."}, "y_max": {"help": "Largest y shown on the plane."},
+        "color": {"help": "Color of the grid lines."}}},
+    "geometry.function_graph": {"parameters": {
+        "x_min": {"help": "Left end of the plotted interval.", "unit": "axis units"},
+        "x_max": {"help": "Right end of the plotted interval.", "unit": "axis units"}}},
+    "geometry.arc": {"parameters": {"angle": {"label": "Sweep", "help": "Angle the arc covers, anticlockwise from its start angle."}}},
+    "geometry.regular_polygon": {"parameters": {"radius": {"help": "Distance from the center to each corner."}}},
+    "geometry.star": {"parameters": {
+        "outer_radius": {"help": "Distance from the center to the outer points."},
+        "inner_radius": {"help": "Distance from the center to the inner corners. Must be smaller than the outer radius."}}},
+    "geometry.brace": {"parameters": {"direction": {"help": "Side of the object the brace sits on."}}},
+    "geometry.surrounding_rectangle": {"parameters": {"buff": {"label": "Padding", "help": "Space between the object and the rectangle."}}},
+    "reactive.scalar_tracker": {"parameters": {
+        "value": {"label": "Starting value", "help": "Value of the tracker before any animation changes it.", "group": "Math"}}},
+    "reactive.point_on_graph": {"parameters": {
+        "expression": {"help": "Function of x that the point stays on. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."},
+        "radius": {"label": "Dot size", "help": "Radius of the dot."}}},
+    "reactive.secant_line": {"parameters": {
+        "delta": {"label": "Run", "help": "Horizontal distance from the tracked x to the secant's second point."}}},
+    "physics.projectile_path": {"parameters": {
+        "speed": {"label": "Launch speed", "help": "Speed of the projectile at launch."},
+        "angle_degrees": {"label": "Launch angle", "help": "Angle above the horizontal at launch."}}},
+    "physics.position": {"parameters": {
+        "x": {"help": "Horizontal position.", "unit": "m", "group": "Physics"},
+        "y": {"help": "Vertical position.", "unit": "m", "group": "Physics"}}},
+    "physics.velocity": {"parameters": {
+        "x": {"help": "Horizontal velocity; positive is to the right.", "unit": "m/s", "group": "Physics"},
+        "y": {"help": "Vertical velocity; positive is upward.", "unit": "m/s", "group": "Physics"}}},
+    "physics.acceleration": {"parameters": {
+        "x": {"help": "Horizontal acceleration; positive is to the right.", "unit": "m/s²", "group": "Physics"},
+        "y": {"help": "Vertical acceleration; positive is upward.", "unit": "m/s²", "group": "Physics"}}},
+    "physics.force": {"parameters": {
+        "x": {"help": "Horizontal force; positive is to the right.", "unit": "N", "group": "Physics"},
+        "y": {"help": "Vertical force; positive is upward.", "unit": "N", "group": "Physics"}}},
+    "physics.kinematic_path": {"summary": ["duration"], "parameters": {
+        "x0": {"visibleWhen": {"inputConnected": "position", "is": False}},
+        "y0": {"visibleWhen": {"inputConnected": "position", "is": False}},
+        "vx": {"visibleWhen": {"inputConnected": "velocity", "is": False}},
+        "vy": {"visibleWhen": {"inputConnected": "velocity", "is": False}},
+        "ax": {"visibleWhen": {"inputConnected": "acceleration", "is": False}},
+        "ay": {"visibleWhen": {"inputConnected": "acceleration", "is": False}}}},
+    "animation.rotate": {"parameters": {"angle": {"help": "How far the object turns; positive is anticlockwise.", "group": "Options"}}},
+    "animation.scale": {"parameters": {"factor": {"group": "Options"}}},
+    "animation.shift": {"parameters": {
+        "x": {"label": "Shift x", "help": "Distance moved to the right; negative moves left."},
+        "y": {"label": "Shift y", "help": "Distance moved up; negative moves down."}}},
+    "animation.move_to": {"parameters": {
+        "x": {"label": "Target x", "help": "Horizontal position the object's center moves to."},
+        "y": {"label": "Target y", "help": "Vertical position the object's center moves to."}}},
+    "control.verify_expression": {"summary": ["operation", "expected"], "parameters": {
+        "expression": {"help": "Expression to check, as a function of x. Hidden when a Function Graph supplies it.", "group": "Check",
+                       "visibleWhen": {"inputConnected": "function", "is": False}},
+        "interval": {"visibleWhen": {"parameter": "restrict_interval", "equals": [True]}},
+        "point": {"visibleWhen": {"parameter": "operation", "equals": ["limit"]}},
+        "direction": {"label": "Approach from", "help": "Side from which x approaches the limit point.", "group": "Check",
+                      "optionLabels": {"both": "Both sides", "left": "The left", "right": "The right"},
+                      "visibleWhen": {"parameter": "operation", "equals": ["limit"]}}}},
+    "control.verify_tangent": {"parameters": {
+        "at_x": {"help": "x-value of the claimed point of tangency, in the graph's units.", "group": "Check"}}},
+}
+presentation.attach(COMPONENTS, {
+    **BASE_PRESENTATION, **EXPANSION_PRESENTATION, **TEXT_PRESENTATION, **PLOTTING_PRESENTATION, **STATISTICS_PRESENTATION,
+    **NETWORK_PRESENTATION, **THREE_D_PRESENTATION, **ALGEBRA_PRESENTATION, **ANIMATION_PRESENTATION, **REACTIVE_PRESENTATION,
+    **PHYSICS_FAMILY_PRESENTATION,
+})
 
 COMPONENT_BY_ID = {component["id"]: component for component in COMPONENTS}
 

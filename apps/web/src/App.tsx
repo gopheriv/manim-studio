@@ -207,6 +207,15 @@ function StudioWorkspace() {
   }, [currentProject?.id, currentSceneId, currentGraph, timeline, scene]);
   const compiledStale = Boolean(currentOutput?.compiledIdentity && !sameSceneRevision(currentOutput.compiledIdentity, currentIdentity));
   const renderStale = Boolean(currentOutput?.renderIdentity && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity));
+  // Node cards show a badge for problems from the last compile, until the scene changes.
+  const setNodeIssues = useStudio((state) => state.setNodeIssues);
+  useEffect(() => {
+    const byNode: Record<string, string[]> = {};
+    if (!compiledStale) {
+      for (const issue of compileIssues) if (issue.nodeId) (byNode[issue.nodeId] ??= []).push(issue.message);
+    }
+    setNodeIssues(byNode);
+  }, [compileIssues, compiledStale, setNodeIssues]);
   const focusedIssue = sameSceneRevision(diagnosticFocus?.identity, currentIdentity) ? diagnosticFocus?.issue : undefined;
   useEffect(() => {
     if (!focusedIssue?.edgeId || focusedIssue.nodeId) return;

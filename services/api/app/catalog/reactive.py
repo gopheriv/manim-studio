@@ -105,3 +105,18 @@ REACTIVE_MANIM_SYMBOLS.update({
     "reactive.trace_path": ("TracedPath",),
     "reactive.tracker_expression": ("ValueTracker.get_value",),
 })
+
+# Editor presentation overrides (see app/catalog/presentation.py). Only what differs from the shared glossary.
+REACTIVE_PRESENTATION: dict[str, dict] = {
+    "reactive.angle_marker": {"parameters": {"radius": {"help": "Radius of the arc that marks the angle."}}},
+    "reactive.area_under_curve": {"parameters": {
+        "x_min": {"label": "Left bound", "help": "Fixed left end of the shaded area.", "unit": "axis units"},
+        "x_max": {"label": "Right limit", "help": "Largest x the tracked right end can reach.", "unit": "axis units"}}},
+    "reactive.orbit_path": {"parameters": {"center": {"help": "Center of the arc, in scene coordinates."}}},
+    "reactive.redraw_circle": {"parameters": {"center": {"help": "Center of the circle, in scene coordinates."}}},
+    "reactive.parametric_point": {"parameters": {"radius": {"label": "Dot size", "help": "Radius of the dot."}}},
+    "reactive.slider_dot": {"parameters": {"radius": {"label": "Dot size", "help": "Radius of the dot."}}},
+    "reactive.interpolate_point": {"parameters": {"radius": {"label": "Dot size", "help": "Radius of the dot."}}},
+    "reactive.trace_path": {"parameters": {"width": {"label": "Line width", "help": "Thickness of the trail.", "unit": None, "group": "Style"}}},
+    "reactive.follow_object": {"parameters": {"direction": {"help": "Side of the reference where the copy is kept."}}},
+}
