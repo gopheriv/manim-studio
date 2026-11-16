@@ -16,6 +16,9 @@ from ..graph_patches import GraphProposalReview, InvalidPatch, PatchApplication,
 from ..pipeline.orchestrator import Pipeline, PipelineOutcome, PipelineRequest, PipelineTools
 from ..proposal_runs import (
     ProposalRun,
+    count_active_runs,
+    create_proposal_run,
+    fail_proposal_run,
     finish_proposal_run,
     pipeline_checkpoint,
     proposal_checkpoint,
@@ -31,6 +34,8 @@ from . import ai as ai_routes
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+# Serializes the "find or create" step of starting a run, so two retries of one start cannot both create it.
+_start_lock = threading.Lock()
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -101,7 +106,8 @@ def build_tools(request: PipelineRequest, provider: GraphGenerationProvider) -> 
 
     return PipelineTools(provider=provider, generate=ai_routes.generate_graph, local_repair=local_repair, render=render,
                          job=job, manifest=lambda job_id: api_support.render_manager.manifest(job_id),
-                         visual_repair=visual_repair, vision=vision if settings else None, checkpoint=pipeline_checkpoint)
+                         visual_repair=visual_repair, vision=vision if settings else None, checkpoint=pipeline_checkpoint,
+                         cancel=api_support.render_manager.cancel)
 
 
 def _review(request: PipelineRequest, outcome: PipelineOutcome) -> GraphProposalReview:
@@ -120,11 +126,10 @@ def _review(request: PipelineRequest, outcome: PipelineOutcome) -> GraphProposal
                                retrievedComponents=outcome.retrieved)
 
 
-def execute_pipeline(run_id: str, request: PipelineRequest, started: threading.Event) -> None:
+def execute_pipeline(run_id: str, request: PipelineRequest) -> None:
+    """Run a pipeline whose run record already exists (created by the start endpoint before dispatch)."""
     try:
-        with track_proposal_run(run_id, request, mode="pipeline",
-                                timeout_seconds=_positive_int("MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS", 1800)):
-            started.set()
+        with track_proposal_run(run_id, request, mode="pipeline", create=False):
             if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai":
                 model_gateway.resolve_openai_model()
             try:
@@ -152,23 +157,36 @@ def execute_pipeline(run_id: str, request: PipelineRequest, started: threading.E
                                 candidate_render_job_id=outcome.preview_job_id if matches else None)
     except Exception:  # the run record carries the failure status for the client
         logger.exception("AI pipeline run %s failed", run_id)
-    finally:
-        started.set()
 
 
 @router.post("/api/ai/pipeline-runs", response_model=ProposalRun, status_code=202)
 def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
-    """Start storyboard -> blocks -> compile -> visual twin -> preview -> vision -> repair; poll the returned run."""
+    """Start storyboard -> blocks -> compile -> visual twin -> preview -> vision -> repair; poll the returned run.
+
+    Idempotent per ``runId``: the run is recorded before it is dispatched, so a retried start returns the same run.
+    The number of active runs is capped, which also bounds the executor's queue.
+    """
     if not llm_is_configured():
         raise HTTPException(status_code=503,
                             detail="Configure an LLM provider (OPENAI_API_KEY, the Codex CLI, or Ollama) to create animations.")
-    run_id = str(uuid4())
-    started = threading.Event()
-    api_support.pipeline_executor.submit(execute_pipeline, run_id, request, started)
-    started.wait(15)
-    run = read_proposal_run(run_id)
-    if run is None:
-        raise HTTPException(status_code=503, detail="The AI pipeline could not start. Try again.")
+    run_id = str(request.run_id or uuid4())
+    with _start_lock:
+        existing = read_proposal_run(run_id)
+        if existing is not None:
+            if existing.mode != "pipeline":
+                raise HTTPException(status_code=409, detail="This run ID belongs to another kind of AI run.")
+            return existing
+        limit = _positive_int("MANIM_STUDIO_PIPELINE_MAX_ACTIVE", 4)
+        if count_active_runs("pipeline") >= limit:
+            raise HTTPException(status_code=429, detail=(
+                f"{limit} animations are already being created. Wait for one to finish or stop it, then try again."))
+        run = create_proposal_run(run_id, request, mode="pipeline",
+                                  timeout_seconds=_positive_int("MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS", 1800))
+    try:
+        api_support.pipeline_executor.submit(execute_pipeline, run_id, request)
+    except RuntimeError as error:  # the executor is shutting down
+        fail_proposal_run(run_id, 503)
+        raise HTTPException(status_code=503, detail="The AI pipeline is shutting down. Try again shortly.") from error
     return run
 
 

@@ -88,9 +88,10 @@ def _utc(value: datetime) -> datetime:
 
 
 def _expire(session, run_id: str, now: datetime) -> None:
+    # 408 tells a timed-out run apart from one that used its model budget (429).
     session.execute(update(ProposalRunRecord).where(
         ProposalRunRecord.id == run_id, ProposalRunRecord.status.in_(_ACTIVE), ProposalRunRecord.expires_at <= now,
-    ).values(status="budget_exhausted", updated_at=now))
+    ).values(status="budget_exhausted", failure_status=408, updated_at=now))
 
 
 def _view(run: ProposalRunRecord) -> ProposalRun:
@@ -365,12 +366,50 @@ def _configured_model_cost(provider: str) -> ModelCost | None:
                      outputUsdPerMillion=amount("MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION"))
 
 
+def count_active_runs(mode: str) -> int:
+    """Runs of ``mode`` that are queued or working and have not expired."""
+    now = _now()
+    with session_scope() as session:
+        return session.query(ProposalRunRecord).filter(
+            ProposalRunRecord.status.in_(_ACTIVE), ProposalRunRecord.expires_at > now,
+            ProposalRunRecord.context["mode"].as_string() == mode,
+        ).count()
+
+
+def create_proposal_run(run_id: str, request: AIProposalRequest, *, mode: str | None = None,
+                        timeout_seconds: int | None = None) -> ProposalRun:
+    """Persist a run before any work is dispatched, so its ID is known and a retry can find it."""
+    _insert_run(run_id, request, mode=mode, timeout_seconds=timeout_seconds)
+    run = read_proposal_run(run_id)
+    assert run is not None
+    return run
+
+
+def fail_proposal_run(run_id: str, failure_status: int) -> None:
+    _transition(run_id, "failed", failure_status=failure_status)
+
+
 @contextmanager
 def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: str | None = None,
-                       timeout_seconds: int | None = None):
+                       timeout_seconds: int | None = None, create: bool = True):
+    """Attach the current work to a run (creating it unless it was created before dispatch) and record failures."""
     if run_id is None:
         yield
         return
+    if create:
+        _insert_run(run_id, request, mode=mode, timeout_seconds=timeout_seconds)
+    token = _run_id.set(run_id)
+    try:
+        yield
+    except Exception as error:
+        status = error.status_code if isinstance(error, HTTPException) else 500
+        _transition(run_id, "failed", failure_status=status)
+        raise
+    finally:
+        _run_id.reset(token)
+
+
+def _insert_run(run_id: str, request: AIProposalRequest, *, mode: str | None, timeout_seconds: int | None) -> None:
     now = _now()
     timeout = timeout_seconds or int(os.environ.get("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS", "650"))
     if timeout <= 0:
@@ -396,12 +435,3 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: 
                                           updated_at=now, expires_at=now + timedelta(seconds=timeout)))
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="This proposal run ID has already been used.") from error
-    token = _run_id.set(run_id)
-    try:
-        yield
-    except Exception as error:
-        status = error.status_code if isinstance(error, HTTPException) else 500
-        _transition(run_id, "failed", failure_status=status)
-        raise
-    finally:
-        _run_id.reset(token)

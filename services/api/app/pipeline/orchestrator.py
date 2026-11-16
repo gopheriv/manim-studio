@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import Field, ValidationError
@@ -30,6 +31,8 @@ from ..schemas import (
     ValidationIssue,
 )
 from ..visual.vision_review import VisionReview
+from .lesson import initial_claims, lesson_status, link_claims, record_rejected_checks, settle_claims
+from .lesson import summary as lesson_summary
 from .msir import MathStoryboard, beat_prompt
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
 
@@ -56,6 +59,8 @@ ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale
 
 
 class PipelineRequest(GraphRequest):
+    # Chosen by the client so a retried start finds the same run instead of creating a second one.
+    run_id: UUID | None = Field(default=None, alias="runId")
     prompt: str = Field(min_length=5, max_length=1200)
     project_id: str | None = Field(default=None, alias="projectId", max_length=160)
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
@@ -74,6 +79,8 @@ class PipelineTools:
     checkpoint: Callable[[str, dict[str, Any]], None]
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    # Cancels a render job; called when the run stops, times out or a render passes its deadline.
+    cancel: Callable[[str], Any] | None = None
 
 
 @dataclass
@@ -93,7 +100,11 @@ class Pipeline:
         self.tools = tools
         self.repair_rounds = max(0, repair_rounds)
         self.render_deadline_seconds = render_deadline_seconds
-        self.state: dict[str, Any] = {"stage": "storyboarding", "beats": [], "repairs": [], "autoFixes": [], "log": []}
+        # "renders" lists every preview job this run created, published as soon as each exists so Stop can cancel it.
+        self.state: dict[str, Any] = {"stage": "storyboarding", "beats": [], "repairs": [], "autoFixes": [], "log": [],
+                                      "renders": []}
+        # Findings that drove a repair, re-checked on the confirming render.
+        self.repair_targets: list[dict[str, Any]] = []
         self.scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
         self.evidence_ids: list[str] = []
         self.retrieved: dict[str, dict[str, Any]] = {}
@@ -156,7 +167,8 @@ class Pipeline:
         for index, beat in enumerate(storyboard.beats):
             before_nodes = {node.id for node in self.scene.graph.nodes}
             before_events = {event.id for event in self.scene.timeline}
-            entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering"}
+            entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering",
+                                     "claims": initial_claims(beat), "checkFailures": []}
             self.state["beats"].append(entry)
             self.tools.checkpoint("lowering", self.state)
             result = None
@@ -171,6 +183,7 @@ class Pipeline:
                 except HTTPException as error:
                     _reraise_stop(error)
                     reason = _rejection_reason(error.detail)
+                    record_rejected_checks(beat, entry["claims"], error.detail, entry["checkFailures"])
                     entry.update(status="failed", detail=reason[:300], attempts=attempt + 1)
                     feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
                     continue
@@ -184,9 +197,9 @@ class Pipeline:
                 reason = (f"These new objects are never shown: {', '.join(hidden)}. Give each one an introducing animation "
                           "(animation.write for formulas and text, animation.create for shapes) with a timeline event in this beat.")
                 feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
+            entry["checkFailures"] = list(dict.fromkeys(entry["checkFailures"]))
             if result is None:
-                if index == 0:
-                    raise HTTPException(status_code=422, detail=f"The first storyboard beat could not be built: {entry['detail']}")
+                # A dropped beat is reported in the lesson status; later beats are still attempted.
                 continue
             self.scene = GraphRequest(graph=result.graph, timeline=result.timeline, scene=self.scene.scene)
             self.evidence_ids.extend(result.evidence_ids)
@@ -194,16 +207,18 @@ class Pipeline:
                 payload = item.model_dump(mode="json", by_alias=True)
                 self.retrieved.setdefault(payload["component"]["id"], payload)
             new_events = [event for event in self.scene.timeline if event.id not in before_events]
-            entry.update(status="lowered", summary=result.summary[:300],
-                         nodeIds=[node.id for node in self.scene.graph.nodes if node.id not in before_nodes],
+            new_nodes = [node for node in self.scene.graph.nodes if node.id not in before_nodes]
+            link_claims(beat, entry["claims"], new_nodes)
+            entry.update(status="lowered", summary=result.summary[:300], nodeIds=[node.id for node in new_nodes],
                          eventIds=[event.id for event in new_events],
                          start=min((event.start for event in new_events), default=None),
-                         end=max((event.start + event.duration for event in new_events), default=None),
-                         verifies=any(node.component_id.startswith("control.verify")
-                                      for node in self.scene.graph.nodes if node.id not in before_nodes))
+                         end=max((event.start + event.duration for event in new_events), default=None))
         lowered = sum(beat["status"] == "lowered" for beat in self.state["beats"])
         self._log("lowering", started, "ok" if lowered == len(storyboard.beats) else "partial",
                   f"{lowered}/{len(storyboard.beats)} beats lowered")
+        if lowered == 0:
+            reasons = "; ".join(beat.get("detail", "") for beat in self.state["beats"] if beat.get("detail"))
+            raise HTTPException(status_code=422, detail=f"No storyboard beat could be built: {reasons}"[:600])
 
     def _never_shown(self, result: GraphGenerationResponse, before_nodes: set[str]) -> list[str]:
         """New objects in a generated beat that no animation ever shows (they would be invisible in the video)."""
@@ -274,7 +289,14 @@ class Pipeline:
             if not compiled.valid:
                 break
             job_id = self.tools.render(self.scene, compiled, analysis)
-            job = self._wait(job_id)
+            self.state["renders"].append(job_id)
+            try:
+                # Publish the job before waiting on it, so a Stop that arrives now can cancel it.
+                self.tools.checkpoint("rendering_preview", self.state)
+                job = self._wait(job_id)
+            except BaseException:
+                self._cancel(job_id)
+                raise
             attempts.append({"jobId": job_id, "status": job.status if job else "timeout", "irDigest": compiled.ir_digest})
             self.state["preview"] = {"jobId": job_id, "status": attempts[-1]["status"], "attempts": attempts}
             self.tools.checkpoint("rendering_preview", self.state)
@@ -298,13 +320,26 @@ class Pipeline:
         return None, None
 
     def _wait(self, job_id: str) -> RenderJobResponse | None:
+        """Wait for a render. A Stop or run timeout (raised by the checkpoint) propagates; the caller cancels the job."""
         deadline = self.tools.clock() + self.render_deadline_seconds
         job = self.tools.job(job_id)
         while job is not None and job.status not in TERMINAL and self.tools.clock() < deadline:
             self.tools.sleep(1.0)
             self.tools.checkpoint("rendering_preview", self.state)
             job = self.tools.job(job_id)
-        return job if job is not None and job.status in TERMINAL else None
+        if job is not None and job.status in TERMINAL:
+            return job
+        # Past the render deadline: do not leave the job running unowned.
+        self._cancel(job_id)
+        return None
+
+    def _cancel(self, job_id: str) -> None:
+        if self.tools.cancel is None:
+            return
+        try:
+            self.tools.cancel(job_id)
+        except Exception:  # cancellation is best effort; the run outcome is already decided
+            pass
 
     def inspect(self, manifest: ArtifactManifest, storyboard: MathStoryboard) -> bool:
         """Apply deterministic visual repairs and vision findings. Returns True when the scene changed."""
@@ -320,14 +355,15 @@ class Pipeline:
                 self.scene = repaired
                 self.state["repairs"].append({"stage": "inspecting", "outcome": "applied", "issues": [findings[index].message],
                                               "summary": "Deterministic visual repair from the rendered frames."})
+                self.repair_targets.append({"source": "visual", "code": findings[index].code, "nodeId": findings[index].node_id,
+                                            "message": findings[index].message})
                 changed = True
                 break
         if self.tools.vision is None:
             self.state["vision"] = {"status": "skipped", "detail": "Vision review is turned off or no model is configured."}
         else:
-            objective = f"{storyboard.learning_goal} " + " ".join(f"[{beat.title}] {beat.narration}" for beat in storyboard.beats)
             try:
-                review = self.tools.vision(manifest, objective[:600])
+                review = self.tools.vision(manifest, self._objective(storyboard))
             except (ProviderUnavailable, HTTPException, RuntimeError, ValueError) as error:
                 _reraise_stop(error)
                 detail = error.detail if isinstance(error, HTTPException) else str(error)
@@ -336,18 +372,22 @@ class Pipeline:
             if review is not None:
                 self.state["vision"] = {"status": review.status, "model": review.model,
                                         "issues": [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]}
-                issues = self._vision_issues(review)
+                issues, sources = self._vision_issues(review)
                 if not changed and (repaired := self._repair("inspecting", self.scene, issues)) is not None:
                     self.scene = repaired
+                    self.repair_targets.extend({"source": "vision", "type": item.type, "nodeId": item.node_id,
+                                                "message": item.description} for item in sources)
                     changed = True
         self._log("inspecting", started, "changed" if changed else "ok")
         return changed
 
-    def _vision_issues(self, review: VisionReview) -> list[ValidationIssue]:
+    def _vision_issues(self, review: VisionReview) -> tuple[list[ValidationIssue], list[Any]]:
+        """Layout findings on identifiable blocks as repair issues, with the vision findings they came from."""
         from ..registry import COMPONENT_BY_ID
 
         nodes = {node.id: node for node in self.scene.graph.nodes}
         issues = []
+        sources = []
         for item in review.issues:
             node = nodes.get(item.node_id or "")
             if node is None or item.type not in VISION_LAYOUT_TYPES or item.severity == "low":
@@ -356,7 +396,47 @@ class Pipeline:
             if adjustable:
                 issues.append(ValidationIssue(code="parameter.layout", message=f"Vision review: {item.description}"[:400],
                                               nodeId=node.id, parameters=adjustable, start=item.time))
-        return issues[:12]
+                sources.append(item)
+        return issues[:12], sources[:12]
+
+    def recheck(self, manifest: ArtifactManifest | None, objective: str) -> None:
+        """Check each finding that drove a repair against the confirming render: fixed, remains, or unchecked."""
+        checks: list[dict[str, Any]] = []
+        review: VisionReview | None = None
+        review_error: str | None = None
+        if manifest is not None and self.tools.vision is not None and any(t["source"] == "vision" for t in self.repair_targets):
+            try:
+                review = self.tools.vision(manifest, objective)
+            except (ProviderUnavailable, HTTPException, RuntimeError, ValueError) as error:
+                _reraise_stop(error)
+                review_error = str(error.detail if isinstance(error, HTTPException) else error)[:200]
+            if review is not None:
+                self.state["visionAfterRepair"] = {"status": review.status, "model": review.model,
+                                                   "issues": [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]}
+        visual = manifest.visual_report.findings if manifest is not None and manifest.visual_report else []
+        for target in self.repair_targets:
+            check = {**target, "outcome": "unchecked", "detail": None}
+            if manifest is None:
+                check["detail"] = "The confirming render did not finish, so the repair could not be checked."
+            elif target["source"] == "visual":
+                remains = any(item.code == target["code"] and item.node_id == target["nodeId"] for item in visual)
+                check["outcome"] = "remains" if remains else "fixed"
+                check["detail"] = ("The confirming render still shows this finding." if remains
+                                   else "The confirming render no longer shows this finding.")
+            elif review is None:
+                check["detail"] = (f"The vision review of the confirming render failed: {review_error}" if review_error
+                                   else "Vision review is not available for the confirming render.")
+            else:
+                remains = any(item.type == target["type"] and item.node_id == target["nodeId"] and item.severity != "low"
+                              for item in review.issues)
+                check["outcome"] = "remains" if remains else "fixed"
+                check["detail"] = ("The vision review of the confirming render reports it again." if remains
+                                   else "The vision review of the confirming render no longer reports it.")
+            checks.append(check)
+        self.state["repairChecks"] = checks
+
+    def _objective(self, storyboard: MathStoryboard) -> str:
+        return (f"{storyboard.learning_goal} " + " ".join(f"[{beat.title}] {beat.narration}" for beat in storyboard.beats))[:600]
 
     def run(self) -> PipelineOutcome:
         storyboard = self.storyboard()
@@ -372,12 +452,14 @@ class Pipeline:
                 report = manifest.visual_report
                 self.state["visualAfterRepair"] = {"status": report.status if report else "unavailable",
                                                    "findings": len(report.findings) if report else None}
-        lowered = [beat for beat in self.state["beats"] if beat["status"] == "lowered"]
-        summary = f"{storyboard.title}: {len(lowered)} of {len(storyboard.beats)} beats"
+            self.recheck(manifest, self._objective(storyboard))
+        # Claims are settled against the scene being proposed (runtime repairs may have changed it after validation).
+        final = compile_analysis(self._analysis(self.scene))
+        settle_claims(storyboard, self.state["beats"], final.math_findings, {node.id for node in self.scene.graph.nodes})
+        self.state["lesson"] = lesson_status(storyboard, self.state["beats"], self.state.get("preview"), job_id)
+        summary = lesson_summary(storyboard, self.state["beats"], self.state["lesson"])
         if self.state.get("twin") and not self.state["twin"]["passed"]:
             summary += "; visual twin still reports layout issues"
-        if job_id is None:
-            summary += "; the preview render did not succeed"
         return PipelineOutcome(candidate=self.scene, summary=summary[:500], state=self.state, preview_job_id=job_id,
                                evidence_ids=list(dict.fromkeys(self.evidence_ids))[:24],
                                retrieved=list(self.retrieved.values())[:24])

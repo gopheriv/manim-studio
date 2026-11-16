@@ -152,14 +152,14 @@ def test_stopping_is_never_swallowed():
     assert raised.value.status_code == 409
 
 
-def test_a_failed_later_beat_is_partial_but_a_failed_first_beat_stops():
+def test_a_failed_beat_makes_the_lesson_partial():
+    # A failed first beat no longer ends the run; test_trustworthy_lessons covers that and a run with no built beat.
     fake = FakeTools(fail_beat=2)
     partial = Pipeline(request(), fake.tools(vision=False)).run()
     assert [beat["status"] for beat in partial.state["beats"]] == ["lowered", "failed"]
     assert partial.state["beats"][1]["attempts"] == 2 and "'start'" in partial.state["beats"][1]["detail"]
-    assert "1 of 2 beats" in partial.summary
-    with pytest.raises(HTTPException):
-        Pipeline(request(), FakeTools(fail_beat=1).tools(vision=False)).run()
+    assert partial.summary.startswith("Partial lesson. ") and "1 of 2 beats" in partial.summary
+    assert partial.state["lesson"]["problems"][0]["kind"] == "beat_dropped"
 
 
 class StoryboardProvider:

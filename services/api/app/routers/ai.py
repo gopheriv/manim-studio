@@ -377,8 +377,11 @@ def proposal_run_status(run_id: UUID) -> ProposalRun:
 @router.post("/api/ai/proposal-runs/{run_id}/stop", response_model=ProposalRun)
 def stop_ai_proposal(run_id: UUID, request: StopProposalRun) -> ProposalRun:
     run = stop_proposal_run(str(run_id), request.status)
-    if run.status == request.status and run.candidate_render_job_id:
-        api_support.render_manager.cancel(run.candidate_render_job_id)
+    if run.status == request.status:
+        # Every render the run created (a pipeline's previews and its candidate), whether queued or running.
+        jobs = [*(run.pipeline or {}).get("renders", []), run.candidate_render_job_id]
+        for job_id in dict.fromkeys(job for job in jobs if job):
+            api_support.render_manager.cancel(job_id)
     return run
 
 
