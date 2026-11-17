@@ -1,5 +1,5 @@
 import { AlertCircle, Check, CircleDashed, LoaderCircle, X } from 'lucide-react';
-import type { ClaimOutcome, LessonProblem, PipelineClaim, PipelineRun, PipelineStage, TwinFinding } from '../../types';
+import type { ClaimOutcome, LessonProblem, LessonStatus, PipelineClaim, PipelineRun, PipelineStage, TwinFinding } from '../../types';
 
 const STAGES: { id: PipelineStage; label: string }[] = [
   { id: 'storyboarding', label: 'Storyboard' },
@@ -31,8 +31,13 @@ const CLAIM_MARK: Record<ClaimOutcome, string> = { verified: '✓', disproved: '
 function problemText(problem: LessonProblem): string {
   if (problem.kind === 'beat_dropped') return `Beat “${problem.title}” was not built: ${problem.detail}`;
   if (problem.kind === 'check_failed') return `Check failed${problem.statement ? ` for “${problem.statement}”` : ''}: ${problem.detail}`;
+  if (problem.kind === 'review_flagged') return `Final review${problem.nodeId ? ` (${problem.nodeId})` : ''}: ${problem.detail}`;
   return problem.detail;
 }
+
+const LESSON_LABEL: Record<LessonStatus['status'], string> = {
+  complete: 'Complete lesson', partial: 'Partial lesson', flagged: 'Lesson needs review',
+};
 
 function stopMessage(run: PipelineRun): string {
   if (run.status === 'budget_exhausted') return run.failureStatus === 408 ? 'The run timed out.' : 'The run used its model budget.';
@@ -79,7 +84,7 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
       {pipeline?.error ? ` ${pipeline.error}` : ''}
     </p>}
     {pipeline?.lesson && <div className={`pipeline-lesson lesson-${pipeline.lesson.status}`} role="status" aria-label="Lesson status">
-      <strong>{pipeline.lesson.status === 'complete' ? 'Complete lesson' : 'Partial lesson'}</strong>
+      <strong>{LESSON_LABEL[pipeline.lesson.status]}</strong>
       <small>{pipeline.lesson.claims.verified} verified · {pipeline.lesson.claims.disproved} disproved · {pipeline.lesson.claims.unsupported} not checked{pipeline.lesson.claims.skipped ? ` · ${pipeline.lesson.claims.skipped} skipped` : ''}</small>
       {pipeline.lesson.problems.length > 0 && <ul>{pipeline.lesson.problems.map((problem, index) => <li key={index} data-problem={problem.kind}>{problemText(problem)}</li>)}</ul>}
     </div>}

@@ -108,7 +108,7 @@ class LessonTools:
         script = self.vision_script or []
         nodes = script[self.vision_calls - 1] if self.vision_calls <= len(script) else []
         issues = [VisionFinding(type="overlap", frameId="frame-1", nodeId=node, severity="high",
-                                description=f"{node} overlaps another label.", time=1.0) for node in nodes]
+                                description=f"{node or 'A curve'} overlaps another label.", time=1.0) for node in nodes]
         return SimpleNamespace(status="needs_revision" if issues else "clear", model="fixture-vision", issues=issues)
 
     def clock(self):
@@ -268,6 +268,29 @@ def test_a_repaired_finding_that_is_still_there_is_recorded_as_remaining():
     outcome = run(LessonTools(vision=[["text1"], ["text1"]]))
     [check] = outcome.state["repairChecks"]
     assert check["outcome"] == "remains" and "again" in check["detail"]
+
+
+def test_a_finding_still_reported_on_the_final_review_makes_the_lesson_need_review():
+    # From a live run: the review of the confirming render reported a second parabola beside the axes, with no block,
+    # and the lesson was still called complete.
+    remains = run(LessonTools(vision=[["text1"], ["text1", None]]))
+    assert remains.state["lesson"]["status"] == "flagged"
+    flagged = [problem for problem in remains.state["lesson"]["problems"] if problem["kind"] == "review_flagged"]
+    assert [(problem["nodeId"], problem["detail"]) for problem in flagged] == [
+        ("text1", "text1 overlaps another label."), (None, "A curve overlaps another label.")]
+    assert remains.summary.startswith("Needs review. ") and "2 review finding(s) open" in remains.summary
+    # Without a repair, the first review is the review of the proposed preview; a finding with no block cannot be repaired.
+    unrepaired = run(LessonTools(vision=[[None]]))
+    assert unrepaired.state["lesson"]["status"] == "flagged" and "repairChecks" not in unrepaired.state
+    # A repaired finding that is gone leaves a complete lesson.
+    assert run(LessonTools(vision=[["text1"], []])).state["lesson"]["status"] == "complete"
+
+
+def test_a_partial_lesson_stays_partial_and_also_lists_review_findings():
+    outcome = run(LessonTools(drop=frozenset({3}), vision=[[None]]))
+    assert outcome.state["lesson"]["status"] == "partial"
+    assert problems(outcome) == ["beat_dropped", "review_flagged"]
+    assert outcome.summary.startswith("Partial lesson. ") and "1 review finding(s) open" in outcome.summary
 
 
 def test_a_repair_whose_confirming_render_failed_is_unchecked():

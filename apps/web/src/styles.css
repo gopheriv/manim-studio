@@ -639,6 +639,8 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .pipeline-lesson strong { color: #8be3c9; font: 600 11px var(--display); }
 .pipeline-lesson.lesson-partial { border-color: #6b5326; background: #241d10; }
 .pipeline-lesson.lesson-partial strong { color: #f0c27a; }
+.pipeline-lesson.lesson-flagged { border-color: #6b4a2e; background: #22180f; }
+.pipeline-lesson.lesson-flagged strong { color: #f3b07c; }
 .pipeline-lesson small { color: #9fb0bd; }
 .pipeline-lesson ul { margin: 2px 0 0; padding-left: 16px; color: #e8d6b8; }
 .pipeline-claims { display: grid; gap: 2px; margin: 4px 0 0; padding: 0; list-style: none; }

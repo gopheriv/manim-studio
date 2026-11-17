@@ -8,8 +8,9 @@ compiler's check proves it. Every other case is reported for what it is:
   inconclusive);
 - ``skipped``: the beat that makes the claim was not built.
 
-A lesson is ``complete`` when every beat was built, no check failed and the preview rendered. Otherwise it is ``partial``
-and lists each problem separately, so a dropped beat, a failed check and a missing preview are never conflated.
+A lesson is ``partial`` when a beat was dropped, a check failed or the preview is missing, and lists each problem
+separately, so they are never conflated. A lesson with none of these whose final vision review still reports a
+high-severity finding is ``flagged`` (needs review). Otherwise it is ``complete``.
 """
 from __future__ import annotations
 
@@ -141,7 +142,8 @@ def settle_claims(storyboard: MathStoryboard, beats: list[dict[str, Any]], findi
 
 
 def lesson_status(storyboard: MathStoryboard, beats: list[dict[str, Any]], preview: dict[str, Any] | None,
-                  preview_job_id: str | None) -> dict[str, Any]:
+                  preview_job_id: str | None, review: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``review`` is the vision review of the preview being proposed, when there is one."""
     problems: list[dict[str, Any]] = []
     counts: Counter[str] = Counter()
     states = {entry["id"]: entry for entry in beats}
@@ -160,7 +162,13 @@ def lesson_status(storyboard: MathStoryboard, beats: list[dict[str, Any]], previ
     if preview_job_id is None:
         status = (preview or {}).get("status") or "not rendered"
         problems.append({"kind": "preview_missing", "detail": f"No preview of the proposed scene ({status})."})
-    return {"status": "partial" if problems else "complete", "problems": problems,
+    partial = bool(problems)
+    for issue in (review or {}).get("issues", []):
+        if issue.get("severity") == "high":
+            problems.append({"kind": "review_flagged", "source": "vision", "nodeId": issue.get("nodeId"),
+                             "type": issue.get("type"), "time": issue.get("time"),
+                             "detail": str(issue.get("description") or "The vision review flagged this frame.")[:300]})
+    return {"status": "partial" if partial else "flagged" if problems else "complete", "problems": problems,
             "claims": {outcome: counts.get(outcome, 0) for outcome in OUTCOMES}}
 
 
@@ -171,10 +179,12 @@ def summary(storyboard: MathStoryboard, beats: list[dict[str, Any]], lesson: dic
     if any(counts.values()):
         text += (f"; claims {counts['verified']} verified, {counts['disproved']} disproved, "
                  f"{counts['unsupported']} not checked, {counts['skipped']} skipped")
-    if lesson["status"] == "partial":
+    if lesson["status"] != "complete":
         kinds = Counter(problem["kind"] for problem in lesson["problems"])
         parts = [f"{kinds['beat_dropped']} beat(s) not built" if kinds["beat_dropped"] else "",
                  f"{kinds['check_failed']} check(s) failed" if kinds["check_failed"] else "",
-                 "no preview" if kinds["preview_missing"] else ""]
-        text = "Partial lesson. " + text + "; " + ", ".join(part for part in parts if part)
+                 "no preview" if kinds["preview_missing"] else "",
+                 f"{kinds['review_flagged']} review finding(s) open" if kinds["review_flagged"] else ""]
+        prefix = "Partial lesson. " if lesson["status"] == "partial" else "Needs review. "
+        text = prefix + text + "; " + ", ".join(part for part in parts if part)
     return text
