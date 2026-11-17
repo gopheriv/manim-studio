@@ -446,10 +446,11 @@ export type PipelineClaim = {
 export type LessonProblem =
   | { kind: 'beat_dropped'; beatId: string; title: string; detail: string }
   | { kind: 'check_failed'; beatId: string; claimId: string | null; statement: string | null; detail: string }
-  | { kind: 'preview_missing'; detail: string };
+  | { kind: 'preview_missing'; detail: string }
+  | { kind: 'review_flagged'; source: 'vision'; nodeId: string | null; type: string; time: number | null; detail: string };
 
 export type LessonStatus = {
-  status: 'complete' | 'partial';
+  status: 'complete' | 'partial' | 'flagged';
   problems: LessonProblem[];
   claims: Record<'verified' | 'disproved' | 'unsupported' | 'skipped', number>;
 };

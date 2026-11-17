@@ -63,6 +63,81 @@ EASING_RATE_FUNCTIONS = {
 }
 
 
+# Input ports that place a block in another object's coordinates: a plot on axes, a marker on a number line.
+ANCHOR_CAPABILITIES = frozenset({"coordinate_system", "two_dimensional_axes", "three_dimensional_axes", "number_line",
+                                 "polar_coordinate_system"})
+MOVE_KINDS = frozenset({"shift", "move_to", "move_along_path"})
+INTRODUCER_KINDS = frozenset({"create", "write", "fade_in", "grow", "camera_fixed_in_frame",
+                              "camera_fixed_orientation"}) | MOTION_INTRODUCERS
+TARGET_KINDS = frozenset({"transform", "replacement_transform", "transform_matching_tex"}) | MOTION_TARGETS
+
+
+def anchor_ports(component_id: str) -> tuple[str, ...]:
+    """The input ports that place a block in another object's coordinates."""
+    return tuple(port["id"] for port in COMPONENT_BY_ID[component_id].get("inputs", [])
+                 if ANCHOR_CAPABILITIES & set(port.get("requiresCapabilities") or ()))
+
+
+def _initially_visible(leaves: list[AnimationIR]) -> list[str]:
+    """Objects added when the scene starts: used by an animation but never introduced or only morphed into."""
+    introduced: set[str] = set()
+    consumed: set[str] = set()
+    first_primary: dict[str, str] = {}
+    for animation in leaves:
+        if "object" in animation.inputs:
+            first_primary.setdefault(_input_id(animation.inputs, "object"), animation.kind)
+        if animation.kind in INTRODUCER_KINDS and "object" in animation.inputs:
+            introduced.add(_input_id(animation.inputs, "object"))
+        if animation.kind in TARGET_KINDS and "target" in animation.inputs:
+            consumed.add(_input_id(animation.inputs, "target"))
+            first_primary.setdefault(_input_id(animation.inputs, "target"), "@target")
+        if animation.kind == "move_along_path" and "path" in animation.inputs:
+            consumed.add(_input_id(animation.inputs, "path"))
+    used_objects = {source for animation in leaves for value in animation.inputs.values()
+                    for source in (value if isinstance(value, list) else [value])}
+    return sorted((used_objects - introduced - consumed) |
+                  {node_id for node_id, kind in first_primary.items() if kind not in INTRODUCER_KINDS | {"@target"}})
+
+
+def follow_anchors(scene: SceneIR) -> dict[str, tuple[str, float]]:
+    """Objects that follow their anchor until they are first used, mapped to (anchor, time of first use).
+
+    A block drawn in another object's coordinates (a plot on axes) is built where that object is when the scene starts.
+    If the anchor finishes a move before the block is first used, the block follows it there, unless the block was
+    moved itself first: its author then placed it, and following as well would move it twice. Blocks shown from the
+    start never follow. Every other scene compiles exactly as before.
+    """
+    timed: list[tuple[AnimationIR, float, float]] = []
+    for top in scene.animations:
+        end = top.start + top.duration * max(top.repeat_count, 1)
+        timed += [(leaf, top.start, end) for leaf in _animation_tree((top,)) if not leaf.children]
+    shown_at_start = set(_initially_visible([leaf for leaf, _, _ in timed]))
+    first_use: dict[str, float] = {}
+    own_move: dict[str, float] = {}
+    move_ends: dict[str, list[float]] = {}
+    for leaf, start, end in timed:
+        for value in leaf.inputs.values():
+            for source in (value if isinstance(value, list) else [value]):
+                first_use[source] = min(first_use.get(source, start), start)
+        if leaf.kind in MOVE_KINDS and "object" in leaf.inputs:
+            subject = _input_id(leaf.inputs, "object")
+            own_move[subject] = min(own_move.get(subject, start), start)
+            move_ends.setdefault(subject, []).append(end)
+    followers: dict[str, tuple[str, float]] = {}
+    for obj in scene.objects:
+        appear = first_use.get(obj.node_id)
+        if obj.kind in FOLLOWING_KINDS or appear is None or obj.node_id in shown_at_start:
+            continue
+        if obj.node_id in own_move and own_move[obj.node_id] <= appear:
+            continue
+        for port in anchor_ports(obj.component_id):
+            anchor = obj.inputs.get(port)
+            if isinstance(anchor, str) and any(end <= appear for end in move_ends.get(anchor, ())):
+                followers[obj.node_id] = (anchor, appear)
+                break
+    return followers
+
+
 def _topological_nodes(ir: AnimationSceneIR) -> list[str]:
     by_id = {node.id: node for node in ir.nodes}
     incoming: dict[str, int] = {node_id: 0 for node_id in by_id}
@@ -153,6 +228,11 @@ def _lower_scene(ir: AnimationSceneIR, parameters: dict[str, dict[str, Any]]) ->
     })
     return SceneIR(config=validated_scene_config, objects=tuple(object_nodes), animations=animations,
                    scene_class=ir.backend.scene_class, project_id=ir.project_id, scene_id=ir.scene_id)
+
+
+def lower_scene(ir: AnimationSceneIR) -> SceneIR:
+    """Lower a validated IR; its node parameters are already normalized."""
+    return _lower_scene(ir, {node.id: dict(node.parameters) for node in ir.nodes})
 
 
 def _expr_to_numpy(expression: str) -> str:
@@ -532,10 +612,11 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
         lines.insert(6, f"config.pixel_width = {ir.config.pixel_width}")
         lines.insert(7, f"config.pixel_height = {ir.config.pixel_height}")
     kinds = {obj.kind for obj in ir.objects}
+    followers = follow_anchors(ir)
     for needed, preamble in ((any(kind.startswith("binding_") for kind in kinds), REACTIVE_PREAMBLE),
                              (any(kind.startswith("mechanics_") for kind in kinds), PHYSICS_PREAMBLE),
                              ("plot_tangent_at_x" in kinds, TANGENT_PREAMBLE),
-                             (bool(kinds & FOLLOWING_KINDS), FOLLOW_PREAMBLE)):
+                             (bool(kinds & FOLLOWING_KINDS) or bool(followers), FOLLOW_PREAMBLE)):
         if needed:
             before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
             lines[before_class:before_class] = [*preamble.splitlines(), "", ""]
@@ -563,30 +644,13 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
 
     object_map = {obj.node_id: obj for obj in ir.objects}
     for obj in ir.objects:
-        lines.append(f"        {_var(obj.node_id)} = {_object_expression(obj, obj.inputs)}")
+        expression = _object_expression(obj, obj.inputs)
+        if obj.node_id in followers:
+            expression = f"_follow_until_shown({expression}, {_var(followers[obj.node_id][0])})"
+        lines.append(f"        {_var(obj.node_id)} = {expression}")
         mark(obj, len(lines))
 
-    introduced: set[str] = set()
-    consumed: set[str] = set()
-    first_primary: dict[str, str] = {}
-    leaves = [animation for animation in all_animations if not animation.children]
-    for animation in leaves:
-        if "object" in animation.inputs:
-            first_primary.setdefault(_input_id(animation.inputs, "object"), animation.kind)
-        if animation.kind in {"create", "write", "fade_in", "grow", "camera_fixed_in_frame", "camera_fixed_orientation"} | MOTION_INTRODUCERS:
-            if "object" in animation.inputs:
-                introduced.add(_input_id(animation.inputs, "object"))
-        if animation.kind in {"transform", "replacement_transform", "transform_matching_tex"} | MOTION_TARGETS and "target" in animation.inputs:
-            consumed.add(_input_id(animation.inputs, "target"))
-            first_primary.setdefault(_input_id(animation.inputs, "target"), "@target")
-        if animation.kind == "move_along_path" and "path" in animation.inputs:
-            consumed.add(_input_id(animation.inputs, "path"))
-    used_objects = {source for animation in leaves for value in animation.inputs.values()
-                    for source in (value if isinstance(value, list) else [value])}
-    initially_visible = sorted((used_objects - introduced - consumed) |
-                               {node_id for node_id, kind in first_primary.items()
-                                if kind not in {"create", "write", "fade_in", "grow", "camera_fixed_in_frame",
-                                                "camera_fixed_orientation", "@target"} | MOTION_INTRODUCERS})
+    initially_visible = _initially_visible([animation for animation in all_animations if not animation.children])
     if initially_visible:
         lines.append(f"        self.add({', '.join(_var(node_id) for node_id in initially_visible)})")
 

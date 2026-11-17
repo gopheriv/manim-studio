@@ -17,6 +17,7 @@ from pydantic import Field
 
 from ..analytic_motion import analytic_path
 from ..catalog.animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS
+from ..compiler import follow_anchors, lower_scene
 from ..ir import AnimationSceneIR
 from ..registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID
 from ..schemas import GraphNode, GraphRequest, StrictModel, ValidationIssue, preset_pixel_dimensions
@@ -322,6 +323,20 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
                     gaps.append(TwinGap(nodeId=window.node_id, reason="This motion path needs a rendered frame."))
             else:
                 gaps.append(TwinGap(nodeId=window.node_id, reason="This motion path needs a rendered frame."))
+    # A block drawn on axes that moved before it appears follows them there, as the compiled scene does.
+    try:
+        followers = follow_anchors(lower_scene(ir))
+    except (KeyError, ValueError):
+        followers = {}
+    for node_id, (anchor_id, until) in followers.items():
+        follower, anchor = objects.get(node_id), objects.get(anchor_id)
+        if follower is None or anchor is None:
+            continue
+        for motion in [motion for motion in anchor.motions if motion.end <= until and motion.kind != "scale"]:
+            before, after = anchor.bounds_at(motion.start), anchor.bounds_at(motion.end)
+            follower.motions.append(_Window(motion.start, motion.end, "shift", node_id, {
+                "x": (after[0] + after[2] - before[0] - before[2]) / 2, "y": (after[1] + after[3] - before[1] - before[3]) / 2}))
+        follower.motions.sort(key=lambda motion: motion.start)
     for node_id, obj in objects.items():
         if obj.appear is None and node_id in used and not any(
                 window.kind in INTRODUCERS and source(window.node_id, "object") == node_id for window in windows):

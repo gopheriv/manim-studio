@@ -444,7 +444,8 @@ class Pipeline:
         self.validate()
         self.simulate()
         job_id, manifest = self.preview()
-        if manifest is not None and self.inspect(manifest, storyboard):
+        repaired = manifest is not None and self.inspect(manifest, storyboard)
+        if repaired:
             # One confirming render of the repaired scene so the reviewed candidate has a matching preview.
             self.validate()
             job_id, manifest = self.preview()
@@ -456,7 +457,9 @@ class Pipeline:
         # Claims are settled against the scene being proposed (runtime repairs may have changed it after validation).
         final = compile_analysis(self._analysis(self.scene))
         settle_claims(storyboard, self.state["beats"], final.math_findings, {node.id for node in self.scene.graph.nodes})
-        self.state["lesson"] = lesson_status(storyboard, self.state["beats"], self.state.get("preview"), job_id)
+        # The vision review of the preview being proposed: after a repair, the re-check's review of the confirming render.
+        review = self.state.get("visionAfterRepair") if repaired else self.state.get("vision")
+        self.state["lesson"] = lesson_status(storyboard, self.state["beats"], self.state.get("preview"), job_id, review)
         summary = lesson_summary(storyboard, self.state["beats"], self.state["lesson"])
         if self.state.get("twin") and not self.state["twin"]["passed"]:
             summary += "; visual twin still reports layout issues"
