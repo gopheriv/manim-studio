@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Activity, AlertCircle, ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, CircleHelp, ClipboardPaste, Clock3, Code2, Copy, FilePlus2, FolderOpen, Gauge, History as HistoryIcon, LoaderCircle, Play, Plus, Redo2, Save, Search, Shapes, Sparkles, Terminal, Trash2, Undo2, Video, X } from 'lucide-react';
+import { Activity, AlertCircle, ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, CircleHelp, ClipboardPaste, Clock3, Code2, Copy, FilePlus2, FolderOpen, Gauge, History as HistoryIcon, LoaderCircle, Pencil, Play, Plus, Redo2, Save, Search, Shapes, Sparkles, Terminal, Trash2, Undo2, Video, X } from 'lucide-react';
 import { api, ApiError } from './api';
 import { activeDraftKey as getActiveDraftKey, deleteWorkspaceDraft, listWorkspaceDrafts, newDraftKey, projectDraftKey, readWorkspaceDraft, setActiveDraftKey, writeWorkspaceDraft, type WorkspaceDraft } from './drafts';
 import { getEditorShortcut } from './keyboard';
@@ -121,6 +121,7 @@ function StudioWorkspace() {
   const [templateDescription, setTemplateDescription] = useState('');
   const [templateTags, setTemplateTags] = useState('');
   const [booted, setBooted] = useState(false);
+  const [libraryHelpOpen, setLibraryHelpOpen] = useState(false);
   const [panelSizes, setPanelSizes] = useState<PanelSizes>(() => {
     try {
       return parsePanelSizes(localStorage.getItem('manim-studio.panel-sizes'));
@@ -397,7 +398,7 @@ function StudioWorkspace() {
     setSelectedNodeId(addNode(component, nextPosition));
   }, [addNode, componentsQuery.data, screenToFlowPosition, setSelectedNodeId]);
 
-  const save = useCallback(async () => {
+  const save = useCallback(async (): Promise<boolean> => {
     setBusy('save');
     setMessage(null);
     let projectPersisted = false;
@@ -433,9 +434,11 @@ function StudioWorkspace() {
       newDraftsCache();
       await projectsQuery.refetch();
       setMessage({ kind: 'success', text: importingAssetCount ? `Project saved with ${importingAssetCount} imported asset${importingAssetCount === 1 ? '' : 's'}.` : 'Project saved locally.' });
+      return true;
     } catch (error) {
       if (projectPersisted) void projectsQuery.refetch();
       setMessage({ kind: 'error', text: projectPersisted ? 'Project saved, but some imported assets could not be uploaded. Save again to retry.' : error instanceof Error ? error.message : 'Could not save project.' });
+      return false;
     } finally {
       setAssetUploading(false);
       setBusy(null);
@@ -560,6 +563,34 @@ function StudioWorkspace() {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Asset deletion failed.' });
     }
   }, [assets]);
+
+  const renameScene = useCallback(async () => {
+    const project = useStudio.getState().project;
+    const current = project?.scenes?.find((item) => item.id === project.activeSceneId);
+    if (!project?.scenes || !current || busy) return;
+    const name = window.prompt('Scene name', current.name)?.trim();
+    if (!name || name === current.name) return;
+    if (name.length > 160) {
+      setMessage({ kind: 'error', text: 'A scene name can have at most 160 characters.' });
+      return;
+    }
+    useStudio.setState({ project: { ...project, scenes: project.scenes.map((item) => item.id === current.id ? { ...item, name } : item) } });
+    if (await save()) setMessage({ kind: 'success', text: `Renamed the scene to ${name}.` });
+  }, [busy, save]);
+
+  const deleteScene = useCallback(async () => {
+    const project = useStudio.getState().project;
+    const scenes = project?.scenes ?? [];
+    const current = scenes.find((item) => item.id === project?.activeSceneId);
+    if (!project || !current || scenes.length < 2 || busy) return;
+    if (!window.confirm(`Delete the scene “${current.name}” and its blocks and timeline? This cannot be undone.`)) return;
+    persistCurrentDraft();
+    // Open another scene first; switching keeps the edits of every scene in the project document.
+    selectScene(scenes.find((item) => item.id !== current.id)!.id);
+    const switched = useStudio.getState().project!;
+    useStudio.setState({ project: { ...switched, scenes: switched.scenes!.filter((item) => item.id !== current.id) } });
+    if (await save()) setMessage({ kind: 'success', text: `Deleted the scene ${current.name}.` });
+  }, [busy, persistCurrentDraft, save, selectScene]);
 
   const switchScene = useCallback((sceneId: string) => {
     persistCurrentDraft();
@@ -710,6 +741,8 @@ function StudioWorkspace() {
       const sceneName = projectScenes.find((item) => item.id === identity.sceneId)?.name ?? latestDraftProjectRef.current?.name ?? projectNameRef.current;
       const result = await api.render(state.project?.id ?? null, requestGraph, state.timeline, state.scene, identity.sceneId, identity.revision, sceneName);
       updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity: identity }));
+      // The job's own status keeps Render disabled while it is queued or running.
+      setBusy((current) => current === 'render' ? null : current);
       if (sameSceneRevision(identity, currentIdentity)) {
         setDockTab('Logs');
         setLogs(`Render ${result.status}: ${result.message ?? 'queued'}\n`);
@@ -727,6 +760,10 @@ function StudioWorkspace() {
     try {
       const cancelled = await api.cancelRender(job.id);
       updateSceneOutput(currentOutput.renderIdentity, (previous) => ({ ...previous, job: cancelled }));
+      if (['succeeded', 'failed', 'cancelled'].includes(cancelled.status)) {
+        setMessage({ kind: 'success', text: 'Render cancelled.' });
+        void api.logs(cancelled.id).then((result) => setLogs(result.logs)).catch(() => undefined);
+      }
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not cancel render.' });
     }
@@ -922,7 +959,13 @@ function StudioWorkspace() {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as ProjectDocument | PortableProjectFile;
+      let parsed: ProjectDocument | PortableProjectFile;
+      try {
+        parsed = JSON.parse(await file.text()) as ProjectDocument | PortableProjectFile;
+      } catch {
+        throw new Error(`${file.name} is not valid JSON, so it cannot be imported as a project.`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('This file is not a supported Manim Studio 1.0.0 project.');
       let imported: ProjectDocument;
       let embeddedAssets: PortableProjectFile['embeddedAssets'] = [];
       if ('format' in parsed) {
@@ -1101,7 +1144,9 @@ function StudioWorkspace() {
         if (status.status === 'failed' || status.status === 'budget_exhausted') {
           setMessage({ kind: 'error', text: status.status === 'failed'
             ? 'The interrupted proposal failed. You can request a new proposal.'
-            : 'The interrupted proposal used its budget. You can request a new proposal.' });
+            : status.failureStatus === 408
+              ? 'The interrupted proposal timed out. You can request a new proposal.'
+              : 'The interrupted proposal used its budget. You can request a new proposal.' });
         }
         finish();
       } catch (error) {
@@ -1225,7 +1270,8 @@ function StudioWorkspace() {
         forgetProposalRun(pipelineWatch.recovery, run.id);
         if (status.status !== 'cancelled' && status.status !== 'superseded') {
           setMessage({ kind: 'error', text: status.pipeline?.error ?? (status.status === 'budget_exhausted'
-            ? 'The animation run used its model budget.' : 'The animation run stopped before a candidate was ready.') });
+            ? status.failureStatus === 408 ? 'The animation run timed out before a candidate was ready.' : 'The animation run used its model budget.'
+            : 'The animation run stopped before a candidate was ready.') });
         }
         finish();
       } catch (error) {
@@ -1463,6 +1509,7 @@ function StudioWorkspace() {
           <div className="project-crumb">WORKSPACE <span>/</span></div>
           <input aria-label="Project name" className="project-name" value={projectName} onChange={(event) => { setProjectName(event.target.value); useStudio.setState({ dirty: true }); }} />
           {projectScenes.length > 0 && <div className="open-control scene-control"><select aria-label="Active scene" value={activeSceneId} onChange={(event) => switchScene(event.target.value)}>{projectScenes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={12} /></div>}
+          {projectScenes.length > 0 && <div className="scene-actions"><button className="icon-button" onClick={() => void renameScene()} disabled={busy !== null} aria-label="Rename scene" title="Rename this scene"><Pencil size={12} /></button><button className="icon-button" onClick={() => void deleteScene()} disabled={busy !== null || projectScenes.length < 2} aria-label="Delete scene" title={projectScenes.length < 2 ? 'A project needs at least one scene' : 'Delete this scene'}><X size={13} /></button></div>}
           <span className={`save-state ${saveLabel === 'Saved' ? '' : 'unsaved'}`} title={currentProject ? undefined : 'This project is not in your library yet. Save to keep it.'}><span />{saveLabel}</span>
           {currentProject && <button className="icon-button" onClick={() => void deleteCurrentProject()} disabled={busy !== null} aria-label="Delete project" title="Delete project from your library"><Trash2 size={13} /></button>}
         </div>
@@ -1480,7 +1527,7 @@ function StudioWorkspace() {
           <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save'}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
           <span className="top-separator" />
           <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile'}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
-          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : 'Render'}</span></button>
+          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span></button>
         </div>
       </header>
 
@@ -1488,7 +1535,15 @@ function StudioWorkspace() {
 
       <main className="workspace-grid" style={{ '--library-panel-width': `${panelSizes.library}px`, '--inspector-panel-width': `${panelSizes.inspector}px` } as CSSProperties}>
         <aside className="library-panel panel">
-          <div className="panel-heading"><div><span className="eyebrow">BUILD</span><h2>Components</h2></div><div className="library-heading-actions"><button className="icon-button" aria-label="Save graph as reusable component" title="Save selected nodes as a reusable graph, or save the whole scene when none are selected" disabled={!nodes.length} onClick={() => { setTemplateName(`${projectName} graph`); setTemplateDescription(`Reusable graph saved from ${projectName}.`); setTemplateTags(''); setSaveTemplateOpen(true); }}><Save size={15} /></button><button className="icon-button" aria-label="Component help" title="Drag a component onto the canvas"><CircleHelp size={16} /></button></div></div>
+          <div className="panel-heading"><div><span className="eyebrow">BUILD</span><h2>Components</h2></div><div className="library-heading-actions"><button className="icon-button" aria-label="Save graph as reusable component" title="Save selected nodes as a reusable graph, or save the whole scene when none are selected" disabled={!nodes.length} onClick={() => { setTemplateName(`${projectName} graph`); setTemplateDescription(`Reusable graph saved from ${projectName}.`); setTemplateTags(''); setSaveTemplateOpen(true); }}><Save size={15} /></button><button className="icon-button" aria-label="Component help" title="How to build a scene" aria-expanded={libraryHelpOpen} aria-controls="library-help" onClick={() => setLibraryHelpOpen((open) => !open)}><CircleHelp size={16} /></button></div></div>
+          {libraryHelpOpen && <div id="library-help" className="library-help" role="note" aria-label="How to build a scene">
+            <ul>
+              <li><strong>Add</strong> a block by clicking it, or drag it onto the canvas.</li>
+              <li><strong>Connect</strong> blocks by dragging from an output dot to an input. Drop a wire on empty canvas to pick a block that fits.</li>
+              <li><strong>Show</strong> an object in the video with an animation such as Create, Write or Fade In; the Timeline sets when each one runs.</li>
+              <li>Press <kbd>/</kbd> to search and <kbd>{IS_MAC ? '⌘' : 'Ctrl'}</kbd>+<kbd>↵</kbd> to compile.</li>
+            </ul>
+          </div>}
           <label className="search-field"><Search size={15} /><input ref={librarySearchRef} value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setSearch(''); event.currentTarget.blur(); } }} placeholder="Find a block or lesson…" /><kbd title="Press / to search">/</kbd></label>
           <div className="category-filter" role="tablist" aria-label="Component categories">
             {categories.map((item) => <button key={item} role="tab" aria-selected={category === item} className={category === item ? 'active' : ''} onClick={() => { setCategory(item); setSubcategory('All'); }}>{item}</button>)}
@@ -1514,7 +1569,7 @@ function StudioWorkspace() {
               {!savedComponentsQuery.isLoading && !savedComponentsQuery.isError && !savedComponentsQuery.data?.length && <div className="saved-graphs-empty">Save a graph to reuse it here and include it in retrieval.</div>}
             </div>
           </section>
-          <div className="library-footer"><span><span className="live-dot" /> {componentsQuery.data?.length ?? 0} registered blocks</span><span>v1.0.0</span></div>
+          <div className="library-footer"><span><span className="live-dot" /> {componentsQuery.data?.length ?? 0} registered blocks</span></div>
         </aside>
 
         <PanelResizeHandle side="library" value={panelSizes.library} onResize={resizePanelTo} />
