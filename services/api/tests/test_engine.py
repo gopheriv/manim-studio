@@ -32,6 +32,8 @@ class AnimationEngineTests(unittest.TestCase):
         self.assertIn("-m", command)
         self.assertIn("manim", command)
         self.assertIn("-ql", command)
+        # No PyPI version check on every render (it cost about 40 s per render on a slow connection).
+        self.assertIn("--silent", command)
         self.assertEqual(command[command.index("--renderer") + 1], "cairo")
         self.assertEqual(command[-1], "GeneratedScene")
 

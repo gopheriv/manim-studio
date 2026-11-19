@@ -14,6 +14,8 @@ type StudioState = {
   components: ComponentDefinition[];
   /** Messages from the last compile, by node; empty while the compiled result is stale. Shown as a badge on node cards. */
   nodeIssues: Record<string, string[]>;
+  /** Bumped whenever a different graph is loaded (a project, example, import, draft or scene), so the canvas frames it. */
+  graphLoads: number;
   historyPast: GraphSnapshot[];
   historyFuture: GraphSnapshot[];
   clipboard: GraphClipboard | null;
@@ -178,6 +180,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   selectedNodeId: null,
   components: [],
   nodeIssues: {},
+  graphLoads: 0,
   historyPast: [],
   historyFuture: [],
   clipboard: null,
@@ -397,7 +400,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       type: 'smoothstep',
       animated: true,
     }));
-    set({ nodes, edges, timeline, scene, project: normalized, dirty: false,
+    set({ nodes, edges, timeline, scene, project: normalized, dirty: false, graphLoads: get().graphLoads + 1,
       selectedNodeId: null, historyPast: [], historyFuture: [], clipboard: null, pasteCount: 0 });
   },
   applyGeneratedGraph: (graph, timeline, scene) => {

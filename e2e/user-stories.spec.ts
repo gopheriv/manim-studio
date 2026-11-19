@@ -105,6 +105,26 @@ test('F01 F05 F06 F02 F07 F08 F09 F15: starter, rename, save, reload, new, open,
   await expect.soft(page.getByLabel('Open project').locator('option', { hasText: `${name} v2` })).toHaveCount(0);
 });
 
+test('F08 F10: an opened example is framed on the canvas', async ({ page }) => {
+  await freshStarter(page);
+  await page.getByLabel('Load example').selectOption({ label: 'Physics · Add two forces' });
+  await expect(toast(page)).toContainText('Opened an editable copy');
+  await expect(page.locator('.react-flow__node[data-id="force_b"]')).toBeVisible();
+  // Every block lies inside the visible canvas, not behind the library, inspector or minimap.
+  await expect.poll(async () => page.evaluate(() => {
+    const pane = document.querySelector('.react-flow__pane')!.getBoundingClientRect();
+    const minimap = document.querySelector('.react-flow__minimap')?.getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.react-flow__node')).filter((element) => {
+      const box = element.getBoundingClientRect();
+      const inside = box.left >= pane.left && box.right <= pane.right && box.top >= pane.top && box.bottom <= pane.bottom;
+      const underMinimap = minimap && box.right > minimap.left && box.bottom > minimap.top;
+      return !inside || underMinimap;
+    }).map((element) => element.getAttribute('data-id'));
+  }), { timeout: 10_000 }).toEqual([]);
+  await page.locator('.react-flow__node[data-id="force_b"]').click();
+  await expect.soft(page.locator('.selected-badge')).toBeVisible();
+});
+
 test('F03 F04: API offline screen with Retry, and engine status', async ({ page, request }) => {
   let failing = true;
   await page.route('**/api/components', (route) => failing ? route.fulfill({ status: 503, body: 'down' }) : route.continue());
@@ -473,6 +493,7 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80: preview, quality, render, his
   await expect.soft(page.getByRole('link', { name: 'Download MP4' })).toBeVisible();
   await expect.soft(page.getByRole('link', { name: 'Manifest' })).toBeVisible();
   await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('succeeded');
+  await dockTab(page, 'Timeline').click();
   await page.getByLabel('Timeline playhead').fill('1.5');
   await expect.poll(() => page.locator('.preview-stage video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(1.5, 0);
   await dockTab(page, 'History').click();

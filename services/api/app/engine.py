@@ -43,6 +43,9 @@ class ManimCEEngine:
             "-m",
             "manim",
             quality_flag,
+            # Skip Manim's PyPI version check: it is a network request on every render (about 40 s here when the
+            # connection is slow, and a delay offline) and a local studio has no use for the notice.
+            "--silent",
             "--renderer",
             "cairo",
             "--format",
