@@ -64,7 +64,7 @@ test('keeps every header control clickable with long project and scene names', a
   await page.getByLabel('Open project').selectOption(id);
   await expect(page.getByLabel('Project name')).toHaveValue(name);
   const controls = ['New project', 'Create scene', 'Load example', 'Open project', 'Export project', 'Import project', 'Save project',
-    'Compile scene', 'Render scene', 'Project name', 'Active scene', 'Delete project'];
+    'Compile scene', 'Render scene', 'Project name', 'Active scene', 'Rename scene', 'Delete scene', 'Delete project'];
   // 1050 px is the narrowest supported window and 1280 x 720 the default CI viewport; the rest sit on each side of
   // the header's breakpoints (1300, 1400, 1500), where the bar has the least room.
   for (const width of [1050, 1100, 1280, 1301, 1366, 1401, 1501, 1920]) {

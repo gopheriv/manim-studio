@@ -99,7 +99,7 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
     <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onDelete={onDelete}
       onConnect={connect} onConnectEnd={onConnectEnd} isValidConnection={isValidConnection} onNodeDragStart={beginHistory} onNodeClick={(_, node) => onSelect(node.id)}
       onPaneClick={() => onSelect(null)} onSelectionChange={({ nodes: selected }) => onSelect(selected[0]?.id ?? null)}
-      fitView fitViewOptions={{ padding: 0.24 }} minZoom={0.2} maxZoom={1.7} deleteKeyCode={['Backspace', 'Delete']}
+      fitView fitViewOptions={{ padding: { top: '32px', left: '64px', bottom: '32px', right: '232px' } }} minZoom={0.2} maxZoom={1.7} deleteKeyCode={['Backspace', 'Delete']}
       defaultEdgeOptions={{ type: 'smoothstep', animated: true }} connectionLineStyle={{ stroke: '#63d6c7', strokeWidth: 2 }}>
       <Background variant={BackgroundVariant.Dots} color="#293441" gap={19} size={1.2} />
       <MiniMap pannable zoomable nodeColor={(node) => accentColor((node as StudioNode).data.category)} maskColor="rgba(9, 13, 20, 0.78)" />
