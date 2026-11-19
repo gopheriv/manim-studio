@@ -41,11 +41,35 @@ class MSIRAction(StrictModel):
     description: str = Field(min_length=1, max_length=240)
 
 
+CheckOperation = Literal["equivalent", "derivative", "antiderivative", "limit"]
+LimitDirection = Literal["both", "left", "right"]
+
+
+class ClaimCheck(StrictModel):
+    """A claim stated as one Verify Expression check in x; the pipeline adds it as block ``check_<claim id>``."""
+    operation: CheckOperation
+    expression: str = Field(min_length=1, max_length=120)
+    expected: str = Field(min_length=1, max_length=120)
+    point: float | None = None
+    direction: LimitDirection | None = None
+
+    def summary(self) -> str:
+        if self.operation == "derivative":
+            return f"d/dx({self.expression}) = {self.expected}"
+        if self.operation == "antiderivative":
+            return f"an antiderivative of {self.expression} is {self.expected}"
+        if self.operation == "limit":
+            side = {"left": "⁻", "right": "⁺"}.get(self.direction or "both", "")
+            return f"lim x→{self.point:g}{side} {self.expression} = {self.expected}"
+        return f"{self.expression} = {self.expected}"
+
+
 class MSIRClaim(StrictModel):
     # Assigned by ``MathStoryboard.normalized`` (the model does not choose it): "<beat id>_c<n>", stable for the run.
     id: str | None = Field(default=None, pattern=_CLAIM_ID)
     kind: ClaimKind
     statement: str = Field(min_length=1, max_length=240)
+    check: ClaimCheck | None = None
 
 
 class StoryboardBeat(StrictModel):
@@ -106,7 +130,14 @@ def storyboard_schema(component_ids: list[str]) -> dict[str, Any]:
     })
     action = _object({"verb": _string(0, enum=verb), "targets": {"type": "array", "maxItems": 6, "items": _string(40)},
                       "description": _string(240)})
-    claim = _object({"kind": _string(0, enum=kind), "statement": _string(240)})
+    check = _object({
+        "operation": _string(0, enum=CheckOperation.__args__),
+        "expression": _string(120),
+        "expected": _string(120),
+        "point": {"type": ["number", "null"]},
+        "direction": _string(0, nullable=True, enum=LimitDirection.__args__),
+    })
+    claim = _object({"kind": _string(0, enum=kind), "statement": _string(240), "check": {"anyOf": [check, {"type": "null"}]}})
     beat = _object({
         "id": _string(40, pattern=_ID),
         "title": _string(100),
@@ -133,10 +164,12 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
     lines += [f"- {obj.id} ({obj.role}, {obj.region.replace('_', ' ')}): {obj.description}"
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]
     lines += [f"* {action.verb} {', '.join(action.targets)}: {action.description}" for action in beat.actions]
-    if beat.claims:
+    # Claims with a planned check get their Verify Expression block from the pipeline; ask only for the others.
+    unplanned = [claim for claim in beat.claims if claim.check is None]
+    if unplanned:
         lines.append("Verify each claim with its own verification block where one fits. Give that block exactly the node ID "
                      "listed, or the check is not credited to the claim:")
-        lines += [f"- {check_node_id(claim.id or '')}: {claim.kind}: {claim.statement}" for claim in beat.claims]
+        lines += [f"- {check_node_id(claim.id or '')}: {claim.kind}: {claim.statement}" for claim in unplanned]
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     text = "\n".join(lines)
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

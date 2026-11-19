@@ -18,7 +18,7 @@ from collections import Counter
 from typing import Any, Literal
 
 from ..schemas import GraphNode, MathFinding
-from .msir import MathStoryboard, StoryboardBeat, check_node_id
+from .msir import MathStoryboard, MSIRClaim, StoryboardBeat, check_node_id
 
 ClaimOutcome = Literal["verified", "disproved", "unsupported", "skipped"]
 OUTCOMES: tuple[ClaimOutcome, ...] = ("verified", "disproved", "unsupported", "skipped")
@@ -49,7 +49,21 @@ def _can_test(component_id: str, kind: str) -> bool:
 
 def initial_claims(beat: StoryboardBeat) -> list[dict[str, Any]]:
     return [{"id": claim.id, "kind": claim.kind, "statement": claim.statement, "checkNodeId": None,
-             "outcome": "pending", "detail": None} for claim in beat.claims]
+             "checkSummary": claim.check.summary() if claim.check else None, "outcome": "pending", "detail": None}
+            for claim in beat.claims]
+
+
+def planned_check_node(claim: MSIRClaim, position: dict[str, float]) -> GraphNode:
+    """The Verify Expression block for a claim's planned check, named for the claim."""
+    check = claim.check
+    assert check is not None
+    parameters: dict[str, Any] = {"operation": check.operation, "expression": check.expression, "expected": check.expected,
+                                  # An undecided check reports the claim as not checked instead of making the scene invalid.
+                                  "allow_inconclusive": True}
+    if check.operation == "limit":
+        parameters.update(point=check.point if check.point is not None else 0, direction=check.direction or "both")
+    return GraphNode.model_validate({"id": check_node_id(claim.id or ""), "componentId": _EXPRESSION,
+                                     "parameters": parameters, "position": position})
 
 
 def link_claims(beat: StoryboardBeat, claims: list[dict[str, Any]], new_nodes: list[GraphNode]) -> None:
@@ -116,9 +130,10 @@ def settle_claims(storyboard: MathStoryboard, beats: list[dict[str, Any]], findi
             rejected = claim.get("rejectedCheck")
             node_id = claim.get("checkNodeId")
             finding = by_node.get(node_id) if built and node_id in scene_node_ids else None
+            checked = f"Checked {claim['checkSummary']}: " if claim.get("checkSummary") and node_id == check_node_id(claim["id"]) else ""
             if finding is not None and finding.status == "verified":
                 claim["outcome"] = "verified"
-                claim["detail"] = finding.message[:300]
+                claim["detail"] = f"{checked}{finding.message}"[:300]
             elif finding is not None and finding.status == "disproved":
                 claim["outcome"] = "disproved"
                 claim["detail"] = (finding.counterexample or finding.message)[:300]
@@ -131,6 +146,9 @@ def settle_claims(storyboard: MathStoryboard, beats: list[dict[str, Any]], findi
             elif finding is not None:
                 claim["outcome"] = "unsupported"
                 claim["detail"] = f"The check could not decide ({finding.status}): {finding.message}"[:300]
+            elif claim.get("plannedCheckError"):
+                claim["outcome"] = "unsupported"
+                claim["detail"] = f"The planned check {claim['checkSummary']} could not be built: {claim['plannedCheckError']}"[:300]
             elif claim.get("ambiguousChecks"):
                 claim["outcome"] = "unsupported"
                 claim["detail"] = (f"Not credited: {', '.join(claim['ambiguousChecks'])} could test this claim or another "

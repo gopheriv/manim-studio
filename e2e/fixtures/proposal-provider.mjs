@@ -33,8 +33,11 @@ createServer(async (request, response) => {
       });
       const storyboard = { schemaVersion: 'm2m.msir.v1', title: 'Fixture storyboard', learningGoal: 'See a circle drawn twice.',
         audience: 'Test', beats: [beat('first', 'Draw a circle', 'a circle'), beat('second', 'Draw another circle', 'a second circle',
-          // The fixture generator adds no check block, so the editor must report this claim as not checked.
-          [{ kind: 'other', statement: 'Both circles have the same radius' }])] };
+          // The fixture generator adds no check block, so the editor must report the first claim as not checked. The
+          // second has a check planned in the storyboard, which the pipeline adds itself.
+          [{ kind: 'other', statement: 'Both circles have the same radius', check: null },
+            { kind: 'equation', statement: 'Two circles make 1 + 1 = 2 shapes',
+              check: { operation: 'equivalent', expression: '1 + 1', expected: '2', point: null, direction: null } }])] };
       response.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(storyboard), usage: { input_tokens: 800, output_tokens: 120 } }));
       return;
     }

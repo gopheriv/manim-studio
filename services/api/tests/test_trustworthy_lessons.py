@@ -429,3 +429,72 @@ def test_a_run_that_times_out_during_a_render_cancels_it_and_reports_the_timeout
     cancel.assert_called_once_with("job-live")
     final = client.get(f"/api/ai/proposal-runs/{run_id}").json()
     assert final["status"] == "budget_exhausted" and final["failureStatus"] == 408 and final["proposal"] is None
+
+
+# -- checks planned in the storyboard ------------------------------------------------------------------------------
+
+def _planned(operation: str, expression: str, expected: str, **extra) -> dict:
+    return {"operation": operation, "expression": expression, "expected": expected, "point": extra.get("point"),
+            "direction": extra.get("direction")}
+
+
+def _lesson_with(value_claims: list[dict], slope_claims: list[dict] | None = None) -> dict:
+    lesson = copy.deepcopy(LESSON)
+    lesson["beats"][2]["claims"] = value_claims
+    if slope_claims is not None:
+        lesson["beats"][1]["claims"] = slope_claims
+    return lesson
+
+
+def test_a_planned_check_is_added_named_for_its_claim_and_verifies_it():
+    lesson = _lesson_with([{"kind": "equation", "statement": "f(1) = 1", "check": _planned("equivalent", "1**2", "1")},
+                           {"kind": "limit", "statement": "sin(x)/x tends to 1 at 0",
+                            "check": _planned("limit", "sin(x)/x", "1", point=0, direction="both")}])
+    outcome = run(LessonTools(storyboard=lesson))
+    by_id = claims(outcome)
+    for claim_id, summary in (("value_c1", "1**2 = 1"), ("value_c2", "lim x→0 sin(x)/x = 1")):
+        claim = by_id[claim_id]
+        assert claim["outcome"] == "verified" and claim["checkNodeId"] == f"check_{claim_id}"
+        assert claim["checkSummary"] == summary and claim["detail"].startswith(f"Checked {summary}: ")
+    check = next(node for node in outcome.candidate.graph.nodes if node.id == "check_value_c2")
+    assert check.component_id == "control.verify_expression"
+    assert check.parameters["operation"] == "limit" and check.parameters["point"] == 0
+    assert outcome.state["lesson"]["status"] == "complete"
+
+
+def test_a_planned_check_that_disproves_its_claim_reports_it_without_breaking_the_scene():
+    lesson = _lesson_with([{"kind": "derivative", "statement": "The derivative of x^2 is 3x",
+                            "check": _planned("derivative", "x**2", "3*x")}])
+    outcome = run(LessonTools(storyboard=lesson))
+    claim = claims(outcome)["value_c1"]
+    assert claim["outcome"] == "disproved" and "d/dx(x**2) = 3*x is false" in claim["detail"]
+    # The false check is not in the scene, so the scene still compiles and renders.
+    assert "check_value_c1" not in {node.id for node in outcome.candidate.graph.nodes}
+    assert outcome.preview_job_id is not None
+    assert [problem["kind"] for problem in outcome.state["lesson"]["problems"]] == ["check_failed"]
+
+
+def test_a_planned_check_that_cannot_be_built_is_dropped_and_explained():
+    lesson = _lesson_with([{"kind": "equation", "statement": "The circumference is 2 pi r",
+                            "check": _planned("equivalent", "2*pi*x", "6.28*x")}])
+    claim = claims(run(LessonTools(storyboard=lesson)))["value_c1"]
+    assert claim["outcome"] == "unsupported" and claim["checkNodeId"] is None
+    assert claim["detail"].startswith("The planned check 2*pi*x = 6.28*x could not be built: ")
+
+
+def test_a_claim_already_checked_by_its_beat_gets_no_second_block():
+    lesson = _lesson_with([], slope_claims=[{"kind": "derivative", "statement": "f'(x) = 2x",
+                                             "check": _planned("derivative", "x**2", "2*x")}])
+    outcome = run(LessonTools(storyboard=lesson))
+    assert claims(outcome)["slope_c1"]["outcome"] == "verified"
+    assert [node.id for node in outcome.candidate.graph.nodes].count("check_slope_c1") == 1
+
+
+def test_beats_are_asked_only_for_checks_the_pipeline_does_not_plan():
+    lesson = _lesson_with([], slope_claims=[{"kind": "derivative", "statement": "f'(x) = 2x",
+                                             "check": _planned("derivative", "x**2", "2*x")},
+                                            {"kind": "point", "statement": "(1, 1) is on the tangent"}])
+    prompt = beat_prompt(MathStoryboard.model_validate(lesson).normalized(), 1)
+    assert "check_slope_c2: point" in prompt and "check_slope_c1" not in prompt
+    # Storyboards from before planned checks (no check field) still load.
+    assert MathStoryboard.model_validate(LESSON).beats[1].claims[0].check is None

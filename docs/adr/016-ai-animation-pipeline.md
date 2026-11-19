@@ -50,6 +50,17 @@ A claim is linked to a new check block of its beat by the requested ID `check_<c
 
 The link between a claim and its check is structural: the check is the one asked for that claim, or one of a kind that can test it. Nothing compares the claim's wording with the check's expression, so a check that tests something other than its claim's statement is reported by its own result.
 
+### Planned checks
+
+The storyboard can state a claim as one Verify Expression check in `x`. Its `check` field gives an `operation` (`derivative`, `antiderivative`, `limit` or `equivalent`), an `expression` and an `expected` value, plus a `point` and `direction` for a limit. The model is told to give a check only when it tests the claim itself, and `null` otherwise: for other variables, geometry, definite integrals or statements in words. Examples are d/dx(x\*\*2) = 2\*x, the limit of sin(x)/x at 0 is 1, f(1) = 1 written as 1\*\*2 = 1, and arithmetic such as (3-1)/(2-1) = 2.
+
+After a beat is built, the pipeline adds each planned check that has no linked check yet as the block `check_<claim id>`, with `allow_inconclusive` on. The beat request no longer asks the generator for these checks; it asks only for checks of claims without a plan, such as points and tangents, which need wired inputs.
+
+- **Disproved:** a planned check that would disprove its claim is not added to the scene. The claim is reported as disproved and the lesson as partial, and the scene stays valid, so no compile repair is invited to change the expected value.
+- **Invalid:** a planned check that does not validate, such as one using an unsupported name, is dropped, and the claim gives the reason.
+
+Each claim carries `checkSummary` (for example `d/dx(x**2) = 2*x`), which the run panel shows under the claim. Whoever reviews the lesson can see exactly what was compared.
+
 ## Blocks drawn on moved axes
 
 A block drawn in another object's coordinates, such as a plot or marker on axes, a number line or a polar plane, is built where that object is when the scene starts. If the axes finish a move before the block is first used, the compiled scene now makes the block follow them there (`_follow_until_shown`, the helper tangents and anchored labels already used). There are three exceptions:
@@ -108,6 +119,17 @@ This came from the live run below. The model moved the axes and the parabola lef
   - A rejected beat is retried once with the rejection reason.
   - Over-long model summaries are trimmed instead of rejecting the graph.
   - The twin no longer reports Transform targets as never shown.
+- **Verified lessons benchmark (19 Nov 2026, Codex login, `gpt-6.1-sol`, high effort, vision off).** `scripts/benchmark_lessons.py` runs prompts from `tests/fixtures/lesson_eval.json` through the pipeline endpoint and records each claim's outcome. Before planned checks:
+  - derivative of x² at 1: 2 of 7 claims verified;
+  - area under y = x: 2 of 7;
+  - limit of sin(x)/x: 1 of 7.
+
+  With planned checks:
+  - derivative of x² at 1: 5 of 5 verified. The checks were 1\*\*2 = 1, (3-1)/(2-1) = 2, d/dx(x\*\*2) = 2\*x and 2\*1 = 2, and the tangent claim had a wired tangent check;
+  - area under y = x: 4 of 7 verified. The definite integral and two geometric statements stayed not checked.
+
+  On the two lessons measured both ways, 9 of 12 claims were verified against 4 of 14 before. The limit lesson and two other prompts ran past the 10-minute window used on this machine.
+  - The first area run also exposed a crash: the twin's automatic fix moved a block past its parameter range, and the run failed after every beat had been built. Automatic moves now stay in range, and an edit that no longer validates is discarded.
 - **Still open:**
   - The OpenAI API-key path (`MANIM_STUDIO_LLM_PROVIDER=openai`) is covered by the fixture only.
   - The Codex CLI reports no token usage, so tracked output budgets don't apply to it.
@@ -115,6 +137,8 @@ This came from the live run below. The model moved the axes and the parabola lef
   - Beats whose verification blocks fail are dropped rather than repaired across beats.
   - A claim is linked to its check structurally; claim wording is not compared with the check's parameters, and a model repair could change a check's expected value rather than the drawing.
   - A run whose API process stops stays active until its deadline (then reports 408); it is not resumed after a restart.
-  - Credit by kind is deliberately strict, so a check that tests a claim but carries another name is often not credited. The beat request now says so; whether the model then names its checks reliably has not been measured live.
+  - Credit by kind is deliberately strict, so a check that tests a claim but carries another name is often not credited. Planned checks avoid this for expression claims; for wired checks (points, tangents) it still applies.
+  - Planned checks cover what one expression in `x` can state. Definite integrals, other variables (an identity in a and b) and geometric facts stay not checked.
+  - Some lessons take more than 10 minutes on the Codex login (high reasoning effort), almost all of it in model calls.
   - Only high-severity vision findings make a lesson `flagged`. Medium ones and the sampled frame checks, which have no severity, are shown but not counted. When a repair came from the sampled frames alone, the confirming render gets no second vision review, so nothing can flag the lesson.
   - A block already on screen does not follow axes moved later (Manim's behaviour). The twin places it correctly, but does not report it as detached from its axes.
