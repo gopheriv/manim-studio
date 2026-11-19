@@ -256,18 +256,22 @@ class Pipeline:
                 break
             fixed, changes = auto_fix(self.scene, report)
             if changes:
-                self.state["autoFixes"].extend(changes)
                 candidate = fixed
             else:
                 candidate = self._repair("simulating", self.scene, to_issues(report, self.scene))
                 if candidate is None:
                     break
-            candidate_report = self._twin(candidate)
+            # An edit that no longer validates is discarded, never allowed to end the run.
+            candidate_analysis = self._analysis(candidate)
+            if candidate_analysis.ir is None:
+                break
+            candidate_report = run_twin(candidate_analysis.ir)
             # Keep an edit only when it reduces the twin's errors and still compiles.
             if (sum(item.severity == "error" for item in candidate_report.findings)
                     < sum(item.severity == "error" for item in report.findings)
-                    and compile_analysis(self._analysis(candidate)).valid):
+                    and compile_analysis(candidate_analysis).valid):
                 self.scene, report = candidate, candidate_report
+                self.state["autoFixes"].extend(changes)
             else:
                 break
         self._log("simulating", started, "passed" if report.passed else "findings",

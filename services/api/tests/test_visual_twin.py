@@ -158,3 +158,18 @@ def test_point_labels_stacked_under_a_formula_are_caught_and_adjustable():
     assert overlap and overlap[0].node_id == "second" and overlap[0].related_node_id == "first"
     issue = next(item for item in to_issues(report, request) if item.node_id == "second")
     assert set(issue.parameters) == {"direction", "buff"}
+
+
+def test_auto_fix_keeps_moves_within_the_parameter_range():
+    # A twin box far to the right of a block's own x (a poor size estimate) used to move it past x's minimum of -12,
+    # which made the scene invalid and ended an AI run after all its beats were built.
+    from app.pipeline.visual_twin import TwinFinding, TwinReport, auto_fix
+
+    scene = GraphRequest.model_validate({"graph": {"nodes": [
+        {"id": "note", "componentId": "typography.text", "parameters": {"text": "Check", "x": 0, "y": 0}}], "edges": []}})
+    finding = TwinFinding(code="twin.offscreen", severity="error", time=0, nodeId="note", message="Off screen.",
+                          resolution="Move it.", bounds=(10.0, 0.0, 20.0, 1.0))
+    report = TwinReport(passed=False, duration=1, frameWidth=14.222, frameHeight=8, samples=1, quantum=0.25,
+                        estimatedNodes=1, findings=[finding], gaps=[])
+    fixed, changes = auto_fix(scene, report)
+    assert changes and fixed.graph.nodes[0].parameters["x"] == -12

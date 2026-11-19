@@ -467,13 +467,24 @@ def auto_fix(scene: GraphRequest, report: TwinReport) -> tuple[GraphRequest, lis
             height = top - bottom
             dy = -(height + 0.35) if bottom - height - 0.35 > -half_h else height + 0.35
         if dx or dy:
-            updates[node.id] = {**updates.get(node.id, {}), "x": round(_num(p.get("x")) + dx, 3), "y": round(_num(p.get("y")) + dy, 3)}
+            # Stay within each parameter's declared range, so a fix never makes the block invalid.
+            specs = COMPONENT_BY_ID[node.component_id]["parameters"]
+            x, y = (_bounded(round(_num(p.get(name)) + delta, 3), specs[name]) for name, delta in (("x", dx), ("y", dy)))
+            updates[node.id] = {**updates.get(node.id, {}), "x": x, "y": y}
             changes.append(f"Moved {COMPONENT_BY_ID[node.component_id]['name']} ({node.id}) by ({dx:+.2f}, {dy:+.2f}) for {finding.code}.")
     if not updates:
         return scene, []
     graph_nodes = [GraphNode.model_validate({**node.model_dump(by_alias=True), "parameters": {**node.parameters, **updates[node.id]}})
                    if node.id in updates else node for node in scene.graph.nodes]
     return scene.model_copy(update={"graph": scene.graph.model_copy(update={"nodes": graph_nodes})}), changes
+
+
+def _bounded(value: float, spec: dict[str, Any]) -> float:
+    if spec.get("min") is not None:
+        value = max(float(spec["min"]), value)
+    if spec.get("max") is not None:
+        value = min(float(spec["max"]), value)
+    return value
 
 
 def to_issues(report: TwinReport, scene: GraphRequest) -> list[ValidationIssue]:

@@ -1,0 +1,10 @@
+{
+  "description": "Lesson prompts for scripts/benchmark_lessons.py: how many storyboard claims an AI lesson verifies.",
+  "cases": [
+    {"id": "derivative_x2", "prompt": "Explain the derivative of x squared at x = 1: draw f(x) = x^2, show the tangent line at x = 1, and show that its slope f'(1) = 2 matches the rule f'(x) = 2x."},
+    {"id": "area_under_x", "prompt": "Show that the area under y = x from x = 0 to x = 2 is 2, and that an antiderivative of x is x^2/2."},
+    {"id": "limit_sinx_over_x", "prompt": "Show graphically that sin(x)/x approaches 1 as x approaches 0."},
+    {"id": "square_of_sum", "prompt": "Show that (a + b)^2 = a^2 + 2ab + b^2 with a square split into four rectangles."},
+    {"id": "line_through_points", "prompt": "Find the slope of the line through (1, 1) and (3, 5) and show that its equation is y = 2x - 1."}
+  ]
+}
