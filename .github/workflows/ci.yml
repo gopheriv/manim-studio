@@ -56,9 +56,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: services/api/uv.lock
       - name: Install Manim system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential python3-dev libcairo2-dev libpango1.0-dev pkg-config ffmpeg texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm dvipng ghostscript cm-super
+        run: bash .github/scripts/install-manim-system-deps.sh
       - name: Install Node dependencies
         run: npm ci
       - name: Install locked Python dependencies
@@ -114,9 +112,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: services/api/uv.lock
       - name: Install Manim system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential python3-dev libcairo2-dev libpango1.0-dev pkg-config ffmpeg texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm dvipng ghostscript cm-super
+        run: bash .github/scripts/install-manim-system-deps.sh
       - name: Install Node dependencies
         run: npm ci
       - name: Install locked Python dependencies
