@@ -652,6 +652,7 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .claim-mark { width: 10px; flex: none; text-align: center; font-weight: 700; }
 .claim-statement { flex: 1; min-width: 0; color: #b9c7d2; overflow-wrap: anywhere; }
 .claim-outcome { flex: none; font: 9px var(--mono); }
+.claim-check { display: block; color: #7d8f9e; font: 9px var(--mono); overflow-wrap: anywhere; }
 .claim-verified .claim-mark, .claim-verified .claim-outcome { color: #73d9b4; }
 .claim-disproved .claim-mark, .claim-disproved .claim-outcome { color: #ff9f94; }
 .claim-unsupported .claim-mark, .claim-unsupported .claim-outcome, .claim-skipped .claim-mark, .claim-skipped .claim-outcome,

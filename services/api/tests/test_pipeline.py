@@ -259,3 +259,21 @@ def test_a_beat_that_still_hides_objects_after_its_retry_is_kept_and_reported():
     outcome = Pipeline(request(), FakeTools(hide="always").tools(vision=False)).run()
     beat = outcome.state["beats"][1]
     assert beat["status"] == "lowered" and beat["attempts"] == 2 and beat["hiddenObjects"] == ["region"]
+
+
+def test_a_layout_edit_that_breaks_validation_is_discarded_not_fatal(monkeypatch):
+    # From a live run: an automatic layout fix moved a block past its parameter range; the twin then rejected the scene
+    # and the whole lesson failed after every beat had been built.
+    from app.pipeline import orchestrator
+
+    def invalid_fix(scene, report):
+        nodes = [node.model_copy(update={"parameters": {**node.parameters, "x": -50}}) if node.id == "title" else node
+                 for node in scene.graph.nodes]
+        return scene.model_copy(update={"graph": scene.graph.model_copy(update={"nodes": nodes})}), ["Moved the title."]
+
+    monkeypatch.setattr(orchestrator, "auto_fix", invalid_fix)
+    outcome = Pipeline(request(), FakeTools(title_x=9).tools(vision=False)).run()
+    assert outcome.preview_job_id == "job-1"
+    assert outcome.state["twin"]["passed"] is False and outcome.state["autoFixes"] == []
+    title = next(node for node in outcome.candidate.graph.nodes if node.id == "title")
+    assert title.parameters["x"] == 9

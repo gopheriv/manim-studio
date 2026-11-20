@@ -113,7 +113,8 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
       defaultEdgeOptions={{ type: 'smoothstep', animated: true }} connectionLineStyle={{ stroke: '#63d6c7', strokeWidth: 2 }}>
       <Background variant={BackgroundVariant.Dots} color="#293441" gap={19} size={1.2} />
       <MiniMap pannable zoomable nodeColor={(node) => accentColor((node as StudioNode).data.category)} maskColor="rgba(9, 13, 20, 0.78)" />
-      <Controls position="bottom-left" showInteractive={false} />
+      {/* The Fit view button needs the same padding; without it React Flow uses an even 10 %. */}
+      <Controls position="bottom-left" showInteractive={false} fitViewOptions={FIT_VIEW} />
       {nodes.length === 0 && <div className="canvas-empty"><div className="canvas-empty-mark"><Plus size={18} /></div><strong>Start with a component</strong><span>Drag one from the library or click a block to add it.</span></div>}
     </ReactFlow>
     {connectMenu && <ConnectMenu components={components} pending={connectMenu.pending} left={connectMenu.left} top={connectMenu.top}

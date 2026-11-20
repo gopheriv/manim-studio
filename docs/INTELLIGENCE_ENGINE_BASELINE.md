@@ -260,6 +260,6 @@ This table lists the sections of the master specification that are not fully cov
 | §15.3 Workload separation | Partial | MP4 jobs use a dedicated queue and worker. Native previews run in the API process, one at a time per process. Model calls run in request threads without a separate concurrency budget. |
 | Phase 8 Load and deployment | Not done | No load test, hosted deployment, or hosted rollback rehearsal. Deployment requires separate user direction. |
 | §23 ADRs | Complete | ADR-001 through ADR-015 exist. [ADR-011](adr/011-model-gateway.md) and [ADR-014](adr/014-editor-integration.md) were added in this increment. |
-| §24 CI | Configured | `.github/workflows/ci.yml` has not run on GitHub from this checkout. |
+| §24 CI | Running | `.github/workflows/ci.yml` runs on GitHub for pull requests, pushes, and a nightly full browser suite. The full suite runs only on pushes and the schedule. A Nov 19 run failed when an Ubuntu mirror returned HTTP 503. The package install now retries apt downloads, and the whole step up to three times. |
 
 Known test limit: `test_render_integration.py::test_native_labels_report_clipping_overlap_size_and_contrast_at_decoded_times` polls for 120 seconds, and its post-render checks can exceed that on this host.

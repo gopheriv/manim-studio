@@ -441,6 +441,8 @@ export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' 
 export type PipelineClaim = {
   id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
   ambiguousChecks?: string[];
+  /** What a check planned in the storyboard tests, e.g. "d/dx(x**2) = 2*x". */
+  checkSummary?: string | null;
 };
 
 export type LessonProblem =

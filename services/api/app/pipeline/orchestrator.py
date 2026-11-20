@@ -31,9 +31,9 @@ from ..schemas import (
     ValidationIssue,
 )
 from ..visual.vision_review import VisionReview
-from .lesson import initial_claims, lesson_status, link_claims, record_rejected_checks, settle_claims
+from .lesson import initial_claims, lesson_status, link_claims, planned_check_node, record_rejected_checks, settle_claims
 from .lesson import summary as lesson_summary
-from .msir import MathStoryboard, beat_prompt
+from .msir import MathStoryboard, StoryboardBeat, beat_prompt
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -209,6 +209,7 @@ class Pipeline:
             new_events = [event for event in self.scene.timeline if event.id not in before_events]
             new_nodes = [node for node in self.scene.graph.nodes if node.id not in before_nodes]
             link_claims(beat, entry["claims"], new_nodes)
+            self._add_planned_checks(beat, entry["claims"])
             entry.update(status="lowered", summary=result.summary[:300], nodeIds=[node.id for node in new_nodes],
                          eventIds=[event.id for event in new_events],
                          start=min((event.start for event in new_events), default=None),
@@ -228,6 +229,34 @@ class Pipeline:
         return list(dict.fromkeys(finding.node_id for finding in run_twin(analysis.ir).findings
                                   if finding.code == "twin.never_visible" and finding.node_id
                                   and finding.node_id not in before_nodes))
+
+    def _add_planned_checks(self, beat: StoryboardBeat, claims: list[dict[str, Any]]) -> None:
+        """Add the Verify Expression block planned for each claim that has no check yet.
+
+        A check that would disprove its claim is not added: the claim is reported as disproved, and the scene stays
+        renderable without inviting a repair to change the expected value. A check that does not validate is dropped and
+        the claim says why.
+        """
+        existing = {node.id for node in self.scene.graph.nodes}
+        right = max((node.position.x for node in self.scene.graph.nodes), default=0.0) + 280
+        for model_claim, claim in zip(beat.claims, claims, strict=True):
+            if model_claim.check is None or claim["checkNodeId"] is not None:
+                continue
+            checks = sum(item.component_id.startswith("control.verify") for item in self.scene.graph.nodes)
+            node = planned_check_node(model_claim, {"x": right, "y": 40.0 + 120 * checks})
+            if node.id in existing:
+                continue
+            candidate = self.scene.model_copy(update={"graph": self.scene.graph.model_copy(
+                update={"nodes": [*self.scene.graph.nodes, node]})})
+            issues = [issue for issue in compile_analysis(self._analysis(candidate)).issues if issue.node_id == node.id]
+            if any(issue.code == "math.disproved" for issue in issues):
+                claim["rejectedCheck"] = f"{model_claim.check.summary()} is false: {issues[0].message}"
+            elif issues:
+                claim["plannedCheckError"] = issues[0].message[:200]
+            else:
+                self.scene = candidate
+                existing.add(node.id)
+                claim["checkNodeId"] = node.id
 
     def validate(self) -> CompileResult:
         started = self._enter("validating")
@@ -256,18 +285,22 @@ class Pipeline:
                 break
             fixed, changes = auto_fix(self.scene, report)
             if changes:
-                self.state["autoFixes"].extend(changes)
                 candidate = fixed
             else:
                 candidate = self._repair("simulating", self.scene, to_issues(report, self.scene))
                 if candidate is None:
                     break
-            candidate_report = self._twin(candidate)
+            # An edit that no longer validates is discarded, never allowed to end the run.
+            candidate_analysis = self._analysis(candidate)
+            if candidate_analysis.ir is None:
+                break
+            candidate_report = run_twin(candidate_analysis.ir)
             # Keep an edit only when it reduces the twin's errors and still compiles.
             if (sum(item.severity == "error" for item in candidate_report.findings)
                     < sum(item.severity == "error" for item in report.findings)
-                    and compile_analysis(self._analysis(candidate)).valid):
+                    and compile_analysis(candidate_analysis).valid):
                 self.scene, report = candidate, candidate_report
+                self.state["autoFixes"].extend(changes)
             else:
                 break
         self._log("simulating", started, "passed" if report.passed else "findings",

@@ -100,7 +100,7 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
           <p>{beat.narration}</p>
           {claims.length > 0 && <ul className="pipeline-claims" aria-label={`Claims in ${beat.title}`}>{claims.map((claim) => <li key={claim.id} className={`pipeline-claim claim-${claim.outcome}`} title={claim.detail ?? undefined}>
             <span className="claim-mark" aria-hidden="true">{CLAIM_MARK[claim.outcome]}</span>
-            <span className="claim-statement">{claim.statement}</span>
+            <span className="claim-statement">{claim.statement}{claim.checkSummary && <small className="claim-check">checks {claim.checkSummary}</small>}</span>
             {claim.checkNodeId
               ? <button type="button" className="text-button claim-outcome" onClick={() => onFocusNode(claim.checkNodeId!, claim.detail ?? claim.statement)}>{CLAIM_LABEL[claim.outcome]}</button>
               : <small className="claim-outcome">{CLAIM_LABEL[claim.outcome]}</small>}

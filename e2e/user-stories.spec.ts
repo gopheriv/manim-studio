@@ -342,12 +342,20 @@ test('F26 F27 F28 F29 F30 F31 F32 F33: wire, refuse, delete, select, undo, copy 
   await page.keyboard.press('Control+d');
   await expect.soft(nodes(page)).toHaveCount(7);
 
-  // F32: an empty canvas invites the first block.
+  // F32 (E25): the Fit view button keeps every block clear of the minimap, and an empty canvas invites the first block.
+  const blocksUnderMinimap = () => page.evaluate(() => {
+    const minimap = document.querySelector('.react-flow__minimap')!.getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.react-flow__node'), (block) => block.getBoundingClientRect())
+      .filter((box) => box.left < minimap.right && box.right > minimap.left && box.top < minimap.bottom && box.bottom > minimap.top)
+      .length;
+  });
   for (let guard = 0; guard < 12 && await nodes(page).count(); guard += 1) {
     await page.locator('.react-flow__controls-fitview').click();
+    await expect.configure({ soft: true }).poll(blocksUnderMinimap, { message: 'after Fit view no block sits under the minimap' }).toBe(0);
+    // Pasted copies cascade 36 units over the block they copy, so click the title strip, which stays visible.
     const first = nodes(page).first();
-    const clicked = await first.click({ timeout: 5_000 }).then(() => true, () => false);
-    expect.soft(clicked, 'after Fit view every block can be clicked, none hidden under the minimap').toBe(true);
+    const clicked = await first.locator('.node-title').click({ timeout: 5_000 }).then(() => true, () => false);
+    expect.soft(clicked, 'after Fit view every block can be clicked').toBe(true);
     if (!clicked) await first.dispatchEvent('click');
     await page.keyboard.press('Delete');
   }
