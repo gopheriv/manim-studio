@@ -203,6 +203,8 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
             lines.append(f"Also show these nodes for that claim: {', '.join(claim.object_ids)}.")
     for claim in later_subject_claims(storyboard, index):
         lines.append(f"Build {claim.check.subject_id} using the exact math for this later claim: {claim.check.summary()}")
+        if claim.check.operation == "limit":
+            lines.append(f"Use geometry.function_graph for {claim.check.subject_id}. Set discontinuities at undefined x-values.")
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     lines += [f"- {obj.id} ({obj.role}, {obj.region.replace('_', ' ')}): {obj.description}"
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]

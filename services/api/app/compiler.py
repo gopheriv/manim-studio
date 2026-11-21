@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from .catalog.animation import ANIMATION_GROUP_KINDS
@@ -375,9 +376,21 @@ def _object_expression(obj: ObjectIR, inputs: dict[str, str | list[str]]) -> str
     if kind == "function_graph":
         axes_name = _var(_input_id(inputs, "axes")) if "axes" in inputs else "None"
         expression = _expr_to_numpy(p["expression"])
+        start, end = p["x_min"], p["x_max"]
         if axes_name == "None":
-            axes_name = f"Axes(x_range=[{_num(p['x_min'])}, {_num(p['x_max'])}, 1], y_range=[-4, 8, 1])"
-        return f"{axes_name}.plot(lambda x: {expression}, x_range=[{_num(p['x_min'])}, {_num(p['x_max'])}], color={color})"
+            axes_name = f"Axes(x_range=[{_num(start)}, {_num(end)}, 1], y_range=[-4, 8, 1])"
+        gaps = sorted({at for at in p.get("discontinuities", []) if start <= at <= end})
+        options = ""
+        if gaps:
+            bounds = sorted({start, end, *gaps})
+            # Keep the open endpoints far enough apart for Manim to treat them as separate paths.
+            dt = min(0.001, min(right - left for left, right in pairwise(bounds)) / 4)
+            # Manim's interior split would open a subpath outside the plot at an endpoint.
+            start, end = start + dt if start in gaps else start, end - dt if end in gaps else end
+            interior = [float(at) for at in gaps if start < at < end]
+            if interior:
+                options = f", discontinuities={interior!r}, dt={_num(dt)}"
+        return f"{axes_name}.plot(lambda x: {expression}, x_range=[{_num(start)}, {_num(end)}], color={color}{options})"
     if kind == "text":
         return f"Text({p['text']!r}, font_size={int(p['font_size'])}{color_arg}).move_to(np.array([{_num(p['x'])}, {_num(p['y'])}, 0.0]))"
     if kind == "formula":

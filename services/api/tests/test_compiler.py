@@ -405,6 +405,33 @@ class CompilerTests(unittest.TestCase):
 
         self.assertTrue(outcome.valid, [issue.message for issue in outcome.issues])
 
+    @unittest.skipUnless(importlib.util.find_spec("manim"), "ManimCE is required")
+    def test_function_graph_can_plot_an_exact_expression_with_an_undefined_point(self) -> None:
+        from math import sin
+
+        import numpy as np
+
+        for start, subpaths in [(-2, 2), (0, 1)]:
+            with self.subTest(start=start):
+                scene = graph([
+                    {"id": "axes", "componentId": "geometry.axes"},
+                    {"id": "curve", "componentId": "geometry.function_graph",
+                     "parameters": {"expression": "sin(x)/x", "x_min": start, "x_max": 2, "discontinuities": [0]}},
+                    {"id": "draw", "componentId": "animation.create"},
+                ], [
+                    {"id": "axes-curve", "source": "axes", "target": "curve", "targetHandle": "axes"},
+                    {"id": "curve-draw", "source": "curve", "target": "draw"},
+                ])
+                result = compile_graph(scene, [event("draw")], SceneConfig())
+                self.assertTrue(result.valid, result.issues)
+                with np.errstate(divide="raise", invalid="raise"):
+                    (curve,) = execute_construct_without_render(result.code or "").mobjects
+                self.assertEqual(len(curve.get_subpaths()), subpaths)
+                self.assertTrue(np.isfinite(curve.points).all())
+                self.assertAlmostEqual(curve.underlying_function(0.2), sin(0.2) / 0.2)
+                with np.errstate(divide="raise", invalid="raise"), self.assertRaises(FloatingPointError):
+                    curve.underlying_function(0.0)
+
     def test_matchable_math_terms_transform_term_by_term(self) -> None:
         scene = graph([
             {"id": "left", "componentId": "typography.math_terms",

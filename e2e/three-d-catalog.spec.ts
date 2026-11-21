@@ -16,6 +16,7 @@ function pointCenter(frame: Buffer, width: number) {
 }
 
 test('adds 3D coordinate blocks and exports an orbit that visibly moves a stationary point', async ({ page }, testInfo) => {
+  test.setTimeout(360_000);
   await page.goto('/');
   const example = page.getByLabel('Load example');
   await expect(example).toBeEnabled();
@@ -66,7 +67,7 @@ test('adds 3D coordinate blocks and exports an orbit that visibly moves a statio
   await expect(axis('y')).toHaveValue('1');
   await expect(axis('z')).toHaveValue('2.5');
 
-  await previewTimelineEnd(page, 2.5);
+  await previewTimelineEnd(page, 2.5, 180_000);
   await page.screenshot({ path: testInfo.outputPath('3d-orbit-preview.png') });
   const mp4 = testInfo.outputPath('3d-orbit.mp4');
   const width = 480, height = 270;

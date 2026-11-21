@@ -285,6 +285,8 @@ class OpenAIResponsesProvider:
             "For analytic physics paths (projectile, constant acceleration, harmonic oscillation, or a spring-mass oscillator), use linear easing so playback time preserves their equations. "
             "Schedule new events after the existing timeline ends, unless the user explicitly asks for a simultaneous action. "
             "Use `geometry.function_graph` for plots and a `geometry.axes` node connected to its `axes` input when axes are requested. "
+            "Keep the exact expression. At undefined points or jumps, set the Function Graph's `discontinuities` to those x-values "
+            "(for example [0] for sin(x)/x). Do not smooth out a singularity by changing the expression. "
             "For a tangent to a plotted function, use `plot.tangent_at_x` connected to that existing `geometry.function_graph` (`graph`) "
             "and the same `geometry.axes` (`axes`); do not draw tangents with `geometry.line`, whose endpoints are scene units, not axes units. "
             "To verify it, connect the graph's `expression` output to `control.verify_tangent` `function` and the tangent's `line` output to its `line`, "

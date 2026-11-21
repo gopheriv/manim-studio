@@ -109,7 +109,9 @@ def bind_claim(claim: MSIRClaim, scene: GraphRequest) -> BoundCheck:
                     and (direction == "right" or minimum < point)
                     and (direction == "left" or point < maximum)):
                 raise ValueError("The plot does not show the claimed approach to the limit point.")
-    elif check.operation != "limit" and (label := _LABELS.get(subject.component_id)):
+    elif check.operation == "limit":
+        raise ValueError("Use a Function Graph of the exact expression as the subject of a limit.")
+    elif label := _LABELS.get(subject.component_id):
         if _notation(values[label]) != _notation(check.summary()):
             raise ValueError("The linked label does not state the checked claim.")
     else:

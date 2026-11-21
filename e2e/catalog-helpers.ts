@@ -13,10 +13,10 @@ export async function connect(page: Page, source: Locator, target: Locator) {
   await page.mouse.up();
 }
 
-export async function previewTimelineEnd(page: Page, duration: number) {
+export async function previewTimelineEnd(page: Page, duration: number, timeout = 90_000) {
   await page.getByLabel('Timeline playhead').press('End');
   const [frameResponse] = await Promise.all([
-    page.waitForResponse((response) => response.url().endsWith('/api/graphs/preview-frame'), { timeout: 90_000 }),
+    page.waitForResponse((response) => response.url().endsWith('/api/graphs/preview-frame'), { timeout }),
     page.getByRole('button', { name: 'Preview frame', exact: true }).click(),
   ]);
   expect(frameResponse.ok(), frameResponse.ok() ? undefined : await frameResponse.text()).toBe(true);

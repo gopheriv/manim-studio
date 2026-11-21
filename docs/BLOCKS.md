@@ -704,7 +704,7 @@ Place a brace between two coordinate endpoints.
 
 `geometry.function_graph` · Calculus · icon `function`
 
-Plot a validated real-valued function on coordinate axes.
+Plot a validated real-valued function on coordinate axes, with optional breaks at discontinuities.
 
 - **Inputs:** Axes (Object, optional, accepts a coordinate system)
 - **Outputs:** Object (Object); Function Expression (Expression)
@@ -716,6 +716,7 @@ Plot a validated real-valued function on coordinate axes.
 | x minimum (`x_min`) | Range | number, -10 to 0 | `-3` | axis units | Left end of the plotted interval. |
 | x maximum (`x_max`) | Range | number, 0 to 10 | `3` | axis units | Right end of the plotted interval. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
+| Discontinuities (`discontinuities`) | Math | number_list | `[]` | axis units | X-values to skip where the function is undefined or has a jump. |
 
 ### Area Between Curves
 
