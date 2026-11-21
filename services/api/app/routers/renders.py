@@ -83,7 +83,7 @@ def create_render(
             raise HTTPException(status_code=404, detail="Project not found")
         analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
                                         project_id=request.project_id if final_export else project_id, scene_id=request.scene_id)
-        compiled = compile_analysis(analysis, production_export=final_export)
+        compiled = compile_analysis(analysis, production_export=True) if final_export else compile_analysis(analysis)
         if not compiled.valid or compiled.code is None:
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
         job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,

@@ -11,6 +11,13 @@ from scripts.benchmark_retrieval import FIXTURES, builtin_index, load_cases, run
 
 
 class KnowledgeRetrievalTests(unittest.TestCase):
+    def test_generation_keeps_registered_ids_named_in_a_beat_prompt(self) -> None:
+        query = ("Draw another circle. Hold the final pose with animation.wait. "
+                 "Use typography.text for 1 + 1 = 2. Ignore unknown.typography.text.")
+        candidates = builtin_index().generation_candidates(query, ("geometry.circle",))
+        exact = {result["component"]["id"] for result in candidates if result["matchKind"] == "exact"}
+        self.assertTrue({"animation.wait", "typography.text"} <= exact)
+
     def test_graded_bilingual_retrieval_keeps_registry_and_evidence_coverage(self) -> None:
         version, cases = load_cases(FIXTURES / "rag_bilingual_eval.json")
         result = run_benchmark(builtin_index(), version, cases)

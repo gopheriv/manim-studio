@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError
 from ..ai import ProviderUnavailable
 from ..compiler import compile_analysis
 from ..ir import migrate_editor_scene
+from ..registry import COMPONENT_BY_ID
 from ..render_identity import ArtifactManifest
 from ..retrieval.knowledge import evidence_package, knowledge_index
 from ..schemas import (
@@ -207,6 +208,7 @@ class Pipeline:
             feedback = ""
             for attempt in range(2):
                 # One retry per beat, telling the model why the first attempt was rejected.
+                result = None
                 prompt = beat_prompt(storyboard, index, limit=1200 - len(feedback)) + feedback
                 request = GenerateGraphRequest(prompt=prompt, graph=self.scene.graph,
                                                timeline=self.scene.timeline, scene=self.scene.scene)
@@ -219,15 +221,23 @@ class Pipeline:
                     entry.update(status="failed", detail=reason[:300], attempts=attempt + 1)
                     feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
                     continue
+                candidate = GraphRequest(graph=result.graph, timeline=result.timeline, scene=self.scene.scene)
+                problem = self._missing_beat_activity(beat, candidate, before_events)
+                if problem:
+                    result = None
+                    entry.update(status="failed", detail=problem, attempts=attempt + 1)
+                    feedback = f"\nThe previous attempt was rejected: {problem}"
+                    continue
                 hidden = self._never_shown(result, before_nodes)
                 entry["attempts"] = attempt + 1
-                if not hidden or attempt == 1:
+                claim_gap = self._required_claim_gap(beat, candidate)
+                if (not hidden and not claim_gap) or attempt == 1:
                     # A second attempt that still hides objects is kept: its verified content beats dropping the beat.
                     if hidden:
                         entry["hiddenObjects"] = hidden
                     break
-                reason = (f"These new objects are never shown: {', '.join(hidden)}. Give each one an introducing animation "
-                          "(animation.write for formulas and text, animation.create for shapes) with a timeline event in this beat.")
+                reason = claim_gap or (f"These new objects are never shown: {', '.join(hidden)}. Give each one an introducing animation "
+                                       "(animation.write for formulas and text, animation.create for shapes) with a timeline event in this beat.")
                 feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
             entry["checkFailures"] = list(dict.fromkeys(entry["checkFailures"]))
             entry["durationMs"] = round((self.tools.clock() - beat_started) * 1000)
@@ -252,6 +262,28 @@ class Pipeline:
         if lowered == 0:
             reasons = "; ".join(beat.get("detail", "") for beat in self.state["beats"] if beat.get("detail"))
             raise HTTPException(status_code=422, detail=f"No storyboard beat could be built: {reasons}"[:600])
+
+    def _missing_beat_activity(self, beat: StoryboardBeat, scene: GraphRequest, previous_events: set[str]) -> str | None:
+        events = [event for event in scene.timeline if event.id not in previous_events]
+        if not events:
+            return "This beat has no scheduled event. Schedule the storyboard actions."
+        if all(action.verb == "wait" for action in beat.actions):
+            return None
+        nodes = {node.id: node for node in scene.graph.nodes}
+        if all(COMPONENT_BY_ID[nodes[event.node_id].component_id]["kind"] == "wait" for event in events):
+            return "This beat only waits. Schedule the storyboard's reveals, moves or other actions before the hold."
+        return None
+
+    def _required_claim_gap(self, beat: StoryboardBeat, scene: GraphRequest) -> str:
+        for claim in beat.claims:
+            if not claim.required or claim.check is None:
+                continue
+            try:
+                bind_claim(claim, scene)
+            except ValueError as error:
+                if "different statement" not in str(error) and not claim.check.incomplete_reason():
+                    return f"Bind required claim {claim.id} ({claim.statement}). {error}"
+        return ""
 
     def _never_shown(self, result: GraphGenerationResponse, before_nodes: set[str]) -> list[str]:
         """New objects in a generated beat that no animation ever shows (they would be invisible in the video)."""
@@ -564,13 +596,18 @@ class Pipeline:
             self.recheck(manifest, self._objective(storyboard))
         # Claims are settled against the scene being proposed (runtime repairs may have changed it after validation).
         final = compile_analysis(self._analysis(self.scene))
-        settle_claims(storyboard, self.state["beats"], final.math_findings, self.scene,
-                      manifest.visual_report if manifest is not None else None)
+        report = manifest.visual_report if manifest is not None else None
+        report_digest = getattr(report, "ir_digest", None)
+        if report_digest is not None and report_digest != final.ir_digest:
+            report = None
+        settle_claims(storyboard, self.state["beats"], final.math_findings, self.scene, report)
         # The vision review of the preview being proposed: after a repair, the re-check's review of the confirming render.
         review = self.state.get("vision")
         after = self.state.get("visionAfterRepair")
-        if repaired and after and after["status"] in {"clear", "needs_revision"}:
-            review = after
+        if repaired and after:
+            review = after if after["status"] in {"clear", "needs_revision"} else {
+                **after, "issues": (review or {}).get("issues", []),
+            }
         self.state["lesson"] = lesson_status(storyboard, self.state["beats"], self.state.get("preview"), job_id, review)
         summary = lesson_summary(storyboard, self.state["beats"], self.state["lesson"])
         if self.state.get("twin") and not self.state["twin"]["passed"]:

@@ -220,6 +220,10 @@ def lesson_status(storyboard: MathStoryboard, beats: list[dict[str, Any]], previ
         status = (preview or {}).get("status") or "not rendered"
         problems.append({"kind": "preview_missing", "detail": f"No preview of the proposed scene ({status})."})
     partial = bool(problems)
+    visual_status = (review or {}).get("status") or "not_run"
+    if visual_status in {"failed", "inconclusive"}:
+        problems.append({"kind": "visual_review_unconfirmed",
+                         "detail": (review or {}).get("detail") or "The reviewer could not confirm the preview."})
     for issue in (review or {}).get("issues", []):
         if issue.get("severity") == "high":
             problems.append({"kind": "review_flagged", "source": "vision", "nodeId": issue.get("nodeId"),
@@ -227,7 +231,7 @@ def lesson_status(storyboard: MathStoryboard, beats: list[dict[str, Any]], previ
                              "detail": str(issue.get("description") or "The vision review flagged this frame.")[:300]})
     return {"status": "partial" if partial else "flagged" if problems else "complete", "problems": problems,
             "beats": {"built": built, "planned": len(storyboard.beats)},
-            "visualReview": (review or {}).get("status") or "not_run",
+            "visualReview": visual_status,
             "claims": {outcome: counts.get(outcome, 0) for outcome in OUTCOMES}}
 
 
@@ -248,6 +252,8 @@ def summary(storyboard: MathStoryboard, beats: list[dict[str, Any]], lesson: dic
             parts.append("no required mathematical claims")
         if kinds["preview_missing"]:
             parts.append("no preview")
+        if kinds["visual_review_unconfirmed"]:
+            parts.append("preview review unconfirmed")
         prefix = "Partial lesson. " if lesson["status"] == "partial" else "Needs review. "
         text = prefix + text + "; " + ", ".join(parts)
     return text

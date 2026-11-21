@@ -37,7 +37,7 @@ The result is an ordinary `GraphProposalReview`. Apply, Apply and save revision,
 
 The storyboard lists each mathematical claim and marks it required or supporting. For a supported claim it supplies a typed operation, its inputs, its expected result, and the exact ID of the scene object it describes. The claim statement has a canonical form derived from those inputs. A different statement cannot inherit the check result.
 
-The pipeline constructs a Verify Expression block itself and checks the bound scene inputs. A point derivative uses a Tangent at x block on the checked Function Graph. A limit checks the plotted expression and its approach interval. A definite integral binds the expression and bounds of an Area Under Curve block. Exact equation labels can carry equivalence checks. Unsupported claim types remain visible for review. The final proposed graph must still contain the exact check and its wires before the compiler result can be credited. Failed checks generated independently by the model are reported at beat level.
+The pipeline constructs a Verify Expression block itself and checks the bound scene inputs. A point derivative uses a Tangent at x block on the checked Function Graph. A limit checks the plotted expression and its approach interval. A definite integral binds the expression and bounds of an Area Under Curve block. Exact equation labels can carry equivalence checks. Unsupported claim types remain visible for review. The final proposed graph must still contain the exact check and its wires before the compiler result can be credited. Failed checks generated independently by the model are reported at beat level. A missing required claim object gets one targeted retry. A hold only fulfills a beat whose requested actions are all holds.
 
 The run reports three independent kinds of evidence.
 
@@ -45,7 +45,7 @@ The run reports three independent kinds of evidence.
 - **Beats.** The run counts the built beats. A required verified claim also needs a decoded frame within its beat where all the bound objects are measured inside the frame. The record includes those object IDs and the sample time.
 - **Visual review.** The run reports the vision review separately and retains open findings on the current preview.
 
-A lesson is partial when a beat is missing, a required claim is unverified or has no matching sampled frame, a check fails, or the preview is unavailable. It needs review when an otherwise complete lesson still has a high-severity visual finding. Both can still be applied, edited, saved and rendered.
+A lesson is partial when a beat is missing, a required claim is unverified or has no matching sampled frame, a check fails, or the preview is unavailable. It needs review when an otherwise complete lesson still has a high-severity visual finding or the attempted review could not confirm the preview. Both can still be applied, edited, saved and rendered.
 
 ## Blocks drawn on moved axes
 

@@ -270,6 +270,46 @@ def test_a_dropped_beat_a_failed_check_and_a_missing_preview_are_distinct_proble
     assert "no preview" in outcome.summary and "1 beat(s) not built" in outcome.summary
 
 
+def test_a_hold_does_not_pass_as_a_requested_reveal():
+    fake = LessonTools()
+    generate = fake.generate
+
+    def hold_instead(request):
+        if request.prompt.startswith("Beat 2/"):
+            scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+            return _append(scene, [{"id": "hold", "componentId": "animation.wait"}], [], ["hold"])
+        return generate(request)
+
+    fake.generate = hold_instead
+    outcome = run(fake)
+    beat = outcome.state["beats"][1]
+    assert beat["status"] == "failed" and beat["attempts"] == 2
+    assert "only waits" in beat["detail"]
+    assert claims(outcome)["slope_c1"]["outcome"] == "skipped"
+
+
+def test_a_required_claim_with_a_missing_label_triggers_a_targeted_retry():
+    fake = LessonTools()
+    generate = fake.generate
+    prompts = []
+
+    def rename_label_in_first_attempt(request):
+        result = generate(request)
+        if not request.prompt.startswith("Beat 2/"):
+            return result
+        prompts.append(request.prompt)
+        if len(prompts) == 1:
+            node = next(node for node in result.graph.nodes if node.id == "text2")
+            node.id = "different_label"
+            next(edge for edge in result.graph.edges if edge.source == "text2").source = node.id
+        return result
+
+    fake.generate = rename_label_in_first_attempt
+    outcome = run(fake)
+    assert len(prompts) == 2 and "Bind required claim slope_c1" in prompts[1]
+    assert claims(outcome)["slope_c1"]["outcome"] == "verified"
+
+
 # -- renders are owned by the run ---------------------------------------------------------------------------------
 
 def test_stop_during_a_render_cancels_that_render_and_propagates():
@@ -319,6 +359,24 @@ def test_a_clear_review_on_another_frame_does_not_clear_the_original_finding():
     assert outcome.state["repairChecks"][0]["outcome"] == "unchecked"
     assert outcome.state["visionAfterRepair"]["issues"][0]["unconfirmed"] is True
     assert outcome.state["lesson"]["status"] == "flagged"
+
+
+def test_an_inconclusive_confirming_review_does_not_make_the_lesson_complete():
+    fake = LessonTools(vision=[["text1"], []])
+    original_vision = fake.vision
+
+    def vision(manifest, objective):
+        result = original_vision(manifest, objective)
+        if fake.vision_calls == 2:
+            result.status = "inconclusive"
+        return result
+
+    fake.vision = vision
+    outcome = run(fake)
+    assert outcome.state["lesson"]["status"] == "flagged"
+    assert outcome.state["lesson"]["visualReview"] == "inconclusive"
+    assert "visual_review_unconfirmed" in problems(outcome)
+    assert outcome.state["repairChecks"][0]["outcome"] == "unchecked"
 
 
 def test_a_finding_still_reported_on_the_final_review_makes_the_lesson_need_review():

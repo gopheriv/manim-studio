@@ -16,7 +16,7 @@ from ..registry import COMPONENT_BY_ID
 
 _TOKEN_RE = re.compile(r"[a-zа-яё0-9]+")
 _CYRILLIC_RE = re.compile(r"[а-яё]")
-_QUALIFIED_ID = re.compile(r"([a-z][a-z0-9_]*)\.\w+")
+_QUALIFIED_ID = re.compile(r"(?<![\w.])([a-z][a-z0-9_]*)\.[a-z][a-z0-9_]*(?!\w|\.\w)")
 _REGISTRY_NAMESPACES = {component_id.split(".", 1)[0] for component_id in COMPONENT_BY_ID}
 _STOP_WORDS = {
     "a", "an", "and", "as", "at", "by", "for", "from", "how", "in", "into", "it", "of", "on", "or", "show", "the", "then", "this", "to", "use", "with", "under", "its",
@@ -42,6 +42,11 @@ def tokens(text: str) -> list[str]:
 def unknown_registry_id(query: str) -> bool:
     match = _QUALIFIED_ID.fullmatch(query)
     return bool(match and match[1] in _REGISTRY_NAMESPACES and query not in COMPONENT_BY_ID)
+
+
+def mentioned_registry_ids(query: str) -> set[str]:
+    """Recognize fully qualified block IDs embedded in a scene request."""
+    return {match[0] for match in _QUALIFIED_ID.finditer(query.casefold()) if match[0] in COMPONENT_BY_ID}
 
 
 def _load_aliases() -> dict[str, list[tuple[tuple[str, ...], str, str]]]:

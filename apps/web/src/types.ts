@@ -451,6 +451,7 @@ export type LessonProblem =
   | { kind: 'check_failed'; beatId: string; claimId: string | null; statement: string | null; detail: string }
   | { kind: 'claim_unverified' | 'claim_unseen'; beatId: string; claimId: string; statement: string; detail: string }
   | { kind: 'claim_plan_missing'; detail: string }
+  | { kind: 'visual_review_unconfirmed'; detail: string }
   | { kind: 'preview_missing'; detail: string }
   | { kind: 'review_flagged'; source: 'vision'; nodeId: string | null; type: string; time: number | null; detail: string };
 

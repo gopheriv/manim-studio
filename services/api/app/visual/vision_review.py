@@ -50,6 +50,16 @@ class VisionModelOutput(StrictModel):
     issues: list[VisionIssue] = Field(max_length=10)
 
 
+def vision_output_schema() -> dict:
+    schema = VisionModelOutput.model_json_schema(by_alias=True)
+    issue = schema["$defs"]["VisionIssue"]
+    # Provider structured output requires every property. Keep the default out of the wire schema
+    # while continuing to read stored reviews created before the region field existed.
+    issue["properties"]["region"].pop("default", None)
+    issue["required"] = list(issue["properties"])
+    return schema
+
+
 class VisionFinding(VisionIssue):
     time: float = Field(ge=0)
 
@@ -195,7 +205,7 @@ def _run_provider(settings: tuple[VisionProviderName, str], objective: str, mani
     try:
         result = VisionModelOutput.model_validate(provider.inspect_images(
             instructions, json.dumps({"objective": objective or None, "frames": context}, ensure_ascii=False),
-            [base64.b64encode(image).decode("ascii") for image in images], VisionModelOutput.model_json_schema(by_alias=True),
+            [base64.b64encode(image).decode("ascii") for image in images], vision_output_schema(),
         ))
     except (ValueError, TypeError, AttributeError, KeyError) as error:
         raise ProviderUnavailable("Vision review returned invalid structured findings.") from error

@@ -16,7 +16,7 @@ from ..registry import COMPONENT_BY_ID, COMPONENTS
 from .dependencies import component_dependencies, supports_manim
 from .docs_loader import load_installed_api_records
 from .embeddings import EmbeddingError, EmbeddingProvider, configured_embedding_provider
-from .search_terms import registry_matches, unknown_registry_id
+from .search_terms import mentioned_registry_ids, registry_matches, unknown_registry_id
 from .search_terms import tokens as _tokens
 from .upstream_docs import load_cached_upstream_docs
 from .vector_store import QdrantVectorStore, VectorStoreError, configured_vector_store
@@ -328,6 +328,7 @@ class KnowledgeIndex:
         requested_version = manim_version or installed_manim_version()
         exact_ids = {item["id"] for item in COMPONENTS
                      if exact_query in (item["id"].casefold(), item["name"].casefold())}
+        exact_ids.update(mentioned_registry_ids(query))
         exact_ids.update(component_id for component_id, match in aliases.items() if match.exact)
         if not query_weights and not exact_ids and not aliases:
             return []
