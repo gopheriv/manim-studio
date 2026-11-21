@@ -19,10 +19,11 @@ from app import api_support
 from app.db import session_scope
 from app.main import app
 from app.models import ProposalRunRecord
-from app.pipeline.msir import MathStoryboard, beat_prompt
+from app.pipeline.lesson import bind_claim
+from app.pipeline.msir import MathStoryboard, MSIRClaim, beat_prompt
 from app.pipeline.orchestrator import Pipeline, PipelineRequest, PipelineTools
 from app.schemas import GeneratedGraphAddition, GraphGenerationResponse, GraphNode, GraphRequest, TimelineEvent
-from app.visual.contract import VisualFinding
+from app.visual.contract import FrameSample, VisualFinding
 from app.visual.vision_review import VisionFinding
 
 
@@ -37,9 +38,12 @@ LESSON = {
     "schemaVersion": "m2m.msir.v1", "title": "Derivative of x squared", "learningGoal": "See f'(1) = 2 as a slope.",
     "audience": "High school", "beats": [
         _beat("graph", "Draw the parabola", []),
-        _beat("slope", "Find the slope", [{"kind": "derivative", "statement": "f'(x) = 2x for f(x) = x^2"},
-                                          {"kind": "other", "statement": "The tangent at x = 1 has slope 2"}]),
-        _beat("value", "Evaluate at one", [{"kind": "equation", "statement": "f(1) = 1"}]),
+        _beat("slope", "Find the slope", [
+            {"kind": "derivative", "statement": "d/dx(x**2) = 2*x",
+             "check": {"operation": "derivative", "expression": "x**2", "expected": "2*x", "subjectId": "text2"}},
+            {"kind": "other", "statement": "The tangent at x = 1 has slope 2", "required": False},
+        ]),
+        _beat("value", "Evaluate at one", [{"kind": "equation", "statement": "f(1) = 1", "required": False}]),
     ],
 }
 CHECK = {"componentId": "control.verify_expression",
@@ -59,7 +63,7 @@ def _append(scene: GraphRequest, nodes: list[dict], edges: list[dict], events: l
 class LessonTools:
     """A model, renderer and vision reviewer stand-in. The compiler and the exact maths checks are real."""
 
-    def __init__(self, *, check_id: str = "check_slope_c1", disprove_first: bool = False, drop: frozenset[int] = frozenset(),
+    def __init__(self, *, check_id: str | None = None, disprove_first: bool = False, drop: frozenset[int] = frozenset(),
                  render_status: str = "succeeded", vision: list[list[str]] | None = None, stop_after_waits: int | None = None,
                  clock_step: float = 0.0, storyboard: dict | None = None):
         self.check_id, self.disprove_first, self.drop = check_id, disprove_first, drop
@@ -81,10 +85,12 @@ class LessonTools:
                 "code": "math.disproved", "nodeId": self.check_id, "property": "derivative",
                 "message": "The derivative of x**2 is 2*x, not 3*x."}])
         scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+        claim_text = next((claim["statement"] for claim in self.storyboard_data["beats"][beat - 1]["claims"]
+                           if (claim.get("check") or {}).get("subjectId") == f"text{beat}"), f"Beat {beat}")
         nodes = [{"id": f"text{beat}", "componentId": "typography.text",
-                  "parameters": {"text": f"Beat {beat}", "font_size": 30, "x": -4, "y": 3 - beat * 1.5}},
+                  "parameters": {"text": claim_text, "font_size": 30, "x": -2, "y": 3 - beat * 1.5}},
                  {"id": f"write{beat}", "componentId": "animation.write"}]
-        if beat == 2 and not (self.disprove_first and retried):
+        if beat == 2 and self.check_id and not (self.disprove_first and retried):
             nodes.append({"id": self.check_id, **copy.deepcopy(CHECK)})
         return _append(scene, nodes, [{"id": f"e{beat}", "source": f"text{beat}", "target": f"write{beat}"}], [f"write{beat}"])
 
@@ -122,10 +128,17 @@ class LessonTools:
         provider = SimpleNamespace(storyboard=lambda prompt, candidates, evidence, scene: self.storyboard_data)
         return PipelineTools(
             provider=provider, generate=self.generate, local_repair=self.local_repair, render=self.render, job=self.job,
-            manifest=lambda job_id: SimpleNamespace(revision=job_id, visual_report=SimpleNamespace(status="complete", findings=[])),
+            manifest=lambda job_id: lesson_manifest(job_id),
             visual_repair=lambda scene, manifest, index: None,
             vision=self.vision if self.vision_script is not None else None, checkpoint=self.checkpoint,
             sleep=lambda seconds: None, clock=self.clock, cancel=self.cancelled.append)
+
+
+def lesson_manifest(job_id, *, findings=(), status="complete"):
+    samples = [FrameSample(time=at, requestedTime=at, reasons=[], foregroundFraction=.2, edges=[],
+                           framedObjectIds=[node], labelSizeIds=[node])
+               for at, node in [(0.5, "text1"), (1.0, "text1"), (1.5, "text2"), (2.5, "text3")]]
+    return SimpleNamespace(revision=job_id, visual_report=SimpleNamespace(status=status, findings=list(findings), samples=samples))
 
 
 def run(fake: LessonTools, **options):
@@ -166,9 +179,7 @@ def test_deterministic_repair_uses_a_fresh_vision_review():
     finding = VisualFinding(code="visual.label_clipping", message="Label is clipped.", resolution="Move the label.",
                             time=1.0, nodeId="text1", evidence="native_bounds")
     tools = dataclasses.replace(fake.tools(),
-        manifest=lambda job_id: SimpleNamespace(revision=job_id,
-            visual_report=SimpleNamespace(status="findings" if job_id == "job-1" else "complete",
-                                          findings=[finding] if job_id == "job-1" else [])),
+        manifest=lambda job_id: lesson_manifest(job_id, findings=[finding] if job_id == "job-1" else ()),
         visual_repair=lambda scene, manifest, index: _with_parameters(scene, "text1", x=2))
     pipeline = Pipeline(PipelineRequest(graph={"nodes": []}, prompt="Check the derivative"), tools)
     result = pipeline.run()
@@ -180,11 +191,12 @@ def test_deterministic_repair_uses_a_fresh_vision_review():
 
 # -- claims and lesson status ---------------------------------------------------------------------------------------
 
-def test_claims_get_stable_ids_and_the_beat_asks_for_a_named_check():
+def test_claims_get_stable_ids_and_the_beat_asks_for_named_objects():
     storyboard = MathStoryboard.model_validate(LESSON).normalized()
     assert [claim.id for claim in storyboard.beats[1].claims] == ["slope_c1", "slope_c2"]
     prompt = beat_prompt(storyboard, 1)
-    assert "- check_slope_c1: derivative: f'(x) = 2x" in prompt and "- check_slope_c2: other:" in prompt
+    assert "Show claim on node text2: d/dx(x**2) = 2*x" in prompt
+    assert "The pipeline supplies claim check blocks" in prompt
 
 
 def test_each_claim_reports_its_own_outcome_and_check():
@@ -194,54 +206,38 @@ def test_each_claim_reports_its_own_outcome_and_check():
     # The same beat's second claim has no check: it is not reported as verified because another claim in the beat is.
     assert by_id["slope_c2"]["outcome"] == "unsupported" and by_id["slope_c2"]["checkNodeId"] is None
     assert by_id["value_c1"]["outcome"] == "unsupported"
-    assert "No verification block" in by_id["value_c1"]["detail"]
+    assert "No supported typed check" in by_id["value_c1"]["detail"]
     assert all("verifies" not in beat for beat in outcome.state["beats"])
     lesson = outcome.state["lesson"]
     assert lesson["status"] == "complete" and lesson["problems"] == []
     assert lesson["claims"] == {"verified": 1, "disproved": 0, "unsupported": 2, "skipped": 0}
+    assert by_id["slope_c1"]["presentation"] == {"status": "observed", "objectIds": ["text2"], "time": 1.5}
     assert outcome.summary.startswith("Derivative of x squared: 3 of 3 beats built; claims 1 verified, 0 disproved, 2 not checked")
 
 
-def test_a_check_with_another_name_is_linked_by_the_kind_of_claim_it_can_test():
+def test_an_unrelated_generated_check_gets_no_credit():
     by_id = claims(run(LessonTools(check_id="slope_check")))
-    assert by_id["slope_c1"]["checkNodeId"] == "slope_check" and by_id["slope_c1"]["outcome"] == "verified"
-    # A claim of kind "other" is credited to a check only by name.
-    assert by_id["slope_c2"]["checkNodeId"] is None and "ambiguousChecks" not in by_id["slope_c2"]
+    assert by_id["slope_c1"]["checkNodeId"] == "check_slope_c1" and by_id["slope_c1"]["outcome"] == "verified"
+    assert by_id["slope_c2"]["checkNodeId"] is None
 
 
-def test_a_check_that_could_test_two_claims_is_credited_to_neither():
-    # From a live run: an unnamed tangent check at x = 1 was credited to "for every x, f'(x) = 2x" by kind, while the
-    # claim it tests, "f'(1) = 2", was reported unsupported. Now an ambiguous check is credited to no claim.
+def test_a_passing_check_for_a_different_statement_never_verifies_the_claim():
     lesson = copy.deepcopy(LESSON)
-    lesson["beats"][1]["claims"] = [{"kind": "derivative", "statement": "For every real x, f'(x) = 2x"},
-                                    {"kind": "derivative", "statement": "f'(1) = 2"}]
-    by_id = claims(run(LessonTools(check_id="slope_check", storyboard=lesson)))
-    for claim_id in ("slope_c1", "slope_c2"):
-        assert by_id[claim_id]["checkNodeId"] is None and by_id[claim_id]["outcome"] == "unsupported"
-        assert by_id[claim_id]["ambiguousChecks"] == ["slope_check"]
-        assert "slope_check could test this claim or another" in by_id[claim_id]["detail"]
-        assert f"check_{claim_id}" in by_id[claim_id]["detail"]
-    # Named for one of them, the same check is credited to that claim only.
-    by_id = claims(run(LessonTools(check_id="check_slope_c2", storyboard=lesson)))
-    assert by_id["slope_c2"]["outcome"] == "verified" and by_id["slope_c1"]["outcome"] == "unsupported"
-
-
-def test_a_claim_whose_check_failed_is_disproved_even_when_the_rebuilt_beat_drops_the_check():
-    outcome = run(LessonTools(disprove_first=True))
+    lesson["beats"][1]["claims"][0]["statement"] = "d/dx(x**2) = 3*x"
+    outcome = run(LessonTools(check_id="check_slope_c1", storyboard=lesson))
     claim = claims(outcome)["slope_c1"]
-    assert claim["outcome"] == "disproved" and "not 3*x" in claim["detail"]
-    assert outcome.state["beats"][1]["status"] == "lowered"
+    assert claim["checkNodeId"] is None and claim["outcome"] == "unsupported"
+    assert "different statement" in claim["detail"]
+    assert outcome.state["lesson"]["status"] == "partial" and "claim_unverified" in problems(outcome)
+
+
+@pytest.mark.parametrize("check_id", ["check_slope_c1", "some_check"])
+def test_an_unbound_failed_generated_check_cannot_disprove_the_claim(check_id):
+    outcome = run(LessonTools(disprove_first=True, check_id=check_id))
+    assert claims(outcome)["slope_c1"]["outcome"] == "verified"
     assert outcome.state["lesson"]["status"] == "partial" and problems(outcome) == ["check_failed"]
     failed = outcome.state["lesson"]["problems"][0]
-    assert failed["claimId"] == "slope_c1" and failed["statement"].startswith("f'(x) = 2x")
-    assert outcome.summary.startswith("Partial lesson. ") and "1 check(s) failed" in outcome.summary
-
-
-def test_a_failed_check_that_names_no_claim_is_reported_for_the_beat_not_guessed_onto_a_claim():
-    outcome = run(LessonTools(disprove_first=True, check_id="some_check"))
-    assert claims(outcome)["slope_c1"]["outcome"] == "unsupported"
-    failed = [problem for problem in outcome.state["lesson"]["problems"] if problem["kind"] == "check_failed"]
-    assert len(failed) == 1 and failed[0]["claimId"] is None and "not 3*x" in failed[0]["detail"]
+    assert failed["claimId"] is None and "not 3*x" in failed["detail"]
 
 
 def test_a_dropped_beat_is_reported_and_its_claims_are_skipped_but_the_lesson_stays_reviewable():
@@ -258,7 +254,7 @@ def test_a_dropped_beat_is_reported_and_its_claims_are_skipped_but_the_lesson_st
 def test_a_dropped_first_beat_no_longer_ends_the_run_but_no_built_beat_does():
     outcome = run(LessonTools(drop=frozenset({1})))
     assert [beat["status"] for beat in outcome.state["beats"]] == ["failed", "lowered", "lowered"]
-    assert problems(outcome) == ["beat_dropped"]
+    assert problems(outcome) == ["beat_dropped", "claim_unseen"]
     with pytest.raises(HTTPException) as raised:
         run(LessonTools(drop=frozenset({1, 2, 3})))
     assert raised.value.status_code == 422 and "No storyboard beat could be built" in raised.value.detail
@@ -267,7 +263,7 @@ def test_a_dropped_first_beat_no_longer_ends_the_run_but_no_built_beat_does():
 def test_a_dropped_beat_a_failed_check_and_a_missing_preview_are_distinct_problems():
     outcome = run(LessonTools(drop=frozenset({3}), disprove_first=True, render_status="failed"))
     # One entry per problem, in storyboard order, then the preview.
-    assert problems(outcome) == ["check_failed", "beat_dropped", "preview_missing"]
+    assert problems(outcome) == ["claim_unseen", "check_failed", "beat_dropped", "preview_missing"]
     assert outcome.preview_job_id is None
     missing = next(problem for problem in outcome.state["lesson"]["problems"] if problem["kind"] == "preview_missing")
     assert "failed" in missing["detail"]
@@ -289,7 +285,7 @@ def test_a_render_past_its_deadline_is_cancelled_and_the_lesson_has_no_preview()
     outcome = run(fake, repair_rounds=0, render_deadline_seconds=120)
     assert fake.cancelled == ["job-1"]
     assert outcome.state["preview"]["status"] == "timeout" and outcome.preview_job_id is None
-    assert problems(outcome) == ["preview_missing"]
+    assert problems(outcome) == ["claim_unseen", "preview_missing"]
 
 
 # -- repairs are re-checked --------------------------------------------------------------------------------------
@@ -537,68 +533,57 @@ with _pipeline_lease(run_id) as owned:
 
 # -- checks planned in the storyboard ------------------------------------------------------------------------------
 
-def _planned(operation: str, expression: str, expected: str, **extra) -> dict:
-    return {"operation": operation, "expression": expression, "expected": expected, "point": extra.get("point"),
-            "direction": extra.get("direction")}
-
-
-def _lesson_with(value_claims: list[dict], slope_claims: list[dict] | None = None) -> dict:
+def test_a_planned_check_that_disproves_its_claim_keeps_the_lesson_editable():
     lesson = copy.deepcopy(LESSON)
-    lesson["beats"][2]["claims"] = value_claims
-    if slope_claims is not None:
-        lesson["beats"][1]["claims"] = slope_claims
-    return lesson
-
-
-def test_a_planned_check_is_added_named_for_its_claim_and_verifies_it():
-    lesson = _lesson_with([{"kind": "equation", "statement": "f(1) = 1", "check": _planned("equivalent", "1**2", "1")},
-                           {"kind": "limit", "statement": "sin(x)/x tends to 1 at 0",
-                            "check": _planned("limit", "sin(x)/x", "1", point=0, direction="both")}])
+    claim = lesson["beats"][1]["claims"][0]
+    claim["statement"] = "d/dx(x**2) = 3*x"
+    claim["check"]["expected"] = "3*x"
     outcome = run(LessonTools(storyboard=lesson))
-    by_id = claims(outcome)
-    for claim_id, summary in (("value_c1", "1**2 = 1"), ("value_c2", "lim x→0 sin(x)/x = 1")):
-        claim = by_id[claim_id]
-        assert claim["outcome"] == "verified" and claim["checkNodeId"] == f"check_{claim_id}"
-        assert claim["checkSummary"] == summary and claim["detail"].startswith(f"Checked {summary}: ")
-    check = next(node for node in outcome.candidate.graph.nodes if node.id == "check_value_c2")
-    assert check.component_id == "control.verify_expression"
-    assert check.parameters["operation"] == "limit" and check.parameters["point"] == 0
-    assert outcome.state["lesson"]["status"] == "complete"
+    checked = claims(outcome)["slope_c1"]
+    assert checked["outcome"] == "disproved" and "d/dx(x**2) = 3*x is false" in checked["detail"]
+    assert "check_slope_c1" not in {node.id for node in outcome.candidate.graph.nodes}
+    assert outcome.preview_job_id is not None and problems(outcome) == ["check_failed"]
 
 
-def test_a_planned_check_that_disproves_its_claim_reports_it_without_breaking_the_scene():
-    lesson = _lesson_with([{"kind": "derivative", "statement": "The derivative of x^2 is 3x",
-                            "check": _planned("derivative", "x**2", "3*x")}])
-    outcome = run(LessonTools(storyboard=lesson))
-    claim = claims(outcome)["value_c1"]
-    assert claim["outcome"] == "disproved" and "d/dx(x**2) = 3*x is false" in claim["detail"]
-    # The false check is not in the scene, so the scene still compiles and renders.
-    assert "check_value_c1" not in {node.id for node in outcome.candidate.graph.nodes}
-    assert outcome.preview_job_id is not None
-    assert [problem["kind"] for problem in outcome.state["lesson"]["problems"]] == ["check_failed"]
+def test_a_generated_node_cannot_impersonate_the_server_check():
+    outcome = run(LessonTools(check_id="check_slope_c1"))
+    claim = claims(outcome)["slope_c1"]
+    assert claim["outcome"] == "verified" and claim["checkNodeId"] == "check_slope_c1-typed-1"
 
 
-def test_a_planned_check_that_cannot_be_built_is_dropped_and_explained():
-    lesson = _lesson_with([{"kind": "equation", "statement": "The circumference is 2 pi r",
-                            "check": _planned("equivalent", "2*pi*x", "6.28*x")}])
-    claim = claims(run(LessonTools(storyboard=lesson)))["value_c1"]
-    assert claim["outcome"] == "unsupported" and claim["checkNodeId"] is None
-    assert claim["detail"].startswith("The planned check 2*pi*x = 6.28*x could not be built: ")
+def test_math_proof_without_frames_in_the_claim_beat_is_partial():
+    fake = LessonTools()
+    tools = dataclasses.replace(fake.tools(), manifest=lambda job_id: SimpleNamespace(
+        revision=job_id, visual_report=SimpleNamespace(status="complete", findings=[], samples=[
+            SimpleNamespace(time=.5, framed_object_ids=["text2"], label_size_ids=["text2"]),
+        ])))
+    outcome = Pipeline(PipelineRequest(graph={"nodes": []}, prompt="Show the derivative"), tools).run()
+    claim = claims(outcome)["slope_c1"]
+    assert claim["outcome"] == "verified" and claim["presentation"]["status"] == "not_observed"
+    assert outcome.state["lesson"]["status"] == "partial" and problems(outcome) == ["claim_unseen"]
 
 
-def test_a_claim_already_checked_by_its_beat_gets_no_second_block():
-    lesson = _lesson_with([], slope_claims=[{"kind": "derivative", "statement": "f'(x) = 2x",
-                                             "check": _planned("derivative", "x**2", "2*x")}])
-    outcome = run(LessonTools(storyboard=lesson))
-    assert claims(outcome)["slope_c1"]["outcome"] == "verified"
-    assert [node.id for node in outcome.candidate.graph.nodes].count("check_slope_c1") == 1
-
-
-def test_beats_are_asked_only_for_checks_the_pipeline_does_not_plan():
-    lesson = _lesson_with([], slope_claims=[{"kind": "derivative", "statement": "f'(x) = 2x",
-                                             "check": _planned("derivative", "x**2", "2*x")},
-                                            {"kind": "point", "statement": "(1, 1) is on the tangent"}])
-    prompt = beat_prompt(MathStoryboard.model_validate(lesson).normalized(), 1)
-    assert "check_slope_c2: point" in prompt and "check_slope_c1" not in prompt
-    # Storyboards from before planned checks (no check field) still load.
-    assert MathStoryboard.model_validate(LESSON).beats[1].claims[0].check is None
+@pytest.mark.parametrize(("operation", "kind", "statement", "component", "parameters", "point", "interval"), [
+    ("derivative_at", "derivative", "d/dx(x**2) at x = 1 is 2", "plot.tangent_at_x", {"at_x": 1}, 1, None),
+    ("limit", "limit", "lim x\u21920 sin(x)/x = 1", "geometry.function_graph", {"expression": "sin(x)/x"}, 0, None),
+    ("definite_integral", "integral", "integral of x from 0 to 2 = 2", "plot.integral_area", {"expression": "x"}, None, [0, 2]),
+])
+def test_calc_claims_bind_the_typed_expression_and_scene_inputs(operation, kind, statement, component, parameters, point, interval):
+    expression = {"derivative_at": "x**2", "limit": "sin(x)/x", "definite_integral": "x"}[operation]
+    claim = MSIRClaim.model_validate({"kind": kind, "statement": statement, "check": {
+        "operation": operation, "expected": "1" if operation == "limit" else "2", "expression": expression,
+        "subjectId": "subject", "point": point, "interval": interval,
+    }})
+    tangent = operation == "derivative_at"
+    nodes = [{"id": "subject", "componentId": component, "parameters": parameters}]
+    edges = []
+    if tangent:
+        nodes.append({"id": "curve", "componentId": "geometry.function_graph", "parameters": {"expression": expression}})
+        edges.append({"id": "anchor", "source": "curve", "target": "subject", "targetHandle": "graph"})
+    scene = GraphRequest.model_validate({"graph": {"nodes": nodes, "edges": edges}})
+    binding = bind_claim(claim, scene)
+    assert binding.object_ids == (("subject", "curve") if tangent else ("subject",))
+    if tangent or operation == "limit":
+        assert binding.function_id == ("curve" if tangent else "subject")
+    with pytest.raises(ValueError, match="different expression|claimed expression"):
+        bind_claim(claim, _with_parameters(scene, "curve" if tangent else "subject", expression="2*x**2"))

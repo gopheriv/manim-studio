@@ -28,13 +28,14 @@ from ..schemas import (
     GraphEdge,
     GraphGenerationResponse,
     GraphRequest,
+    Position,
     RenderJobResponse,
     TimelineEvent,
     ValidationIssue,
 )
 from ..visual.vision_review import VisionReview
 from .attribution import LAYOUT_TYPES, Attribution, attribute, clean_region, frame_candidates
-from .lesson import initial_claims, lesson_status, link_claims, planned_check_node, record_rejected_checks, settle_claims
+from .lesson import available_check_id, bind_claim, initial_claims, lesson_status, rejected_check_messages, settle_claims
 from .lesson import summary as lesson_summary
 from .msir import MathStoryboard, StoryboardBeat, beat_prompt
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
@@ -214,7 +215,7 @@ class Pipeline:
                 except HTTPException as error:
                     _reraise_stop(error)
                     reason = _rejection_reason(error.detail)
-                    record_rejected_checks(beat, entry["claims"], error.detail, entry["checkFailures"])
+                    entry["checkFailures"].extend(rejected_check_messages(error.detail))
                     entry.update(status="failed", detail=reason[:300], attempts=attempt + 1)
                     feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
                     continue
@@ -240,7 +241,6 @@ class Pipeline:
                 self.retrieved.setdefault(payload["component"]["id"], payload)
             new_events = [event for event in self.scene.timeline if event.id not in before_events]
             new_nodes = [node for node in self.scene.graph.nodes if node.id not in before_nodes]
-            link_claims(beat, entry["claims"], new_nodes)
             self._add_planned_checks(beat, entry["claims"])
             entry.update(status="lowered", summary=result.summary[:300], nodeIds=[node.id for node in new_nodes],
                          eventIds=[event.id for event in new_events],
@@ -269,25 +269,27 @@ class Pipeline:
         renderable without inviting a repair to change the expected value. A check that does not validate is dropped and
         the claim says why.
         """
-        existing = {node.id for node in self.scene.graph.nodes}
         right = max((node.position.x for node in self.scene.graph.nodes), default=0.0) + 280
         for model_claim, claim in zip(beat.claims, claims, strict=True):
-            if model_claim.check is None or claim["checkNodeId"] is not None:
+            try:
+                binding = bind_claim(model_claim, self.scene)
+            except ValueError as error:
+                claim["plannedCheckError"] = str(error)
                 continue
             checks = sum(item.component_id.startswith("control.verify") for item in self.scene.graph.nodes)
-            node = planned_check_node(model_claim, {"x": right, "y": 40.0 + 120 * checks})
-            if node.id in existing:
-                continue
+            node = binding.node(available_check_id(model_claim, self.scene), Position(x=right, y=40.0 + 120 * checks))
+            wire = binding.wire(node.id)
             candidate = self.scene.model_copy(update={"graph": self.scene.graph.model_copy(
-                update={"nodes": [*self.scene.graph.nodes, node]})})
+                update={"nodes": [*self.scene.graph.nodes, node],
+                        "edges": [*self.scene.graph.edges, wire] if wire else self.scene.graph.edges})})
             issues = [issue for issue in compile_analysis(self._analysis(candidate)).issues if issue.node_id == node.id]
-            if any(issue.code == "math.disproved" for issue in issues):
-                claim["rejectedCheck"] = f"{model_claim.check.summary()} is false: {issues[0].message}"
+            disproved = next((issue for issue in issues if issue.code == "math.disproved"), None)
+            if disproved is not None:
+                claim["rejectedCheck"] = f"{binding.check.summary()} is false: {disproved.message}"
             elif issues:
                 claim["plannedCheckError"] = issues[0].message[:200]
             else:
                 self.scene = candidate
-                existing.add(node.id)
                 claim["checkNodeId"] = node.id
 
     def validate(self) -> CompileResult:
@@ -562,7 +564,8 @@ class Pipeline:
             self.recheck(manifest, self._objective(storyboard))
         # Claims are settled against the scene being proposed (runtime repairs may have changed it after validation).
         final = compile_analysis(self._analysis(self.scene))
-        settle_claims(storyboard, self.state["beats"], final.math_findings, {node.id for node in self.scene.graph.nodes})
+        settle_claims(storyboard, self.state["beats"], final.math_findings, self.scene,
+                      manifest.visual_report if manifest is not None else None)
         # The vision review of the preview being proposed: after a repair, the re-check's review of the confirming render.
         review = self.state.get("vision")
         after = self.state.get("visionAfterRepair")

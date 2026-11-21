@@ -26,15 +26,15 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
   await expect(lesson).toContainText('Complete lesson');
   await expect(lesson).toContainText('1 verified · 0 disproved · 1 not checked');
   const claims = panel.getByRole('list', { name: 'Claims in Draw another circle' });
-  await expect(claims.getByRole('listitem').nth(0)).toHaveText(/Both circles have the same radius\s*not checked/);
+  await expect(claims.getByRole('listitem').nth(0)).toHaveText(/The circles have different colors\s*not checked/);
   // The planned check is added by the pipeline and says what it tested.
-  await expect(claims.getByRole('listitem').nth(1)).toHaveText(/1 \+ 1 = 2 shapes\s*checks 1 \+ 1 = 2\s*verified/);
+  await expect(claims.getByRole('listitem').nth(1)).toContainText(/1 \+ 1 = 2.*Objects visible at.*verified/);
   await expect(panel).not.toContainText('verified claim');
   await expect(review.getByRole('list', { name: 'Proposed edits' }).getByRole('listitem')).not.toHaveCount(0);
 
   await review.getByRole('button', { name: 'Apply proposal' }).click();
   await expect(page.locator('.toast')).toContainText('Applied the proposed edits.');
-  await expect(page.locator('.canvas-location small')).toContainText('8 nodes');  // 3 starter blocks + 2 per beat + 1 check
+  await expect(page.locator('.canvas-location small')).toContainText('11 nodes');
 
   const finalRender = panel.getByRole('button', { name: 'Render final MP4 · 1080p' });
   const submitted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/renders'));

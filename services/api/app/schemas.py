@@ -208,7 +208,7 @@ class ValidationIssue(StrictModel):
 
 class SymbolicClaim(StrictModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-    operation: Literal["equivalent", "derivative", "antiderivative", "limit"]
+    operation: Literal["equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit"]
     expression: str = Field(min_length=1, max_length=120)
     expected: str = Field(min_length=1, max_length=120)
     domain: Literal["real", "integer", "complex"] = "real"

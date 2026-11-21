@@ -35,9 +35,13 @@ createServer(async (request, response) => {
         audience: 'Test', beats: [beat('first', 'Draw a circle', 'a circle'), beat('second', 'Draw another circle', 'a second circle',
           // The fixture generator adds no check block, so the editor must report the first claim as not checked. The
           // second has a check planned in the storyboard, which the pipeline adds itself.
-          [{ kind: 'other', statement: 'Both circles have the same radius', check: null },
-            { kind: 'equation', statement: 'Two circles make 1 + 1 = 2 shapes',
-              check: { operation: 'equivalent', expression: '1 + 1', expected: '2', point: null, direction: null } }])] };
+          [{ kind: 'other', statement: 'The circles have different colors', check: null, required: false, objectIds: [] },
+            { kind: 'equation', statement: '1 + 1 = 2', required: true, objectIds: ['first_shape', 'second_shape'],
+              check: { operation: 'equivalent', expression: '1 + 1', expected: '2', point: null, direction: null,
+                interval: null, subjectId: 'count_label' } }])] };
+      storyboard.beats[1].objects.push({ id: 'count_label', role: 'label', description: 'Text showing 1 + 1 = 2',
+        componentHint: 'typography.text', region: 'bottom' });
+      storyboard.beats[1].actions.push({ verb: 'introduce', targets: ['count_label'], description: 'Write the text label' });
       response.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(storyboard), usage: { input_tokens: 800, output_tokens: 120 } }));
       return;
     }
@@ -53,7 +57,27 @@ createServer(async (request, response) => {
     }
     assert.equal(body.store, false);
     const start = Math.max(0, ...existingTimeline.map((event) => event.start + event.duration));
-    const result = prompt.includes('overlapping') ? {
+    const beat = prompt.match(/^Beat ([12])\/2 of 'Fixture storyboard'/)?.[1];
+    const result = beat ? (() => {
+      const id = beat === '1' ? 'first' : 'second';
+      const nodes = [
+        { id: `${id}_shape`, componentId: 'geometry.circle', parameters: [
+          { name: 'radius', value: id === 'first' ? 0.8 : 1.3 }, { name: 'color', value: id === 'first' ? '#f5be67' : '#6de8dd' },
+        ] },
+        { id: `${id}_create`, componentId: 'animation.create' },
+      ];
+      const edges = [{ source: `${id}_shape`, target: `${id}_create`, sourceHandle: 'object', targetHandle: 'object' }];
+      const timeline = [{ nodeId: `${id}_create`, start, duration: 1 }];
+      if (id === 'second') {
+        nodes.push({ id: 'count_label', componentId: 'typography.text', parameters: [
+          { name: 'text', value: '1 + 1 = 2' }, { name: 'y', value: -2.5 },
+        ] }, { id: 'count_write', componentId: 'animation.write' }, { id: 'count_hold', componentId: 'animation.wait' });
+        edges.push({ source: 'count_label', target: 'count_write', sourceHandle: 'object', targetHandle: 'object' });
+        timeline.push({ nodeId: 'count_write', start: start + 1, duration: 1 },
+          { nodeId: 'count_hold', start: start + 2, duration: 0.75 });
+      }
+      return { nodes, edges, timeline, summary: 'Draw the planned circle and reveal the count.' };
+    })() : prompt.includes('overlapping') ? {
       nodes: ['first', 'second'].flatMap((id) => [
         { id: `${id}-label`, componentId: 'typography.text', parameters: [{ name: 'text', value: `${id} label` }] },
         { id: `${id}-show`, componentId: 'animation.fade_in' },

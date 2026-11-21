@@ -34,6 +34,16 @@ def compile_scene(request: GraphRequest):
 
 
 class MathVerificationTests(unittest.TestCase):
+    def test_point_derivative_and_proper_definite_integral_are_exact(self) -> None:
+        proofs = verify_symbolic_claims([
+            claim("x**2", "2", operation="derivative_at", point=1),
+            claim("abs(x)", "1", operation="derivative_at", point=0),
+            claim("x", "2", operation="definite_integral", interval=(0, 2)),
+            claim("x", "3", operation="definite_integral", interval=(0, 2)),
+            claim("1/x", "0", operation="definite_integral", interval=(-1, 1)),
+        ])
+        self.assertEqual([proof.status for proof in proofs], ["verified", "disproved", "verified", "disproved", "unknown"])
+
     def test_tangent_claim_tracks_the_drawn_line_and_nonuniform_axes(self) -> None:
         path = Path(__file__).resolve().parents[3] / "examples" / "calculus_verify_tangent.json"
         project = ProjectDocument.model_validate_json(path.read_bytes())

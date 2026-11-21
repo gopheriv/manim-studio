@@ -86,8 +86,8 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("animation.move_along_path", "Move Along Path", "Animation", "Move an object along a path. Projectile paths use the analytic constant-gravity position equations; timeline duration controls playback speed.", "move_along_path", parameters={}, inputs=[_port("object", "Object", "mobject", required=True), _port("path", "Path", "mobject", required=True)], outputs=[_port("animation", "Animation", "animation")], tags=["path", "motion", "projectile", "gravity", "trajectory", "physics", "acceleration"]),
     _node("animation.wait", "Wait", "Animation", "Hold the current frame for the timeline duration.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay"]),
     _node("control.delay", "Delay", "Control", "Pause playback for this timeline event's duration before later events begin.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay", "wait"]),
-    _node("control.verify_expression", "Verify Expression", "Control", "Check equivalence, derivatives, antiderivatives, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.", "control_verify_expression", {
-        "operation": _p("enum", "derivative", options=["equivalent", "derivative", "antiderivative", "limit"]),
+    _node("control.verify_expression", "Verify Expression", "Control", "Check equivalence, derivatives, integrals, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.", "control_verify_expression", {
+        "operation": _p("enum", "derivative", options=["equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit"]),
         "expression": _p("expression", "x**3", max_length=120),
         "expected": _p("expression", "3*x**2", max_length=120),
         "domain": _p("enum", "real", options=["real", "integer", "complex"]),
@@ -397,7 +397,7 @@ BASE_PRESENTATION: dict[str, dict[str, Any]] = {
         "expression": {"help": "Expression to check, as a function of x. Hidden when a Function Graph supplies it.", "group": "Check",
                        "visibleWhen": {"inputConnected": "function", "is": False}},
         "interval": {"visibleWhen": {"parameter": "restrict_interval", "equals": [True]}},
-        "point": {"visibleWhen": {"parameter": "operation", "equals": ["limit"]}},
+        "point": {"visibleWhen": {"parameter": "operation", "equals": ["limit", "derivative_at"]}},
         "direction": {"label": "Approach from", "help": "Side from which x approaches the limit point.", "group": "Check",
                       "optionLabels": {"both": "Both sides", "left": "The left", "right": "The right"},
                       "visibleWhen": {"parameter": "operation", "equals": ["limit"]}}}},

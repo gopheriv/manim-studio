@@ -3380,21 +3380,21 @@ No parameters.
 
 `control.verify_expression` · Control · icon `verify`
 
-Check equivalence, derivatives, antiderivatives, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.
+Check equivalence, derivatives, integrals, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.
 
 - **Inputs:** Function Expression (Expression, optional)
 - **On the node card:** Check, Expected
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Check (`operation`) | Check | choice | `"derivative"` |  | What is verified about the expression. Options: Equals the expected expression, Its derivative is the expected expression, Its antiderivative is the expected expression, Its limit is the expected value. |
+| Check (`operation`) | Check | choice | `"derivative"` |  | What is verified about the expression. Options: Equals the expected expression, Its derivative is the expected expression, Derivative at, Its antiderivative is the expected expression, Definite integral, Its limit is the expected value. |
 | Expression (`expression`) | Check | expression | `"x**3"` |  | Expression to check, as a function of x. Hidden when a Function Graph supplies it. Shown when Function Expression is not connected. |
 | Expected (`expected`) | Check | expression | `"3*x**2"` |  | Expression the result is compared with. |
 | Domain (`domain`) | Check | choice | `"real"` |  | Number set the variable ranges over. Options: Real numbers, Integers, Complex numbers. |
 | Assumption (`assumption`) | Check | choice | `"none"` |  | Extra assumption about the variable that the proof may use. Options: None, x > 0, x ≥ 0, x ≠ 0. |
 | Restrict to interval (`restrict_interval`) | Check | boolean | `false` |  | Only check the claim for x inside the interval. |
 | Interval (`interval`) | Check | vector | `[-1, 1]` |  | Lower and upper bound for x. Shown when Restrict to interval is on. |
-| Limit point (`point`) | Check | number, -1e+06 to 1e+06 | `0` |  | Value that x approaches. Shown when Check is Its limit is the expected value. |
+| Limit point (`point`) | Check | number, -1e+06 to 1e+06 | `0` |  | Value that x approaches. Shown when Check is Its limit is the expected value or Derivative at. |
 | Approach from (`direction`) | Check | choice | `"both"` |  | Side from which x approaches the limit point. Options: Both sides, The left, The right. Shown when Check is Its limit is the expected value. |
 | Allow inconclusive (`allow_inconclusive`) | Check | boolean | `false` |  | Let the scene compile when the check can neither prove nor disprove the claim. |
 

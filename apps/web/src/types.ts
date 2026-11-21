@@ -440,7 +440,8 @@ export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' 
 
 export type PipelineClaim = {
   id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
-  ambiguousChecks?: string[];
+  required?: boolean;
+  presentation?: { status: 'pending' | 'unbound' | 'unscheduled' | 'not_observed' | 'observed' | 'skipped'; objectIds: string[]; time?: number };
   /** What a check planned in the storyboard tests, e.g. "d/dx(x**2) = 2*x". */
   checkSummary?: string | null;
 };
@@ -448,6 +449,8 @@ export type PipelineClaim = {
 export type LessonProblem =
   | { kind: 'beat_dropped'; beatId: string; title: string; detail: string }
   | { kind: 'check_failed'; beatId: string; claimId: string | null; statement: string | null; detail: string }
+  | { kind: 'claim_unverified' | 'claim_unseen'; beatId: string; claimId: string; statement: string; detail: string }
+  | { kind: 'claim_plan_missing'; detail: string }
   | { kind: 'preview_missing'; detail: string }
   | { kind: 'review_flagged'; source: 'vision'; nodeId: string | null; type: string; time: number | null; detail: string };
 
@@ -455,6 +458,8 @@ export type LessonStatus = {
   status: 'complete' | 'partial' | 'flagged';
   problems: LessonProblem[];
   claims: Record<'verified' | 'disproved' | 'unsupported' | 'skipped', number>;
+  beats?: { built: number; planned: number };
+  visualReview?: string;
 };
 
 export type RepairCheck = {

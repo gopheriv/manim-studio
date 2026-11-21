@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, FiniteFloat
 
 from ..registry import COMPONENT_BY_ID
 from ..schemas import StrictModel
@@ -41,7 +41,7 @@ class MSIRAction(StrictModel):
     description: str = Field(min_length=1, max_length=240)
 
 
-CheckOperation = Literal["equivalent", "derivative", "antiderivative", "limit"]
+CheckOperation = Literal["equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit"]
 LimitDirection = Literal["both", "left", "right"]
 
 
@@ -50,18 +50,38 @@ class ClaimCheck(StrictModel):
     operation: CheckOperation
     expression: str = Field(min_length=1, max_length=120)
     expected: str = Field(min_length=1, max_length=120)
-    point: float | None = None
+    point: FiniteFloat | None = None
     direction: LimitDirection | None = None
+    interval: tuple[FiniteFloat, FiniteFloat] | None = None
+    subject_id: str | None = Field(default=None, alias="subjectId", pattern=_ID)
+
+    def incomplete_reason(self) -> str | None:
+        if self.operation in {"limit", "derivative_at"} and self.point is None:
+            return "The check requires a finite x coordinate."
+        if self.operation == "definite_integral" and (self.interval is None or self.interval[0] >= self.interval[1]):
+            return "The check requires increasing integration bounds."
+        return None
 
     def summary(self) -> str:
+        if self.incomplete_reason():
+            return f"Incomplete {self.operation} check"
         if self.operation == "derivative":
             return f"d/dx({self.expression}) = {self.expected}"
+        if self.operation == "derivative_at":
+            return f"d/dx({self.expression}) at x = {_number(self.point)} is {self.expected}"
         if self.operation == "antiderivative":
             return f"an antiderivative of {self.expression} is {self.expected}"
+        if self.operation == "definite_integral":
+            left, right = self.interval
+            return f"integral of {self.expression} from {_number(left)} to {_number(right)} = {self.expected}"
         if self.operation == "limit":
             side = {"left": "⁻", "right": "⁺"}.get(self.direction or "both", "")
-            return f"lim x→{self.point:g}{side} {self.expression} = {self.expected}"
+            return f"lim x→{_number(self.point)}{side} {self.expression} = {self.expected}"
         return f"{self.expression} = {self.expected}"
+
+
+def _number(value: float) -> str:
+    return str(int(value)) if value.is_integer() else str(value)
 
 
 class MSIRClaim(StrictModel):
@@ -70,6 +90,8 @@ class MSIRClaim(StrictModel):
     kind: ClaimKind
     statement: str = Field(min_length=1, max_length=240)
     check: ClaimCheck | None = None
+    required: bool = True
+    object_ids: list[str] = Field(default_factory=list, alias="objectIds", max_length=4)
 
 
 class StoryboardBeat(StrictModel):
@@ -136,8 +158,12 @@ def storyboard_schema(component_ids: list[str]) -> dict[str, Any]:
         "expected": _string(120),
         "point": {"type": ["number", "null"]},
         "direction": _string(0, nullable=True, enum=LimitDirection.__args__),
+        "interval": {"anyOf": [{"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}, {"type": "null"}]},
+        "subjectId": _string(40, nullable=True, pattern=_ID),
     })
-    claim = _object({"kind": _string(0, enum=kind), "statement": _string(240), "check": {"anyOf": [check, {"type": "null"}]}})
+    claim = _object({"kind": _string(0, enum=kind), "statement": _string(240), "check": {"anyOf": [check, {"type": "null"}]},
+                     "required": {"type": "boolean"},
+                     "objectIds": {"type": "array", "maxItems": 4, "items": _string(40, pattern=_ID)}})
     beat = _object({
         "id": _string(40, pattern=_ID),
         "title": _string(100),
@@ -160,16 +186,17 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
     """Compact natural-language request for one beat, within the graph generator's prompt limit."""
     beat = storyboard.beats[index]
     lines = [f"Beat {index + 1}/{len(storyboard.beats)} of '{storyboard.title}': {beat.title}. Run about {beat.duration_seconds:g}s.",
-             f"Narration: {beat.narration}"]
+             "Use the exact planned object IDs as graph node IDs. Hold the final pose for at least 0.6s after the last reveal "
+             "with an animation.wait event. The pipeline supplies claim check blocks."]
+    for claim in beat.claims:
+        if claim.check and claim.check.subject_id:
+            lines.append(f"Show claim on node {claim.check.subject_id}: {claim.check.summary()}")
+        if claim.object_ids:
+            lines.append(f"Also show these nodes for that claim: {', '.join(claim.object_ids)}.")
+    lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     lines += [f"- {obj.id} ({obj.role}, {obj.region.replace('_', ' ')}): {obj.description}"
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]
     lines += [f"* {action.verb} {', '.join(action.targets)}: {action.description}" for action in beat.actions]
-    # Claims with a planned check get their Verify Expression block from the pipeline; ask only for the others.
-    unplanned = [claim for claim in beat.claims if claim.check is None]
-    if unplanned:
-        lines.append("Verify each claim with its own verification block where one fits. Give that block exactly the node ID "
-                     "listed, or the check is not credited to the claim:")
-        lines += [f"- {check_node_id(claim.id or '')}: {claim.kind}: {claim.statement}" for claim in unplanned]
-    lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
+    lines.append(f"Narration: {beat.narration}")
     text = "\n".join(lines)
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

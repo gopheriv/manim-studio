@@ -19,7 +19,7 @@ Each was a manual step. A user describing a mathematical idea still had to seque
 `POST /api/ai/pipeline-runs` starts a background run tracked as a proposal run (`mode: "pipeline"`). Status, stop and reject use the existing `/api/ai/proposal-runs/{id}` endpoints. `app/pipeline/orchestrator.py` coordinates the existing modules through injected tools.
 
 1. **Storyboard (MSIR).** The model plans a `m2m.msir.v1` storyboard (`app/pipeline/msir.py`) with strict structured output. It has 1–6 beats, each with on-screen objects and their regions, actions, a duration, and mathematical claims. It contains no Python. Component hints outside the registry are dropped.
-2. **Lowering.** Each beat becomes a compact request to the existing graph generator. That generator handles retrieval, schema validation, ID rekeying and one local repair. Beats are appended after the current timeline. A beat map records each beat's nodes, events and time span. Each claim gets a stable ID, `<beat id>_c<n>`, and the beat request asks for its check as the block `check_<claim id>` where a verification block fits (see [Claim and lesson outcomes](#claim-and-lesson-outcomes)). A beat the generator rejects is retried once with the reason. A beat that still fails is dropped and reported, and later beats are still built. The run fails (422) only when no beat could be built.
+2. **Lowering.** Each beat becomes a compact request to the existing graph generator. That generator handles retrieval, schema validation, ID rekeying and one local repair. Beats are appended after the current timeline. A beat map records each beat's nodes, events and time span. Each claim gets a stable ID, `<beat id>_c<n>`, and the beat request names the objects that must appear during it. The pipeline adds the typed checks after lowering. A beat the generator rejects is retried once with the reason. A beat that still fails is dropped and reported, and later beats are still built. The run fails (422) only when no beat could be built.
 3. **Compile and verify.** The compiler validates the scene and evaluates verification blocks. Compiler issues get bounded, parameter-scoped repairs.
 4. **Visual twin.** `app/pipeline/visual_twin.py` simulates the scene without Manim, at 0.25 s steps plus every event's start, middle and end.
    - It estimates shapes, axes, plots, and text and formula boxes from block parameters.
@@ -35,31 +35,17 @@ The result is an ordinary `GraphProposalReview`. Apply, Apply and save revision,
 
 ## Claim and lesson outcomes
 
-A storyboard claim is reported as verified only when the verification block that tests it is in the proposed scene and the compiler's check proves it. `app/pipeline/lesson.py` settles every claim from the final scene's check results:
+The storyboard lists each mathematical claim and marks it required or supporting. For a supported claim it supplies a typed operation, its inputs, its expected result, and the exact ID of the scene object it describes. The claim statement has a canonical form derived from those inputs. A different statement cannot inherit the check result.
 
-| Outcome | Meaning |
-| --- | --- |
-| `verified` | Its linked check is in the final scene and proved it. |
-| `disproved` | Its linked check found it false, in the final scene or in an attempt the generator rejected. |
-| `unsupported` | The beat was built, but no check in the scene decides the claim, or its check was inconclusive. |
-| `skipped` | The beat that makes the claim was not built. |
+The pipeline constructs a Verify Expression block itself and checks the bound scene inputs. A point derivative uses a Tangent at x block on the checked Function Graph. A limit checks the plotted expression and its approach interval. A definite integral binds the expression and bounds of an Area Under Curve block. Exact equation labels can carry equivalence checks. Unsupported claim types remain visible for review. The final proposed graph must still contain the exact check and its wires before the compiler result can be credited. Failed checks generated independently by the model are reported at beat level.
 
-A claim is linked to a new check block of its beat by the requested ID `check_<claim id>` (or that ID with the generator's `-<n>` suffix) first. Otherwise it is linked by kind only when the match is unambiguous: the block is the only remaining check that can test the claim's kind (expression checks for derivatives, integrals, limits and identities, matrix checks for matrices, and so on), and the claim is the only remaining claim that block can test. A check that could test two claims is credited to neither, and both list it in `ambiguousChecks`; a claim of kind `other` is linked only by name. Each block is used once. This rule came from the live run below, where a tangent check at x = 1 was first credited to the general rule f′(x) = 2x instead of to f′(1) = 2. A failed check in a rejected attempt is attributed to a claim only when its block ID names the claim or the beat makes one claim. Otherwise it is listed in the beat's `checkFailures` and never guessed onto a claim. Each beat in `pipeline.beats` carries its `claims` with `id`, `kind`, `statement`, `checkNodeId`, `outcome` and `detail`.
+The run reports three independent kinds of evidence.
 
-`pipeline.lesson` is `partial` when a beat was dropped, a check failed or the preview is missing, with one problem per cause: `beat_dropped` (beat, title and reason), `check_failed` (beat, claim when known, and the check's message) and `preview_missing`. Without those, it is `flagged` (shown as "Lesson needs review") when the vision review of the preview being proposed still reports a high-severity finding, listed as `review_flagged` with its block when known. That review is the re-check's review of the confirming render after a repair, otherwise the first review. A partial lesson lists such findings too. Otherwise the lesson is `complete`. It also counts claims by outcome. A partial or flagged lesson is still an ordinary review: the built beats can be applied, edited, saved and rendered, and the run summary starts with "Partial lesson." or "Needs review." The editor shows the lesson status, each claim's outcome under its beat (a linked check opens its block) and the repair re-check.
+- **Math.** Each claim is verified, disproved, not checked, or skipped. A false planned check stays out of the editable graph and appears in the report.
+- **Beats.** The run counts the built beats. A required verified claim also needs a decoded frame within its beat where all the bound objects are measured inside the frame. The record includes those object IDs and the sample time.
+- **Visual review.** The run reports the vision review separately and retains open findings on the current preview.
 
-The link between a claim and its check is structural: the check is the one asked for that claim, or one of a kind that can test it. Nothing compares the claim's wording with the check's expression, so a check that tests something other than its claim's statement is reported by its own result.
-
-### Planned checks
-
-The storyboard can state a claim as one Verify Expression check in `x`. Its `check` field gives an `operation` (`derivative`, `antiderivative`, `limit` or `equivalent`), an `expression` and an `expected` value, plus a `point` and `direction` for a limit. The model is told to give a check only when it tests the claim itself, and `null` otherwise: for other variables, geometry, definite integrals or statements in words. Examples are d/dx(x\*\*2) = 2\*x, the limit of sin(x)/x at 0 is 1, f(1) = 1 written as 1\*\*2 = 1, and arithmetic such as (3-1)/(2-1) = 2.
-
-After a beat is built, the pipeline adds each planned check that has no linked check yet as the block `check_<claim id>`, with `allow_inconclusive` on. The beat request no longer asks the generator for these checks; it asks only for checks of claims without a plan, such as points and tangents, which need wired inputs.
-
-- **Disproved:** a planned check that would disprove its claim is not added to the scene. The claim is reported as disproved and the lesson as partial, and the scene stays valid, so no compile repair is invited to change the expected value.
-- **Invalid:** a planned check that does not validate, such as one using an unsupported name, is dropped, and the claim gives the reason.
-
-Each claim carries `checkSummary` (for example `d/dx(x**2) = 2*x`), which the run panel shows under the claim. Whoever reviews the lesson can see exactly what was compared.
+A lesson is partial when a beat is missing, a required claim is unverified or has no matching sampled frame, a check fails, or the preview is unavailable. It needs review when an otherwise complete lesson still has a high-severity visual finding. Both can still be applied, edited, saved and rendered.
 
 ## Blocks drawn on moved axes
 
@@ -98,7 +84,7 @@ This came from the live run below. The model moved the axes and the parabola lef
   - `tests/test_model_gateway.py`: model listing, fallback, unverified mode, reasoning retry.
   - `tests/test_visual_twin.py`: pass case, off-screen fix, overlap separation, empty frame, unused object, motion off-frame, coverage gaps.
   - `tests/test_pipeline.py`: stage order, twin auto-fix, vision-driven repair and confirming render, stop propagation, partial beats, and an API run through the real generator, compiler and twin.
-  - `tests/test_trustworthy_lessons.py` (real compiler and maths checks): stable claim IDs; per-claim outcomes in one beat; linking by kind; a claim disproved in a rejected attempt; an unattributable failed check; a dropped beat and a dropped first beat; dropped beat, failed check and missing preview as distinct problems; Stop during a render; a render past its deadline; a repaired finding fixed, remaining, and unchecked; and through the API, a duplicate start, the start cap, Stop during a render with no later proposal, and a run timeout during a render. Each test fails on the code before this change.
+  - `tests/test_trustworthy_lessons.py` (real compiler and maths checks): stable claim IDs; per-claim outcomes in one beat; binding checks to the exact statement and plotted inputs; an unbound failed check; missing frame evidence; a dropped beat and a dropped first beat; dropped beat, failed check and missing preview as distinct problems; Stop during a render; a render past its deadline; a repaired finding fixed, remaining, and unchecked; and through the API, a duplicate start, the start cap, Stop during a render with no later proposal, and a run timeout during a render. Each test fails on the code before this change.
 - Browser: `MANIM_STUDIO_E2E_PROPOSALS=1 npx playwright test e2e/ai-pipeline.spec.ts`. It goes from prompt to all six stages, review, apply and final render, verifies the final MP4 signature and a 1080-pixel manifest, and also covers the layout check. This uses the local fixture provider, which answers the storyboard, generation and vision formats. Its storyboard makes one claim that no block checks; the test asserts the lesson banner and that the claim is shown as not checked.
 - **Live run (14 Nov 2026, Codex CLI ChatGPT login, `gpt-6.1-sol`, reasoning effort `high`).** The CLI session log confirmed the model and effort. The prompt asked to explain the derivative of x² at x = 1.
   - **Storyboard:** 61 s, 3 beats with 6 claims.
@@ -138,9 +124,7 @@ This came from the live run below. The model moved the axes and the parabola lef
   - The Codex CLI reports no token usage, so tracked output budgets don't apply to it.
   - Vision findings that cannot be attributed to one supported subject or overlapping pair remain for manual review.
   - Beats whose verification blocks fail are dropped rather than repaired across beats.
-  - A claim is linked to its check structurally; claim wording is not compared with the check's parameters, and a model repair could change a check's expected value rather than the drawing.
-  - Credit by kind is deliberately strict, so a check that tests a claim but carries another name is often not credited. Planned checks avoid this for expression claims; for wired checks (points, tangents) it still applies.
-  - Planned checks cover what one expression in `x` can state. Definite integrals, other variables (an identity in a and b) and geometric facts stay not checked.
+  - Planned checks cover supported expressions in x. Multivariable identities and general geometric and matrix claims still need a typed lesson binding.
   - Some lessons take more than 10 minutes on the Codex login (high reasoning effort), almost all of it in model calls.
   - Only high-severity vision findings make a lesson `flagged`. Medium ones and the sampled frame checks, which have no severity, are shown but not counted. When a repair came from the sampled frames alone, the confirming render gets no second vision review, so nothing can flag the lesson.
   - A block already on screen does not follow axes moved later (Manim's behaviour). The twin places it correctly, but does not report it as detached from its axes.

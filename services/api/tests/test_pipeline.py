@@ -110,7 +110,7 @@ def test_msir_normalizes_hints_and_schema_is_strict():
     schema = storyboard_schema(["typography.text"])
     assert schema["additionalProperties"] is False and set(schema["required"]) == set(schema["properties"])
     prompt = beat_prompt(storyboard, 1)
-    assert "Beat 2/2" in prompt and "Verify" in prompt and len(prompt) <= 1200
+    assert "Beat 2/2" in prompt and "supplies claim check blocks" in prompt and len(prompt) <= 1200
 
 
 def test_pipeline_runs_every_stage_and_reports_progress():
