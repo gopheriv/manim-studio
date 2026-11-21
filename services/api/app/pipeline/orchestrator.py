@@ -9,7 +9,7 @@ without a model or Manim.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -38,7 +38,7 @@ from ..visual.vision_review import VisionReview
 from .attribution import LAYOUT_TYPES, Attribution, attribute, clean_region, frame_candidates
 from .lesson import available_check_id, bind_claim, initial_claims, lesson_status, rejected_check_messages, settle_claims
 from .lesson import summary as lesson_summary
-from .msir import MathStoryboard, StoryboardBeat, beat_prompt
+from .msir import MathStoryboard, MSIRClaim, StoryboardBeat, beat_prompt, later_subject_claims
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -200,6 +200,9 @@ class Pipeline:
             beat_started = self.tools.clock()
             before_nodes = {node.id for node in self.scene.graph.nodes}
             before_events = {event.id for event in self.scene.timeline}
+            # Check a later claim's subject while this beat can still create it. Its other evidence arrives later.
+            subjects = [claim.model_copy(update={"object_ids": []}) for claim in later_subject_claims(storyboard, index)
+                        if claim.check.subject_id not in before_nodes]
             entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering",
                                      "claims": initial_claims(beat), "checkFailures": []}
             self.state["beats"].append(entry)
@@ -230,7 +233,7 @@ class Pipeline:
                     continue
                 hidden = self._never_shown(result, before_nodes)
                 entry["attempts"] = attempt + 1
-                claim_gap = self._required_claim_gap(beat, candidate)
+                claim_gap = self._required_claim_gap([*beat.claims, *subjects], candidate)
                 if (not hidden and not claim_gap) or attempt == 1:
                     # A second attempt that still hides objects is kept: its verified content beats dropping the beat.
                     if hidden:
@@ -274,8 +277,8 @@ class Pipeline:
             return "This beat only waits. Schedule the storyboard's reveals, moves or other actions before the hold."
         return None
 
-    def _required_claim_gap(self, beat: StoryboardBeat, scene: GraphRequest) -> str:
-        for claim in beat.claims:
+    def _required_claim_gap(self, claims: Iterable[MSIRClaim], scene: GraphRequest) -> str:
+        for claim in claims:
             if not claim.required or claim.check is None:
                 continue
             try:

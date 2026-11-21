@@ -65,7 +65,9 @@ class FakeTools:
                                    {"id": "write_title", "componentId": "animation.write"}],
                            [{"id": "e1", "source": "title", "target": "write_title"}], [("write_title", 0)])
         if self.hide == "always" or (self.hide == "once" and not retried):
-            return _append(scene, [{"id": "region", "componentId": "geometry.circle"}], [], [])
+            return _append(scene, [{"id": "region", "componentId": "geometry.circle"},
+                                   {"id": "shift_title", "componentId": "animation.shift"}],
+                           [{"id": "shift", "source": "title", "target": "shift_title"}], [("shift_title", 0)])
         return _append(scene, [{"id": "region", "componentId": "geometry.circle"}, {"id": "draw", "componentId": "animation.create"}],
                        [{"id": "e2", "source": "region", "target": "draw"}], [("draw", 0)])
 

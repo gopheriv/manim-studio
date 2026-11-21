@@ -25,6 +25,7 @@ test('moves a child off the timeline and exports staggered reveals in wire order
   await expect(page.getByText('Timed by Lagged Start')).toBeVisible();
 
   await example.selectOption({ label: 'Animation · Stagger two reveals' });
+  await expect(page.getByLabel('Project name')).toHaveValue('Animation · Stagger two reveals (editable copy)');
   const group = node(page, 'Lagged Start');
   await group.click();
   const lag = page.getByRole('spinbutton', { name: 'Lag', exact: true });

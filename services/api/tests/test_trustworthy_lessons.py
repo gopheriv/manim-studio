@@ -310,6 +310,42 @@ def test_a_required_claim_with_a_missing_label_triggers_a_targeted_retry():
     assert claims(outcome)["slope_c1"]["outcome"] == "verified"
 
 
+def test_a_later_limit_claim_retries_the_earlier_plot_with_the_exact_expression():
+    storyboard = copy.deepcopy(LESSON)
+    first, second, _ = storyboard["beats"]
+    first["objects"][0].update(id="curve", role="curve", componentHint="geometry.function_graph")
+    first["actions"][0].update(verb="trace", targets=["curve"])
+    second["claims"] = [{"kind": "limit", "statement": "lim x→0 sin(x)/x = 1", "objectIds": ["text2"],
+                         "check": {"operation": "limit", "expression": "sin(x)/x", "expected": "1",
+                                   "point": 0, "direction": "both", "subjectId": "curve"}}]
+    fake = LessonTools(storyboard=storyboard)
+    prompts = []
+
+    def generate(request):
+        if not request.prompt.startswith("Beat 1/"):
+            return fake.generate(request)
+        prompts.append(request.prompt)
+        expression = "sin(sqrt(x**2+1e-12))/sqrt(x**2+1e-12)" if len(prompts) == 1 else "sin(x)/x"
+        scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+        return _append(scene, [{"id": "curve", "componentId": "geometry.function_graph",
+                                "parameters": {"expression": expression}},
+                               {"id": "trace", "componentId": "animation.create"}],
+                       [{"id": "plot", "source": "curve", "target": "trace"}], ["trace"])
+
+    def manifest(job_id):
+        report = lesson_manifest(job_id)
+        report.visual_report.samples[2].framed_object_ids.append("curve")
+        return report
+
+    request = PipelineRequest(graph={"nodes": [], "edges": []}, prompt="Show the limit of sin(x)/x as x approaches 0")
+    outcome = Pipeline(request, dataclasses.replace(fake.tools(), generate=generate, manifest=manifest)).run()
+    assert len(prompts) == 2
+    assert "Build curve using the exact math for this later claim: lim x→0 sin(x)/x = 1" in prompts[0]
+    assert "The linked Function Graph plots a different expression" in prompts[1]
+    assert next(node for node in outcome.candidate.graph.nodes if node.id == "curve").parameters["expression"] == "sin(x)/x"
+    assert claims(outcome)["slope_c1"]["outcome"] == "verified"
+
+
 # -- renders are owned by the run ---------------------------------------------------------------------------------
 
 def test_stop_during_a_render_cancels_that_render_and_propagates():

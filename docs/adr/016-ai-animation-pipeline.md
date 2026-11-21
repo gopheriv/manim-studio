@@ -71,6 +71,7 @@ This came from the live run below. The model moved the axes and the parabola lef
 ## Guarantees and limits
 
 - **Compiler authority.** Model output is data: storyboards, block additions, parameter edits and vision findings. Python comes only from the compiler.
+- **Checks constrain the originating beat.** If a later required claim depends on a mathematical object built earlier, the earlier beat receives that claim's exact statement. A mismatched subject triggers its retry while the generator can still change what it builds.
 - **User edits and checks are protected.** Model edits, twin fixes, and deterministic frame repairs all preserve the original scene settings, blocks, wires, and events. A repair cannot change verification blocks or their input wires. Findings with unknown subjects need evidence from a sampled frame or the twin before they can select a repair target.
 - **Repairs are checked against the new preview.** The run repeats vision review after either kind of repair. When the confirming review cannot assess an affected moment, the earlier finding stays available and that repair remains unchecked.
 - **Final export uses the approved revision.** The editor drops the approval when the project, scene, or revision changes. The API compares the submitted snapshot with the recorded approval and exports at 1920×1080 with the approved IR digest.
@@ -126,5 +127,5 @@ This came from the live run below. The model moved the axes and the parabola lef
   - Beats whose verification blocks fail are dropped rather than repaired across beats.
   - Planned checks cover supported expressions in x. Multivariable identities and general geometric and matrix claims still need a typed lesson binding.
   - Some lessons take more than 10 minutes on the Codex login (high reasoning effort), almost all of it in model calls.
-  - Only high-severity vision findings make a lesson `flagged`. Medium ones and the sampled frame checks, which have no severity, are shown but not counted. When a repair came from the sampled frames alone, the confirming render gets no second vision review, so nothing can flag the lesson.
+  - High-severity findings and a failed or inconclusive vision review can flag a lesson. Medium findings and sampled frame checks remain visible for the author's review.
   - A block already on screen does not follow axes moved later (Manim's behaviour). The twin places it correctly, but does not report it as detached from its axes.

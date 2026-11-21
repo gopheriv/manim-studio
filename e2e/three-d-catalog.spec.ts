@@ -47,6 +47,7 @@ test('adds 3D coordinate blocks and exports an orbit that visibly moves a statio
   await expect(page.getByLabel('Move 3D Camera duration')).toBeVisible();
 
   await example.selectOption({ label: '3D · Orbit a vector in space' });
+  await expect(page.getByLabel('Project name')).toHaveValue('3D · Orbit a vector in space (editable copy)');
   await node(page, '3D Point').click();
   const axis = (name: string) => page.getByRole('spinbutton', { name: `Position ${name}`, exact: true });
   await expect(axis('x')).toHaveValue('1');

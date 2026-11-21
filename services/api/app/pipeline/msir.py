@@ -182,17 +182,27 @@ def storyboard_schema(component_ids: list[str]) -> dict[str, Any]:
     })
 
 
+def later_subject_claims(storyboard: MathStoryboard, index: int) -> list[MSIRClaim]:
+    """Find required later checks whose subject is planned in this beat."""
+    object_ids = {obj.id for obj in storyboard.beats[index].objects}
+    return [claim for later in storyboard.beats[index + 1:] for claim in later.claims
+            if claim.required and claim.check and claim.check.subject_id in object_ids
+            and not claim.check.incomplete_reason()]
+
+
 def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> str:
     """Compact natural-language request for one beat, within the graph generator's prompt limit."""
     beat = storyboard.beats[index]
     lines = [f"Beat {index + 1}/{len(storyboard.beats)} of '{storyboard.title}': {beat.title}. Run about {beat.duration_seconds:g}s.",
-             "Use the exact planned object IDs as graph node IDs. Hold the final pose for at least 0.6s after the last reveal "
-             "with an animation.wait event. The pipeline supplies claim check blocks."]
+             "Use the exact planned object IDs as graph node IDs. Add an animation.wait node and schedule its ID "
+             "to hold the final pose for at least 0.6s. The pipeline supplies claim check blocks."]
     for claim in beat.claims:
         if claim.check and claim.check.subject_id:
             lines.append(f"Show claim on node {claim.check.subject_id}: {claim.check.summary()}")
         if claim.object_ids:
             lines.append(f"Also show these nodes for that claim: {', '.join(claim.object_ids)}.")
+    for claim in later_subject_claims(storyboard, index):
+        lines.append(f"Build {claim.check.subject_id} using the exact math for this later claim: {claim.check.summary()}")
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     lines += [f"- {obj.id} ({obj.role}, {obj.region.replace('_', ' ')}): {obj.description}"
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]
