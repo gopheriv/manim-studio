@@ -310,6 +310,29 @@ def test_a_required_claim_with_a_missing_label_triggers_a_targeted_retry():
     assert claims(outcome)["slope_c1"]["outcome"] == "verified"
 
 
+def test_a_missing_presentation_object_does_not_hide_the_proof_or_complete_the_lesson():
+    lesson = copy.deepcopy(LESSON)
+    first, claim_beat, _ = lesson["beats"]
+    first["objects"][0].update(id="slope_guide", description="Show a guide alongside the graph")
+    claim_beat["claims"][0]["objectIds"] = ["slope_guide"]
+    fake = LessonTools(storyboard=lesson)
+    prompts = []
+
+    def generate(request):
+        prompts.append(request.prompt)
+        return fake.generate(request)
+
+    request = PipelineRequest(graph={"nodes": [], "edges": []}, prompt="Explain the derivative of x squared")
+    outcome = Pipeline(request, dataclasses.replace(fake.tools(), generate=generate)).run()
+    assert "Build these exact object IDs now for later required claims: slope_guide" in prompts[0]
+    assert "Create these missing objects in this beat for later required claims: slope_guide" in prompts[1]
+    proof = claims(outcome)["slope_c1"]
+    assert proof["outcome"] == "verified" and proof["checkNodeId"] == "check_slope_c1"
+    assert proof["presentation"] == {"status": "not_observed", "objectIds": ["text2", "slope_guide"],
+                                      "missingObjectIds": ["slope_guide"]}
+    assert outcome.state["lesson"]["status"] == "partial" and problems(outcome) == ["claim_unseen"]
+
+
 def test_a_later_limit_claim_retries_the_earlier_plot_with_the_exact_expression():
     storyboard = copy.deepcopy(LESSON)
     first, second, _ = storyboard["beats"]

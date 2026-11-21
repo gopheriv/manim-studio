@@ -36,9 +36,17 @@ from ..schemas import (
 )
 from ..visual.vision_review import VisionReview
 from .attribution import LAYOUT_TYPES, Attribution, attribute, clean_region, frame_candidates
-from .lesson import available_check_id, bind_claim, initial_claims, lesson_status, rejected_check_messages, settle_claims
+from .lesson import (
+    available_check_id,
+    bind_claim,
+    initial_claims,
+    lesson_status,
+    missing_presentation_objects,
+    rejected_check_messages,
+    settle_claims,
+)
 from .lesson import summary as lesson_summary
-from .msir import MathStoryboard, MSIRClaim, StoryboardBeat, beat_prompt, later_subject_claims
+from .msir import MathStoryboard, MSIRClaim, StoryboardBeat, beat_prompt, later_presentation_objects, later_subject_claims
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -203,6 +211,8 @@ class Pipeline:
             # Check a later claim's subject while this beat can still create it. Its other evidence arrives later.
             subjects = [claim.model_copy(update={"object_ids": []}) for claim in later_subject_claims(storyboard, index)
                         if claim.check.subject_id not in before_nodes]
+            future_objects = tuple(node_id for node_id in later_presentation_objects(storyboard, index)
+                                   if node_id not in before_nodes)
             entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering",
                                      "claims": initial_claims(beat), "checkFailures": []}
             self.state["beats"].append(entry)
@@ -234,6 +244,8 @@ class Pipeline:
                 hidden = self._never_shown(result, before_nodes)
                 entry["attempts"] = attempt + 1
                 claim_gap = self._required_claim_gap([*beat.claims, *subjects], candidate)
+                if not claim_gap and future_objects and (missing := missing_presentation_objects(candidate, future_objects)):
+                    claim_gap = f"Create these missing objects in this beat for later required claims: {', '.join(missing)}."
                 if (not hidden and not claim_gap) or attempt == 1:
                     # A second attempt that still hides objects is kept: its verified content beats dropping the beat.
                     if hidden:
@@ -282,10 +294,14 @@ class Pipeline:
             if not claim.required or claim.check is None:
                 continue
             try:
-                bind_claim(claim, scene)
+                binding = bind_claim(claim, scene)
             except ValueError as error:
                 if "different statement" not in str(error) and not claim.check.incomplete_reason():
                     return f"Bind required claim {claim.id} ({claim.statement}). {error}"
+            else:
+                if binding.missing_object_ids:
+                    missing = ", ".join(binding.missing_object_ids)
+                    return f"Show these missing objects for required claim {claim.id}: {missing}."
         return ""
 
     def _never_shown(self, result: GraphGenerationResponse, before_nodes: set[str]) -> list[str]:

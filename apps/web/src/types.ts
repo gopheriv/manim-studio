@@ -441,7 +441,7 @@ export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' 
 export type PipelineClaim = {
   id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
   required?: boolean;
-  presentation?: { status: 'pending' | 'unbound' | 'unscheduled' | 'not_observed' | 'observed' | 'skipped'; objectIds: string[]; time?: number };
+  presentation?: { status: 'pending' | 'unbound' | 'unscheduled' | 'not_observed' | 'observed' | 'skipped'; objectIds: string[]; time?: number; missingObjectIds?: string[] };
   /** What a check planned in the storyboard tests, e.g. "d/dx(x**2) = 2*x". */
   checkSummary?: string | null;
 };

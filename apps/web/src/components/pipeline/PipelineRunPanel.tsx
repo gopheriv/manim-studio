@@ -110,6 +110,7 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
             <span className="claim-statement">{claim.statement}{claim.checkSummary && claim.checkSummary !== claim.statement && <small className="claim-check">checks {claim.checkSummary}</small>}
               {claim.required && <small>Required</small>}
               {claim.presentation?.status === 'observed' && <small>Objects visible at {claim.presentation.time!.toFixed(2)}s</small>}
+              {claim.presentation?.missingObjectIds?.length ? <small>Missing from preview: {claim.presentation.missingObjectIds.join(', ')}</small> : null}
             </span>
             {claim.checkNodeId
               ? <button type="button" className="text-button claim-outcome" onClick={() => onFocusNode(claim.checkNodeId!, claim.detail ?? claim.statement)}>{CLAIM_LABEL[claim.outcome]}</button>

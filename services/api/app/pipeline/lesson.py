@@ -45,6 +45,7 @@ class BoundCheck:
     check: ClaimCheck
     object_ids: tuple[str, ...]
     function_id: str | None
+    missing_object_ids: tuple[str, ...]
 
     def node(self, node_id: str, position: Position) -> GraphNode:
         check = self.check
@@ -67,6 +68,12 @@ class BoundCheck:
                          target=node_id, targetHandle="function")
 
 
+def missing_presentation_objects(scene: GraphRequest, object_ids: tuple[str, ...]) -> tuple[str, ...]:
+    presentable = {node.id for node in scene.graph.nodes
+                   if COMPONENT_BY_ID.get(node.component_id, {}).get("executionBehavior") == "object"}
+    return tuple(node_id for node_id in object_ids if node_id not in presentable)
+
+
 def bind_claim(claim: MSIRClaim, scene: GraphRequest) -> BoundCheck:
     """Require the canonical statement and inspect the inputs of the object the check represents."""
     check = claim.check
@@ -78,13 +85,9 @@ def bind_claim(claim: MSIRClaim, scene: GraphRequest) -> BoundCheck:
         raise ValueError("The typed check tests a different statement.")
     nodes = {node.id: node for node in scene.graph.nodes}
     subject = nodes.get(check.subject_id or "")
-    if subject is None:
-        raise ValueError("No scene block matches the claim's subject ID.")
+    if subject is None or COMPONENT_BY_ID.get(subject.component_id, {}).get("executionBehavior") != "object":
+        raise ValueError("No renderable scene block matches the claim's subject ID.")
     relevant = [subject.id, *claim.object_ids]
-    for node_id in relevant:
-        node = nodes.get(node_id)
-        if node is None or COMPONENT_BY_ID[node.component_id]["executionBehavior"] != "object":
-            raise ValueError(f"Claim object {node_id} is missing or cannot appear in a frame.")
     values = _parameters(subject)
     function = None
     if check.operation == "derivative_at":
@@ -118,7 +121,8 @@ def bind_claim(claim: MSIRClaim, scene: GraphRequest) -> BoundCheck:
         raise ValueError("The linked block cannot substantiate this type of claim.")
     if function is not None and _notation(_parameters(function)["expression"]) != _notation(check.expression):
         raise ValueError("The linked Function Graph plots a different expression.")
-    return BoundCheck(check, tuple(dict.fromkeys(relevant)), function.id if function else None)
+    object_ids = tuple(dict.fromkeys(relevant))
+    return BoundCheck(check, object_ids, function.id if function else None, missing_presentation_objects(scene, object_ids))
 
 
 def initial_claims(beat: StoryboardBeat) -> list[dict[str, Any]]:
@@ -151,6 +155,8 @@ def _presentation(binding: BoundCheck, scene: GraphRequest, entry: dict[str, Any
                   report: VisualReport | None) -> dict[str, Any]:
     events = [event for event in scene.timeline if event.id in entry.get("eventIds", ())]
     object_ids = list(binding.object_ids)
+    if binding.missing_object_ids:
+        return {"status": "not_observed", "objectIds": object_ids, "missingObjectIds": list(binding.missing_object_ids)}
     if not events:
         return {"status": "unscheduled", "objectIds": object_ids}
     start, end = min(event.start for event in events), max(float(event_end(event)) for event in events)
@@ -213,7 +219,10 @@ def lesson_status(storyboard: MathStoryboard, beats: list[dict[str, Any]], previ
             elif claim["required"] and claim["outcome"] == "unsupported":
                 problems.append({"kind": "claim_unverified", **context, "detail": claim["detail"]})
             elif claim["required"] and claim["outcome"] == "verified" and claim["presentation"]["status"] != "observed":
-                problems.append({"kind": "claim_unseen", **context, "detail": "The bound objects were not confirmed together in a frame in this beat."})
+                missing = claim["presentation"].get("missingObjectIds")
+                detail = (f"These planned objects are missing or cannot appear in the preview: {', '.join(missing)}."
+                          if missing else "The bound objects were not confirmed together in a frame in this beat.")
+                problems.append({"kind": "claim_unseen", **context, "detail": detail})
         for message in entry.get("checkFailures", []):
             problems.append({"kind": "check_failed", "beatId": beat.id, "claimId": None, "statement": None, "detail": message})
     if not any(claim.required for beat in storyboard.beats for claim in beat.claims):

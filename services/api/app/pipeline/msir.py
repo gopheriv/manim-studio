@@ -130,7 +130,7 @@ def _string(max_length: int, *, nullable: bool = False, pattern: str | None = No
     if enum is not None:
         schema["enum"] = [*enum, None] if nullable else list(enum)
     else:
-        schema["maxLength"] = max_length
+        schema.update(minLength=1, maxLength=max_length)
         if pattern:
             schema["pattern"] = pattern
     return schema
@@ -182,12 +182,20 @@ def storyboard_schema(component_ids: list[str]) -> dict[str, Any]:
     })
 
 
+def _later_checked_claims(storyboard: MathStoryboard, index: int) -> list[MSIRClaim]:
+    return [claim for later in storyboard.beats[index + 1:] for claim in later.claims
+            if claim.required and claim.check and not claim.check.incomplete_reason()]
+
+
 def later_subject_claims(storyboard: MathStoryboard, index: int) -> list[MSIRClaim]:
     """Find required later checks whose subject is planned in this beat."""
     object_ids = {obj.id for obj in storyboard.beats[index].objects}
-    return [claim for later in storyboard.beats[index + 1:] for claim in later.claims
-            if claim.required and claim.check and claim.check.subject_id in object_ids
-            and not claim.check.incomplete_reason()]
+    return [claim for claim in _later_checked_claims(storyboard, index) if claim.check.subject_id in object_ids]
+
+
+def later_presentation_objects(storyboard: MathStoryboard, index: int) -> tuple[str, ...]:
+    needed = {node_id for claim in _later_checked_claims(storyboard, index) for node_id in claim.object_ids}
+    return tuple(obj.id for obj in storyboard.beats[index].objects if obj.id in needed)
 
 
 def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> str:
@@ -205,6 +213,8 @@ def beat_prompt(storyboard: MathStoryboard, index: int, limit: int = 1200) -> st
         lines.append(f"Build {claim.check.subject_id} using the exact math for this later claim: {claim.check.summary()}")
         if claim.check.operation == "limit":
             lines.append(f"Use geometry.function_graph for {claim.check.subject_id}. Set discontinuities at undefined x-values.")
+    if needed := later_presentation_objects(storyboard, index):
+        lines.append(f"Build these exact object IDs now for later required claims: {', '.join(needed)}.")
     lines.append("Reuse objects from earlier beats by their existing node IDs instead of drawing them again.")
     lines += [f"- {obj.id} ({obj.role}, {obj.region.replace('_', ' ')}): {obj.description}"
               + (f" [use {obj.component_hint}]" if obj.component_hint else "") for obj in beat.objects]

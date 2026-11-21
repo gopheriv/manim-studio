@@ -111,6 +111,7 @@ def test_msir_normalizes_hints_and_schema_is_strict():
     assert storyboard.beats[0].objects[0].component_hint == "typography.text"
     schema = storyboard_schema(["typography.text"])
     assert schema["additionalProperties"] is False and set(schema["required"]) == set(schema["properties"])
+    assert schema["properties"]["beats"]["items"]["properties"]["narration"]["minLength"] == 1
     prompt = beat_prompt(storyboard, 1)
     assert "Beat 2/2" in prompt and "supplies claim check blocks" in prompt and len(prompt) <= 1200
 
