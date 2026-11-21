@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from contextlib import asynccontextmanager
 
@@ -14,11 +15,23 @@ from .hosted_controls import HostedControls
 from .routers import ai, catalog, graphs, pipeline, projects, renders, system
 from .telemetry import RequestTelemetry
 
+logger = logging.getLogger(__name__)
+
+
+def recover_work(stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            pipeline.recover_interrupted_runs()
+            api_support.render_manager.recover_queued(stop)
+        except Exception:
+            logger.exception("Could not recover interrupted work")
+        stop.wait(1)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     stop = threading.Event()
-    recovery = asyncio.create_task(asyncio.to_thread(api_support.render_manager.recover_until_stopped, stop))
+    recovery = asyncio.create_task(asyncio.to_thread(recover_work, stop))
     try:
         yield
     finally:

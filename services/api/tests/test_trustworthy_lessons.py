@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -20,6 +22,7 @@ from app.models import ProposalRunRecord
 from app.pipeline.msir import MathStoryboard, beat_prompt
 from app.pipeline.orchestrator import Pipeline, PipelineRequest, PipelineTools
 from app.schemas import GeneratedGraphAddition, GraphGenerationResponse, GraphNode, GraphRequest, TimelineEvent
+from app.visual.contract import VisualFinding
 from app.visual.vision_review import VisionFinding
 
 
@@ -137,6 +140,42 @@ def claims(outcome) -> dict[str, dict]:
 
 def problems(outcome) -> list[str]:
     return [problem["kind"] for problem in outcome.state["lesson"]["problems"]]
+
+
+def _with_parameters(scene, node_id, **changes):
+    nodes = [node.model_copy(update={"parameters": {**node.parameters, **changes}}) if node.id == node_id else node
+             for node in scene.graph.nodes]
+    return scene.model_copy(update={"graph": scene.graph.model_copy(update={"nodes": nodes})})
+
+
+def test_repairs_cannot_change_user_blocks_or_the_checker():
+    user = {"id": "user", "componentId": "typography.text", "parameters": {"text": "Original", "x": 1}}
+    check = {"id": "check_claim", **copy.deepcopy(CHECK)}
+    fake = LessonTools()
+    pipeline = Pipeline(PipelineRequest(graph={"nodes": [user]}, prompt="Check the derivative"), fake.tools())
+    candidate = pipeline.scene.model_copy(deep=True)
+    candidate.graph.nodes.append(GraphNode.model_validate(check))
+    assert pipeline._repair_conflict(candidate, _with_parameters(candidate, "user", x=2))
+    assert pipeline._repair_conflict(candidate, _with_parameters(candidate, "check_claim", expected="3*x"))
+    assert pipeline._repair_conflict(candidate, _with_parameters(candidate, "check_claim", expression="2*x**2"))
+    assert pipeline._repair_conflict(candidate, _with_parameters(candidate, "user", text="Changed"))
+
+
+def test_deterministic_repair_uses_a_fresh_vision_review():
+    fake = LessonTools(vision=[[], [None]])
+    finding = VisualFinding(code="visual.label_clipping", message="Label is clipped.", resolution="Move the label.",
+                            time=1.0, nodeId="text1", evidence="native_bounds")
+    tools = dataclasses.replace(fake.tools(),
+        manifest=lambda job_id: SimpleNamespace(revision=job_id,
+            visual_report=SimpleNamespace(status="findings" if job_id == "job-1" else "complete",
+                                          findings=[finding] if job_id == "job-1" else [])),
+        visual_repair=lambda scene, manifest, index: _with_parameters(scene, "text1", x=2))
+    pipeline = Pipeline(PipelineRequest(graph={"nodes": []}, prompt="Check the derivative"), tools)
+    result = pipeline.run()
+    assert fake.vision_calls == 2
+    assert result.state["visionAfterRepair"]["status"] == "needs_revision"
+    assert result.state["lesson"]["status"] == "flagged"
+    assert result.state["repairChecks"][0]["outcome"] == "fixed"
 
 
 # -- claims and lesson status ---------------------------------------------------------------------------------------
@@ -268,6 +307,22 @@ def test_a_repaired_finding_that_is_still_there_is_recorded_as_remaining():
     outcome = run(LessonTools(vision=[["text1"], ["text1"]]))
     [check] = outcome.state["repairChecks"]
     assert check["outcome"] == "remains" and "again" in check["detail"]
+
+
+def test_a_clear_review_on_another_frame_does_not_clear_the_original_finding():
+    fake = LessonTools(vision=[["text1"], []])
+    original_vision = fake.vision
+
+    def vision(manifest, objective):
+        result = original_vision(manifest, objective)
+        result.frames = [SimpleNamespace(time=1.0 if fake.vision_calls == 1 else 2.0)]
+        return result
+
+    fake.vision = vision
+    outcome = run(fake)
+    assert outcome.state["repairChecks"][0]["outcome"] == "unchecked"
+    assert outcome.state["visionAfterRepair"]["issues"][0]["unconfirmed"] is True
+    assert outcome.state["lesson"]["status"] == "flagged"
 
 
 def test_a_finding_still_reported_on_the_final_review_makes_the_lesson_need_review():
@@ -429,6 +484,55 @@ def test_a_run_that_times_out_during_a_render_cancels_it_and_reports_the_timeout
     cancel.assert_called_once_with("job-live")
     final = client.get(f"/api/ai/proposal-runs/{run_id}").json()
     assert final["status"] == "budget_exhausted" and final["failureStatus"] == 408 and final["proposal"] is None
+
+
+def test_interrupted_process_releases_its_run_and_unpublished_render(client):
+    run_id, job_id = str(uuid4()), str(uuid4())
+    child_code = """
+import sys
+import time
+from datetime import UTC, datetime
+
+from app.db import session_scope
+from app.models import RenderJobRecord
+from app.pipeline.orchestrator import PipelineRequest
+from app.proposal_runs import active_pipeline_render_owner, create_proposal_run
+from app.routers.pipeline import _pipeline_lease
+
+run_id, job_id = sys.argv[1:]
+with _pipeline_lease(run_id) as owned:
+    assert owned
+    request = PipelineRequest(graph={"nodes": []}, prompt="Draw a circle", projectId="p1", sceneId="s1")
+    create_proposal_run(run_id, request, mode="pipeline")
+    with session_scope() as session:
+        active_pipeline_render_owner(session, run_id)
+        now = datetime.now(UTC)
+        session.add(RenderJobRecord(id=job_id, quality="preview", status="running", task_id="fixture-worker",
+                                    created_at=now, updated_at=now, logs_path="fixture.log",
+                                    request_data={"pipelineRunId": run_id}))
+    print("ready", flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", child_code, run_id, job_id], stdout=subprocess.PIPE, text=True) as child:
+        try:
+            assert child.stdout is not None and child.stdout.readline().strip() == "ready"
+            from app.routers.pipeline import recover_interrupted_runs
+
+            recover_interrupted_runs()
+            assert client.get(f"/api/ai/proposal-runs/{run_id}").json()["status"] == "created"
+            assert client.get(f"/api/renders/{job_id}").json()["status"] == "running"
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+    failed = _wait_for(client, run_id, lambda run: run["status"] == "failed", seconds=5)
+    assert failed["failureStatus"] == 503 and failed["proposal"] is None
+    assert "API stopped" in failed["pipeline"]["error"]
+    deadline = time.monotonic() + 5
+    while client.get(f"/api/renders/{job_id}").json()["status"] != "cancelled" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert client.get(f"/api/renders/{job_id}").json()["status"] == "cancelled"
+    retry = client.post("/api/ai/pipeline-runs", json=_body(run_id)).json()
+    assert retry["status"] == "failed" and retry["proposal"] is None
 
 
 # -- checks planned in the storyboard ------------------------------------------------------------------------------

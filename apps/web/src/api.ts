@@ -84,10 +84,10 @@ export const api = {
       time: Number(response.headers.get('X-Preview-Time') ?? time),
     };
   },
-  render: async (projectId: string | null, graph: unknown, timeline: unknown, scene: unknown, sceneId?: string, revision?: string, sceneName?: string) => {
+  render: async (projectId: string | null, graph: unknown, timeline: unknown, scene: unknown, sceneId?: string, revision?: string, sceneName?: string, approvedRunId?: string) => {
     const submission = {
       method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-      body: JSON.stringify({ projectId, graph, timeline, scene, sceneId, revision, sceneName }),
+      body: JSON.stringify({ projectId, graph, timeline, scene, sceneId, revision, sceneName, approvedRunId }),
     };
     try {
       return await request<RenderJob>('/api/renders', submission);

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -278,6 +278,7 @@ class RenderRequest(StrictModel):
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
     revision: str | None = Field(default=None, max_length=128)
     scene_name: str | None = Field(default=None, alias="sceneName", max_length=160)
+    approved_run_id: UUID | None = Field(default=None, alias="approvedRunId")
     graph: NodeGraph
     timeline: list[TimelineEvent] = Field(default_factory=list)
     scene: SceneConfig = Field(default_factory=SceneConfig)

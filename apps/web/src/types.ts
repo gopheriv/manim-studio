@@ -464,11 +464,18 @@ export type RepairCheck = {
 
 export type PipelineStage = 'storyboarding' | 'lowering' | 'validating' | 'simulating' | 'rendering_preview' | 'inspecting';
 
+type PipelineVision = {
+  status: string; model?: string; detail?: string;
+  issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number;
+    attribution?: { detail: string; nodeIds: string[] }; unconfirmed?: boolean }[];
+};
+
 export type PipelineState = {
   stage: PipelineStage;
   storyboard?: { title: string; learningGoal: string; audience: string; beats: StoryboardBeat[] };
   beats: { id: string; title: string; status: 'lowering' | 'lowered' | 'failed'; summary?: string; detail?: string;
-    nodeIds?: string[]; start?: number | null; end?: number | null; claims?: PipelineClaim[]; checkFailures?: string[] }[];
+    nodeIds?: string[]; start?: number | null; end?: number | null; claims?: PipelineClaim[]; checkFailures?: string[];
+    durationMs?: number }[];
   renders?: string[];
   lesson?: LessonStatus;
   repairChecks?: RepairCheck[];
@@ -478,8 +485,8 @@ export type PipelineState = {
   repairs: { stage: string; outcome: 'applied' | 'failed'; issues: string[]; summary?: string; detail?: string }[];
   preview?: { jobId: string; status: string; attempts: { jobId: string; status: string; irDigest: string }[] };
   visual?: { status: string; findings: VisualFinding[] };
-  vision?: { status: string; model?: string; detail?: string;
-    issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number }[] };
+  vision?: PipelineVision;
+  visionAfterRepair?: PipelineVision;
   log: { stage: string; durationMs: number; outcome: string; detail: string }[];
   error?: string;
 };

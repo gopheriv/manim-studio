@@ -36,8 +36,14 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
   await expect(page.locator('.toast')).toContainText('Applied the proposed edits.');
   await expect(page.locator('.canvas-location small')).toContainText('8 nodes');  // 3 starter blocks + 2 per beat + 1 check
 
-  await panel.getByRole('button', { name: 'Render final MP4 · 1080p' }).click();
-  await expect(page.getByLabel('Render quality')).toHaveValue('production');
+  const finalRender = panel.getByRole('button', { name: 'Render final MP4 · 1080p' });
+  const submitted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/renders'));
+  await finalRender.click();
+  const response = await submitted;
+  expect(response.status(), await response.text()).toBe(202);
+  const approved = response.request().postDataJSON();
+  expect(approved.approvedRunId).toBeTruthy();
+  await expect(page.getByLabel('Render quality')).toHaveValue('preview');
   await expect(page.locator('.toast')).toContainText('Render finished. MP4 artifact verified.', { timeout: 300_000 });
   const href = await page.getByRole('link', { name: 'Download MP4' }).getAttribute('href');
   const artifact = await request.get(href!);
@@ -45,7 +51,54 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
   const bytes = await artifact.body();
   expect(bytes.subarray(4, 8).toString('ascii')).toBe('ftyp');
   const manifest = await (await request.get(href!.replace(/artifacts$/, 'manifest'))).json();
+  const run = await (await request.get(new URL(`/api/ai/proposal-runs/${approved.approvedRunId}`, response.url()).href)).json();
+  expect(manifest.identity.irDigest).toBe(run.proposal.ir_digest);
   expect(manifest.verification.height).toBe(1080);
+  expect(manifest.verification.width).toBe(1920);
+
+  for (const change of [
+    { projectId: 'new:other' },
+    { sceneId: 'other-scene' },
+    { scene: { ...approved.scene, background: '#202020' } },
+  ]) {
+    const stale = await request.post(new URL('/api/renders', response.url()).href, { data: { ...approved, ...change } });
+    expect(stale.status()).toBe(409);
+  }
+
+  await page.locator('.dock-tab', { hasText: 'AI Search' }).click();
+  await expect(finalRender).toBeVisible();
+  await page.getByLabel('Render quality').selectOption('production');
+  await expect(finalRender).toHaveCount(0);
+  await page.getByLabel('Render quality').selectOption('preview');
+  await expect(finalRender).toHaveCount(0);
+});
+
+test('switching scenes invalidates the previous lesson approval', async ({ page }) => {
+  test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
+  test.setTimeout(480_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByRole('button', { name: 'Create scene', exact: true }).click();
+  const scenes = page.getByLabel('Active scene');
+  await expect(scenes.locator('option')).toHaveCount(2);
+  const [mainScene] = await scenes.selectOption({ label: 'Main' });
+  const otherScene = await scenes.locator('option').evaluateAll(
+    (options, current) => options.map((option) => (option as HTMLOptionElement).value).find((value) => value !== current)!,
+    mainScene,
+  );
+  await page.locator('.dock-tab', { hasText: 'AI Search' }).click();
+  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw a circle twice to show repetition');
+  await page.getByRole('button', { name: 'Create animation' }).click();
+  const review = page.getByRole('region', { name: 'AI proposal review' });
+  await expect(review).toBeVisible({ timeout: 300_000 });
+  await review.getByRole('button', { name: 'Apply proposal' }).click();
+  const finalRender = page.getByRole('button', { name: 'Render final MP4 · 1080p' });
+  await expect(finalRender).toBeVisible();
+  await scenes.selectOption(otherScene);
+  await expect(scenes).toHaveValue(otherScene);
+  await expect(finalRender).toHaveCount(0);
+  await scenes.selectOption(mainScene);
+  await expect(finalRender).toHaveCount(0);
 });
 
 test('checks the layout of the current scene without rendering', async ({ page }) => {

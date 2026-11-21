@@ -78,13 +78,16 @@ This came from the live run below. The model moved the axes and the parabola lef
 - **Safe start.** The editor sends a `runId` and reuses it for every attempt. The server records the run before dispatching it, under a lock, so a retried start after a slow response, a dropped connection or a 5xx returns the same run and starts nothing. A run ID used by another kind of AI run returns 409. At most `MANIM_STUDIO_PIPELINE_MAX_ACTIVE` pipeline runs (default 4) may be queued or working, so the executor's queue is bounded; beyond that the start returns 429.
 - **Renders belong to the run.** Every preview job is published in `pipeline.renders` before the run waits on it. Stop cancels each of them and the candidate render. If a Stop or the run deadline interrupts the wait, the pipeline cancels the job itself, and it cancels a render that passes its own deadline. A stopped or expired run cannot publish a proposal, because `finish_proposal_run` only completes an active run.
 - **Timeouts are named.** An expired run reports `budget_exhausted` with `failureStatus` 408, so the editor says the run timed out instead of reporting a spent model budget (429).
+- **Interrupted processes.** An API process holds a file lock for a pipeline run from admission through execution. Another process can detect a released lock and fail the interrupted run with 503. Preview ownership is recorded in the render submission transaction. Recovery cancels unfinished owned previews before recovering the render queue, including previews whose IDs the pipeline had not published yet.
 
 **Model selection.** `app/model_gateway.py` prefers `MANIM_STUDIO_LLM_MODEL` (default `gpt-6.1-sol`). `GET /api/ai/model` and each pipeline run check that id against the provider's `GET /models`. If the key cannot use it, the first listed `MANIM_STUDIO_LLM_MODEL_FALLBACKS` entry is used instead. If the listing is unavailable, the configured id is used and reported as unverified. Requests send `reasoning.effort` (`MANIM_STUDIO_REASONING_EFFORT`, default `high`) with extra output allowance for reasoning tokens. A model that rejects the parameter is retried once without it, and the rejection is remembered.
 
 ## Guarantees and limits
 
 - **Compiler authority.** Model output is data: storyboards, block additions, parameter edits and vision findings. Python comes only from the compiler.
-- **User edits are protected.** Pipeline repairs pass the user's original blocks as protected, so only blocks the run created can change.
+- **User edits and checks are protected.** Model edits, twin fixes, and deterministic frame repairs all preserve the original scene settings, blocks, wires, and events. A repair cannot change verification blocks or their input wires. Findings with unknown subjects need evidence from a sampled frame or the twin before they can select a repair target.
+- **Repairs are checked against the new preview.** The run repeats vision review after either kind of repair. When the confirming review cannot assess an affected moment, the earlier finding stays available and that repair remains unchecked.
+- **Final export uses the approved revision.** The editor drops the approval when the project, scene, or revision changes. The API compares the submitted snapshot with the recorded approval and exports at 1920×1080 with the approved IR digest.
 - **Bounded.** `MANIM_STUDIO_PIPELINE_REPAIR_ROUNDS` (default 2, at most 4) limits repairs per stage. A tracked output budget applies, defaulting to 60,000 tokens with reasoning. The optional cost ceiling applies. Each preview render has `MANIM_STUDIO_CANDIDATE_RENDER_SECONDS` plus 60 s. Each run expires after `MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS` (default 1800). Stop (409), timeout (408) and budget exhaustion (429) are never swallowed by a repair or vision error.
 - **Twin accuracy.** The twin is approximate. Text and formula sizes are estimated from font size and glyph count, and plots use their axes' box. It catches gross framing and overlap problems before any render. It does not replace the sampled frame checks or vision review.
 - **Data sent to providers.** The prompt, retrieved registry metadata and evidence, beat requests and the current graph go to the configured model. With vision on, up to four sampled preview frames, their block IDs and the storyboard text go too. `MANIM_STUDIO_PIPELINE_VISION=off` disables vision for pipeline runs.
@@ -133,10 +136,9 @@ This came from the live run below. The model moved the axes and the parabola lef
 - **Still open:**
   - The OpenAI API-key path (`MANIM_STUDIO_LLM_PROVIDER=openai`) is covered by the fixture only.
   - The Codex CLI reports no token usage, so tracked output budgets don't apply to it.
-  - Vision issues without a block id cannot drive a targeted repair yet.
+  - Vision findings that cannot be attributed to one supported subject or overlapping pair remain for manual review.
   - Beats whose verification blocks fail are dropped rather than repaired across beats.
   - A claim is linked to its check structurally; claim wording is not compared with the check's parameters, and a model repair could change a check's expected value rather than the drawing.
-  - A run whose API process stops stays active until its deadline (then reports 408); it is not resumed after a restart.
   - Credit by kind is deliberately strict, so a check that tests a claim but carries another name is often not credited. Planned checks avoid this for expression claims; for wired checks (points, tangents) it still applies.
   - Planned checks cover what one expression in `x` can state. Definite integrals, other variables (an identity in a and b) and geometric facts stay not checked.
   - Some lessons take more than 10 minutes on the Codex login (high reasoning effort), almost all of it in model calls.

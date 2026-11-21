@@ -25,19 +25,22 @@ from ..retrieval.knowledge import evidence_package, knowledge_index
 from ..schemas import (
     CompileResult,
     GenerateGraphRequest,
+    GraphEdge,
     GraphGenerationResponse,
     GraphRequest,
     RenderJobResponse,
+    TimelineEvent,
     ValidationIssue,
 )
 from ..visual.vision_review import VisionReview
+from .attribution import LAYOUT_TYPES, Attribution, attribute, clean_region, frame_candidates
 from .lesson import initial_claims, lesson_status, link_claims, planned_check_node, record_rejected_checks, settle_claims
 from .lesson import summary as lesson_summary
 from .msir import MathStoryboard, StoryboardBeat, beat_prompt
 from .visual_twin import TwinReport, auto_fix, run_twin, to_issues
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
-STOPPING = {409, 429}  # run stopped / budget exhausted: never swallowed
+STOPPING = {408, 409, 429}
 
 
 def _rejection_reason(detail: Any) -> str:
@@ -53,7 +56,6 @@ def _rejection_reason(detail: Any) -> str:
 def _reraise_stop(error: Exception) -> None:
     if isinstance(error, HTTPException) and error.status_code in STOPPING:
         raise error
-VISION_LAYOUT_TYPES = {"clipping", "unreadable_label", "overlap", "layout"}
 ADJUSTABLE = ("x", "y", "font_size", "radius", "width", "height", "side", "scale", "x_length", "y_length",
               "direction", "buff")
 
@@ -106,6 +108,8 @@ class Pipeline:
         # Findings that drove a repair, re-checked on the confirming render.
         self.repair_targets: list[dict[str, Any]] = []
         self.scene = GraphRequest(graph=request.graph, timeline=request.timeline, scene=request.scene)
+        self.authored = self.scene.model_copy(deep=True)
+        self.authored_node_ids = {node.id for node in request.graph.nodes}
         self.evidence_ids: list[str] = []
         self.retrieved: dict[str, dict[str, Any]] = {}
 
@@ -123,6 +127,34 @@ class Pipeline:
         return migrate_editor_scene(scene.graph, scene.timeline, scene.scene,
                                     project_id=self.request.project_id, scene_id=self.request.scene_id)
 
+    def _repair_conflict(self, before: GraphRequest, after: GraphRequest) -> str | None:
+        authored = self.authored
+        if (after.scene != authored.scene
+                or [node for node in after.graph.nodes if node.id in self.authored_node_ids] != authored.graph.nodes
+                or _existing_items(authored.graph.edges, after.graph.edges) != authored.graph.edges
+                or _existing_items(authored.timeline, after.timeline) != authored.timeline
+                or [edge for edge in before.graph.edges if edge.target in self.authored_node_ids]
+                != [edge for edge in after.graph.edges if edge.target in self.authored_node_ids]
+                or [event for event in before.timeline if event.node_id in self.authored_node_ids]
+                != [event for event in after.timeline if event.node_id in self.authored_node_ids]):
+            return "The repair would change the original scene, blocks, wires or events."
+        checks = [node for node in before.graph.nodes if node.component_id.startswith("control.verify")]
+        check_ids = {node.id for node in checks}
+        if ([node for node in after.graph.nodes if node.component_id.startswith("control.verify")] != checks
+                or [edge for edge in before.graph.edges if edge.target in check_ids]
+                != [edge for edge in after.graph.edges if edge.target in check_ids]):
+            return "The repair would change a verification block or the inputs it checks."
+        return None
+
+    def _record_repair(self, stage: str, before: GraphRequest, candidate: GraphRequest, messages: list[str],
+                       summary: str) -> bool:
+        conflict = self._repair_conflict(before, candidate)
+        if conflict:
+            self.state["repairs"].append({"stage": stage, "outcome": "failed", "issues": messages, "detail": conflict})
+            return False
+        self.state["repairs"].append({"stage": stage, "outcome": "applied", "issues": messages, "summary": summary[:300]})
+        return True
+
     def _repair(self, stage: str, scene: GraphRequest, issues: list[ValidationIssue]) -> GraphRequest | None:
         if not issues:
             return None
@@ -134,9 +166,7 @@ class Pipeline:
             self.state["repairs"].append({"stage": stage, "outcome": "failed", "issues": [issue.message for issue in issues[:6]],
                                           "detail": str(detail)[:300]})
             return None
-        self.state["repairs"].append({"stage": stage, "outcome": "applied", "issues": [issue.message for issue in issues[:6]],
-                                      "summary": summary[:300]})
-        return repaired
+        return repaired if self._record_repair(stage, scene, repaired, [issue.message for issue in issues[:6]], summary) else None
 
     # -- stages ------------------------------------------------------------------------------------------------
     def storyboard(self) -> MathStoryboard:
@@ -165,6 +195,7 @@ class Pipeline:
     def lower(self, storyboard: MathStoryboard) -> None:
         started = self._enter("lowering")
         for index, beat in enumerate(storyboard.beats):
+            beat_started = self.tools.clock()
             before_nodes = {node.id for node in self.scene.graph.nodes}
             before_events = {event.id for event in self.scene.timeline}
             entry: dict[str, Any] = {"id": beat.id, "title": beat.title, "status": "lowering",
@@ -198,6 +229,7 @@ class Pipeline:
                           "(animation.write for formulas and text, animation.create for shapes) with a timeline event in this beat.")
                 feedback = f"\nThe previous attempt was rejected: {reason[:260]} Fix this and keep the other parts."
             entry["checkFailures"] = list(dict.fromkeys(entry["checkFailures"]))
+            entry["durationMs"] = round((self.tools.clock() - beat_started) * 1000)
             if result is None:
                 # A dropped beat is reported in the lesson status; later beats are still attempted.
                 continue
@@ -283,7 +315,7 @@ class Pipeline:
             self.state["twinHistory"] = history
             if report.passed or round_number == self.repair_rounds:
                 break
-            fixed, changes = auto_fix(self.scene, report)
+            fixed, changes = auto_fix(self.scene, report, protected=self.authored_node_ids)
             if changes:
                 candidate = fixed
             else:
@@ -298,6 +330,7 @@ class Pipeline:
             # Keep an edit only when it reduces the twin's errors and still compiles.
             if (sum(item.severity == "error" for item in candidate_report.findings)
                     < sum(item.severity == "error" for item in report.findings)
+                    and not self._repair_conflict(self.scene, candidate)
                     and compile_analysis(candidate_analysis).valid):
                 self.scene, report = candidate, candidate_report
                 self.state["autoFixes"].extend(changes)
@@ -339,10 +372,13 @@ class Pipeline:
                 for _ in range(40):
                     if manifest is not None:
                         break
+                    self.tools.checkpoint("rendering_preview", self.state)
                     self.tools.sleep(0.25)
                     manifest = self.tools.manifest(job_id)
                 if manifest is None:
                     self.state["preview"]["detail"] = "The render succeeded but its verified manifest was not available."
+                    self._log("rendering_preview", started, "failed", "verified manifest unavailable")
+                    return None, None
                 self._log("rendering_preview", started, "ok", f"attempt {attempt + 1}")
                 return job_id, manifest
             runtime = [issue for issue in (job.diagnostics if job else []) if issue.node_id]
@@ -377,6 +413,7 @@ class Pipeline:
     def inspect(self, manifest: ArtifactManifest, storyboard: MathStoryboard) -> bool:
         """Apply deterministic visual repairs and vision findings. Returns True when the scene changed."""
         started = self._enter("inspecting")
+        reviewed_scene = self.scene
         changed = False
         report = manifest.visual_report
         findings = report.findings if report else []
@@ -384,12 +421,12 @@ class Pipeline:
                                 "findings": [finding.model_dump(mode="json", by_alias=True) for finding in findings[:12]]}
         for index, _finding in enumerate(findings[:6]):
             repaired = self.tools.visual_repair(self.scene, manifest, index)
-            if repaired is not None:
+            if repaired is not None and self._record_repair(
+                "inspecting", self.scene, repaired, [findings[index].message], "Deterministic visual repair from the rendered frames."
+            ):
                 self.scene = repaired
-                self.state["repairs"].append({"stage": "inspecting", "outcome": "applied", "issues": [findings[index].message],
-                                              "summary": "Deterministic visual repair from the rendered frames."})
                 self.repair_targets.append({"source": "visual", "code": findings[index].code, "nodeId": findings[index].node_id,
-                                            "message": findings[index].message})
+                                            "time": findings[index].time, "message": findings[index].message})
                 changed = True
                 break
         if self.tools.vision is None:
@@ -405,31 +442,48 @@ class Pipeline:
             if review is not None:
                 self.state["vision"] = {"status": review.status, "model": review.model,
                                         "issues": [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]}
-                issues, sources = self._vision_issues(review)
+                issues, sources = self._vision_issues(review, manifest, reviewed_scene)
                 if not changed and (repaired := self._repair("inspecting", self.scene, issues)) is not None:
                     self.scene = repaired
-                    self.repair_targets.extend({"source": "vision", "type": item.type, "nodeId": item.node_id,
-                                                "message": item.description} for item in sources)
+                    self.repair_targets.extend(sources)
                     changed = True
         self._log("inspecting", started, "changed" if changed else "ok")
         return changed
 
-    def _vision_issues(self, review: VisionReview) -> tuple[list[ValidationIssue], list[Any]]:
-        """Layout findings on identifiable blocks as repair issues, with the vision findings they came from."""
+    def _vision_issues(self, review: VisionReview, manifest: ArtifactManifest,
+                       scene: GraphRequest) -> tuple[list[ValidationIssue], list[dict[str, Any]]]:
+        """Produce repair targets only where a reviewed frame identifies an editable subject."""
         from ..registry import COMPONENT_BY_ID
 
-        nodes = {node.id: node for node in self.scene.graph.nodes}
+        nodes = {node.id: node for node in scene.graph.nodes}
+        adjustable = {node.id: [name for name in ADJUSTABLE if name in COMPONENT_BY_ID[node.component_id]["parameters"]]
+                      for node in scene.graph.nodes}
+        unplaced_times = {item.time for item in review.issues if not item.node_id and item.type in LAYOUT_TYPES}
+        ir = self._analysis(scene).ir if unplaced_times else None
+        video = getattr(manifest, "verification", None)
+        candidates = frame_candidates(ir, unplaced_times, getattr(manifest.visual_report, "samples", ()),
+                                      (video.width, video.height) if video else None) if ir is not None else {}
         issues = []
         sources = []
-        for item in review.issues:
-            node = nodes.get(item.node_id or "")
-            if node is None or item.type not in VISION_LAYOUT_TYPES or item.severity == "low":
+        for index, item in enumerate(review.issues):
+            if item.type not in LAYOUT_TYPES or item.severity == "low":
                 continue
-            adjustable = [name for name in ADJUSTABLE if name in COMPONENT_BY_ID[node.component_id]["parameters"]]
-            if adjustable:
+            if item.node_id:
+                if item.node_id in self.authored_node_ids:
+                    placement = Attribution("protected", "The review identified a block from the original scene.")
+                elif item.node_id in nodes and adjustable[item.node_id]:
+                    placement = Attribution("attributed", "The review identified this block.", node_ids=[item.node_id])
+                else:
+                    placement = Attribution("not_repairable", "The reported block has no adjustable layout parameters.")
+            else:
+                placement = attribute(item.type, clean_region(item.region), candidates.get(item.time, []),
+                                      self.authored_node_ids, lambda node_id: bool(adjustable.get(node_id)))
+            self.state["vision"]["issues"][index]["attribution"] = placement.record()
+            for node_id in placement.node_ids:
                 issues.append(ValidationIssue(code="parameter.layout", message=f"Vision review: {item.description}"[:400],
-                                              nodeId=node.id, parameters=adjustable, start=item.time))
-                sources.append(item)
+                                              nodeId=node_id, parameters=adjustable[node_id], start=item.time))
+                sources.append({"source": "vision", "type": item.type, "nodeId": node_id,
+                                "time": item.time, "message": item.description})
         return issues[:12], sources[:12]
 
     def recheck(self, manifest: ArtifactManifest | None, objective: str) -> None:
@@ -437,15 +491,23 @@ class Pipeline:
         checks: list[dict[str, Any]] = []
         review: VisionReview | None = None
         review_error: str | None = None
-        if manifest is not None and self.tools.vision is not None and any(t["source"] == "vision" for t in self.repair_targets):
+        if manifest is not None and self.tools.vision is not None:
             try:
                 review = self.tools.vision(manifest, objective)
             except (ProviderUnavailable, HTTPException, RuntimeError, ValueError) as error:
                 _reraise_stop(error)
                 review_error = str(error.detail if isinstance(error, HTTPException) else error)[:200]
             if review is not None:
-                self.state["visionAfterRepair"] = {"status": review.status, "model": review.model,
-                                                   "issues": [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]}
+                issues = [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]
+                unresolved = []
+                if review.status != "inconclusive":
+                    for previous in (self.state.get("vision") or {}).get("issues", []):
+                        if previous["severity"] != "low" and not _sampled(getattr(review, "frames", None), previous["time"]):
+                            unresolved.append({**previous, "unconfirmed": True})
+                status = "needs_revision" if unresolved else review.status
+                self.state["visionAfterRepair"] = {"status": status, "model": review.model, "issues": [*issues, *unresolved]}
+            else:
+                self.state["visionAfterRepair"] = {"status": "failed", "detail": review_error or "Review returned no result."}
         visual = manifest.visual_report.findings if manifest is not None and manifest.visual_report else []
         for target in self.repair_targets:
             check = {**target, "outcome": "unchecked", "detail": None}
@@ -453,15 +515,26 @@ class Pipeline:
                 check["detail"] = "The confirming render did not finish, so the repair could not be checked."
             elif target["source"] == "visual":
                 remains = any(item.code == target["code"] and item.node_id == target["nodeId"] for item in visual)
-                check["outcome"] = "remains" if remains else "fixed"
-                check["detail"] = ("The confirming render still shows this finding." if remains
-                                   else "The confirming render no longer shows this finding.")
-            elif review is None:
+                report = manifest.visual_report
+                if remains:
+                    check.update(outcome="remains", detail="The confirming render still shows this finding.")
+                elif (report is None or report.status in {"partial", "not_run"}
+                      or getattr(report, "omitted_findings", 0)
+                      or not _sampled(getattr(report, "samples", None), target["time"])):
+                    check["detail"] = "Visual checks did not cover the finding on the confirming render."
+                else:
+                    check.update(outcome="fixed", detail="The confirming render no longer shows this finding.")
+            elif review is None or review.status == "inconclusive":
                 check["detail"] = (f"The vision review of the confirming render failed: {review_error}" if review_error
                                    else "Vision review is not available for the confirming render.")
             else:
-                remains = any(item.type == target["type"] and item.node_id == target["nodeId"] and item.severity != "low"
+                remains = any(item.type == target["type"] and item.severity != "low"
+                              and (item.node_id == target["nodeId"] or item.node_id is None)
                               for item in review.issues)
+                if not remains and not _sampled(getattr(review, "frames", None), target["time"]):
+                    check["detail"] = "Vision did not inspect the affected moment in the confirming render."
+                    checks.append(check)
+                    continue
                 check["outcome"] = "remains" if remains else "fixed"
                 check["detail"] = ("The vision review of the confirming render reports it again." if remains
                                    else "The vision review of the confirming render no longer reports it.")
@@ -491,7 +564,10 @@ class Pipeline:
         final = compile_analysis(self._analysis(self.scene))
         settle_claims(storyboard, self.state["beats"], final.math_findings, {node.id for node in self.scene.graph.nodes})
         # The vision review of the preview being proposed: after a repair, the re-check's review of the confirming render.
-        review = self.state.get("visionAfterRepair") if repaired else self.state.get("vision")
+        review = self.state.get("vision")
+        after = self.state.get("visionAfterRepair")
+        if repaired and after and after["status"] in {"clear", "needs_revision"}:
+            review = after
         self.state["lesson"] = lesson_status(storyboard, self.state["beats"], self.state.get("preview"), job_id, review)
         summary = lesson_summary(storyboard, self.state["beats"], self.state["lesson"])
         if self.state.get("twin") and not self.state["twin"]["passed"]:
@@ -499,3 +575,12 @@ class Pipeline:
         return PipelineOutcome(candidate=self.scene, summary=summary[:500], state=self.state, preview_job_id=job_id,
                                evidence_ids=list(dict.fromkeys(self.evidence_ids))[:24],
                                retrieved=list(self.retrieved.values())[:24])
+
+
+def _existing_items[T: (GraphEdge, TimelineEvent)](original: list[T], candidate: list[T]) -> list[T]:
+    ids = {item.id for item in original}
+    return [item for item in candidate if item.id in ids]
+
+
+def _sampled(frames, time: float) -> bool:
+    return frames is None or any(abs(frame.time - time) <= 0.1 for frame in frames)

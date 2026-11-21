@@ -106,8 +106,7 @@ function StudioWorkspace() {
   const [proposalDecision, setProposalDecision] = useState<'apply' | 'reject' | null>(null);
   const [pipelineRun, setPipelineRun] = useState<PipelineRun | null>(null);
   const [pipelineWatch, setPipelineWatch] = useState<{ id: string; identity: SceneRevisionIdentity; recovery: SceneRevisionIdentity } | null>(null);
-  const [pipelineApplied, setPipelineApplied] = useState(false);
-  const [finalRenderRequested, setFinalRenderRequested] = useState(false);
+  const [pipelineApproval, setPipelineApproval] = useState<{ runId: string; identity: SceneRevisionIdentity } | null>(null);
   const [twinCheck, setTwinCheck] = useState<{ identity: SceneRevisionIdentity; report: TwinReport } | null>(null);
   const [twinChecking, setTwinChecking] = useState(false);
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
@@ -206,6 +205,12 @@ function StudioWorkspace() {
       revision: sceneRevision(projectId, currentSceneId, currentGraph, timeline, scene),
     };
   }, [currentProject?.id, currentSceneId, currentGraph, timeline, scene]);
+  const approvedPipeline = pipelineApproval && pipelineApproval.runId === pipelineRun?.id
+    && sameSceneRevision(pipelineApproval.identity, currentIdentity)
+    ? pipelineApproval : null;
+  useEffect(() => {
+    if (pipelineApproval && !sameSceneRevision(pipelineApproval.identity, currentIdentity)) setPipelineApproval(null);
+  }, [currentIdentity, pipelineApproval]);
   const compiledStale = Boolean(currentOutput?.compiledIdentity && !sameSceneRevision(currentOutput.compiledIdentity, currentIdentity));
   const renderStale = Boolean(currentOutput?.renderIdentity && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity));
   // Node cards show a badge for problems from the last compile, until the scene changes.
@@ -714,7 +719,7 @@ function StudioWorkspace() {
     }
   }, [focusValidationIssue, renderStale]);
 
-  const render = useCallback(async () => {
+  const render = useCallback(async (approval?: NonNullable<typeof pipelineApproval>) => {
     setBusy('render');
     setMessage(null);
     let requestIdentity: SceneRevisionIdentity | null = null;
@@ -722,6 +727,10 @@ function StudioWorkspace() {
       const state = useStudio.getState();
       const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
       requestIdentity = identity;
+      if (approval && !sameSceneRevision(approval.identity, identity)) {
+        setMessage({ kind: 'error', text: 'Review the current scene before exporting the lesson.' });
+        return;
+      }
       const requestGraph = apiGraph(state.nodes, state.edges);
       const validation = await api.validate(requestGraph, state.timeline);
       updateSceneOutput(identity, (previous) => ({
@@ -739,19 +748,20 @@ function StudioWorkspace() {
         return;
       }
       const sceneName = projectScenes.find((item) => item.id === identity.sceneId)?.name ?? latestDraftProjectRef.current?.name ?? projectNameRef.current;
-      const result = await api.render(state.project?.id ?? null, requestGraph, state.timeline, state.scene, identity.sceneId, identity.revision, sceneName);
+      if (approval && !sameSceneRevision(identity, captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId))) return;
+      const result = await api.render(approval ? identity.projectId : state.project?.id ?? null,
+        requestGraph, state.timeline, state.scene, identity.sceneId, identity.revision, sceneName, approval?.runId);
       updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity: identity }));
-      // The job's own status keeps Render disabled while it is queued or running.
-      setBusy((current) => current === 'render' ? null : current);
       if (sameSceneRevision(identity, currentIdentity)) {
         setDockTab('Logs');
         setLogs(`Render ${result.status}: ${result.message ?? 'queued'}\n`);
       }
     } catch (error) {
-      setBusy(null);
       if (requestIdentity && sameSceneRevision(requestIdentity, currentIdentity)) {
         setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not start render.' });
       }
+    } finally {
+      setBusy((current) => current === 'render' ? null : current);
     }
   }, [currentIdentity, currentSceneId, projectScenes, updateSceneOutput]);
 
@@ -1216,7 +1226,7 @@ function StudioWorkspace() {
     setAssistantGenerating(true);
     setMessage(null);
     setProposal(null);
-    setPipelineApplied(false);
+    setPipelineApproval(null);
     setDockTab('AI Search');
     try {
       // One ID for every attempt: a retry after a dropped connection or a server hiccup finds the same run.
@@ -1297,18 +1307,6 @@ function StudioWorkspace() {
     setPipelineRun((current) => current ? { ...current, status: 'cancelled' } : current);
   }, [stopPendingProposal]);
 
-  const renderFinal = useCallback(() => {
-    // Switch to 1080p, then render on the next pass so the job captures the updated scene identity.
-    setScene({ ...useStudio.getState().scene, quality: 'production' });
-    setFinalRenderRequested(true);
-  }, [setScene]);
-
-  useEffect(() => {
-    if (!finalRenderRequested || scene.quality !== 'production') return;
-    setFinalRenderRequested(false);
-    void render();
-  }, [finalRenderRequested, render, scene.quality]);
-
   const checkLayout = useCallback(async () => {
     const identity = currentIdentity;
     setTwinChecking(true);
@@ -1385,7 +1383,8 @@ function StudioWorkspace() {
       if (saved) markSaved(saved.project);
       setMessage({ kind: 'success', text: saved ? 'Applied and saved the revision.' : 'Applied the proposed edits.' });
       if (pipelineRun && proposal.review.runId === pipelineRun.id) {
-        setPipelineApplied(true);
+        const applied = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
+        setPipelineApproval({ runId: pipelineRun.id, identity: applied });
         setPipelineRun({ ...pipelineRun, status: saved ? 'committed' : 'applied' });
       } else {
         setDockTab('Timeline');
@@ -1653,7 +1652,7 @@ function StudioWorkspace() {
           {dockTab === 'AI Search' && <>
             {pipelineRun && <PipelineRunPanel run={pipelineRun} onCancel={cancelPipeline}
               onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'pipeline.focus', message: text, nodeId })}
-              onRenderFinal={pipelineApplied ? renderFinal : undefined}
+              onRenderFinal={approvedPipeline ? () => void render(approvedPipeline) : undefined}
               canRenderFinal={busy !== 'render' && !renderActive} />}
             {proposal && <ProposalReview key={proposal.review.runId ?? proposal.review.ir_digest}
               proposal={proposal.review} baseGraph={currentGraph} baseTimeline={timeline} components={componentsQuery.data ?? []}

@@ -15,7 +15,7 @@ from .catalog.reactive_compiler import REACTIVE_PREAMBLE
 from .ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_imported_ir
 from .registry import COMPONENT_BY_ID
 from .render_identity import compiler_version
-from .schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue
+from .schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue, preset_pixel_dimensions
 from .telemetry import stage
 from .temporal import event_end, timeline_windows
 
@@ -739,13 +739,18 @@ def _camera_parameters(parameters: dict[str, Any]) -> str:
     return f"{angles}, zoom={_num(parameters['zoom'])}"
 
 
-def compile_analysis(analysis: IRAnalysis) -> CompileResult:
+def compile_analysis(analysis: IRAnalysis, *, production_export: bool = False) -> CompileResult:
     findings = analysis.validation.math_findings
     if analysis.ir is None:
         return CompileResult(valid=False, issues=analysis.validation.issues, mathFindings=findings)
     with stage("compilation") as observation:
         try:
             lowered = _lower_scene(analysis.ir, analysis.validation.parameters)
+            if production_export:
+                width, height = preset_pixel_dimensions("production")
+                lowered = replace(lowered, config=lowered.config.model_copy(update={
+                    "quality": "production", "pixel_width": width, "pixel_height": height,
+                }))
             code, source_map = _generate_code(lowered)
         except (KeyError, ValueError, SyntaxError) as error:
             observation.update(outcome="invalid", error_type=type(error).__name__)

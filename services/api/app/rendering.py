@@ -29,7 +29,7 @@ from .db import session_scope
 from .engine import get_engine
 from .ir import AnimationSceneIR
 from .models import RenderJobRecord, RenderSubmissionRecord
-from .proposal_runs import link_candidate_render
+from .proposal_runs import active_pipeline_render_owner, link_candidate_render
 from .render_cache import atomic_json, cache_lock, cached_artifact, prune_cache
 from .render_identity import (
     ArtifactManifest,
@@ -168,7 +168,8 @@ class RenderSubmission:
 
     @classmethod
     def from_request(cls, key: str, request: RenderRequest, project_id: str | None) -> RenderSubmission:
-        payload = request.model_dump(mode="json", by_alias=True)
+        payload = request.model_dump(mode="json", by_alias=True,
+                                     exclude={"approved_run_id"} if request.approved_run_id is None else set())
         payload["projectId"] = project_id
         for event, snapshot in zip(request.timeline, payload["timeline"], strict=True):
             # Omitted timeline IDs are generated independently on each request.
@@ -397,7 +398,7 @@ class RenderManager:
                source_map: list[SourceMapEntry] | None = None, ir_digest: str | None = None,
                compiler: str | None = None, profile: dict[str, Any] | None = None,
                scene_ir: AnimationSceneIR | None = None, submission: RenderSubmission | None = None,
-               proposal_run_id: str | None = None) -> RenderJob:
+               proposal_run_id: str | None = None, pipeline_run_id: str | None = None) -> RenderJob:
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
         now = datetime.now(UTC)
@@ -420,6 +421,8 @@ class RenderManager:
                     "renderProfile": profile or scene.model_dump(by_alias=True)}
         if scene_ir is not None and scene_ir.project_id != project_id:
             metadata["irProjectId"] = scene_ir.project_id
+        if pipeline_run_id is not None:
+            metadata["pipelineRunId"] = pipeline_run_id
         if proposal_run_id is not None:
             budget = int(os.environ.get("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "240"))
             if not 1 <= budget <= 86400:
@@ -428,8 +431,11 @@ class RenderManager:
             job.budget_seconds = budget
         try:
             with session_scope() as session:
+                if pipeline_run_id is not None:
+                    active_pipeline_render_owner(session, pipeline_run_id)
                 session.add(RenderJobRecord(
-                    id=job.id, project_id=project_id, status=job.status, quality=scene.quality,
+                    id=job.id, project_id=project_id, status=job.status,
+                    quality=metadata["renderProfile"].get("quality", scene.quality),
                     created_at=now, updated_at=now, request_data=metadata, cancel_requested=False,
                     logs_path=str(logs),
                 ))

@@ -266,7 +266,7 @@ def test_a_layout_edit_that_breaks_validation_is_discarded_not_fatal(monkeypatch
     # and the whole lesson failed after every beat had been built.
     from app.pipeline import orchestrator
 
-    def invalid_fix(scene, report):
+    def invalid_fix(scene, report, *, protected=None):
         nodes = [node.model_copy(update={"parameters": {**node.parameters, "x": -50}}) if node.id == "title" else node
                  for node in scene.graph.nodes]
         return scene.model_copy(update={"graph": scene.graph.model_copy(update={"nodes": nodes})}), ["Moved the title."]

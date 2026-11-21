@@ -28,6 +28,7 @@ from ..proposal_runs import (
     ProposalRun,
     StopProposalRun,
     finish_proposal_run,
+    owned_render_ids,
     proposal_checkpoint,
     read_proposal_run,
     reject_proposal_run,
@@ -379,8 +380,7 @@ def stop_ai_proposal(run_id: UUID, request: StopProposalRun) -> ProposalRun:
     run = stop_proposal_run(str(run_id), request.status)
     if run.status == request.status:
         # Every render the run created (a pipeline's previews and its candidate), whether queued or running.
-        jobs = [*(run.pipeline or {}).get("renders", []), run.candidate_render_job_id]
-        for job_id in dict.fromkeys(job for job in jobs if job):
+        for job_id in owned_render_ids(run):
             api_support.render_manager.cancel(job_id)
     return run
 

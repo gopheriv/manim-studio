@@ -50,6 +50,8 @@ Issues can identify a block and its parameter fields, a connection, or a timelin
 
 `POST /api/renders` accepts an optional `Idempotency-Key` header. Use a fresh UUID per intentional render. The server accepts 16 to 128 ASCII letters, digits, or `._~-` characters. Repeating the same validated request with the same key returns HTTP 202 and the original job's current status, including any terminal result. Using the key with a different request returns HTTP 409. Without a key, each valid submission creates a job. Validation failures before job creation leave the key available. To start a new job after a terminal failure or cancellation, use a new key.
 
+To export an approved AI lesson, include `approvedRunId` and the exact project ID, scene ID, graph, timeline, and scene settings accepted for that run. For an unsaved draft, pass the same draft project ID used to start the run. Other revisions or runs without an approval return HTTP 409. The server uses the 1920×1080 export profile and keeps the approved scene's IR digest in the artifact manifest.
+
 An undispatched job stays queued across API restart. Celery connection failures keep the job queued with a reconnection message until dispatch succeeds or five attempts fail. Poll or cancel using the original job ID.
 
 An interrupted render can restart once from its saved scene after the previous native process stops. In Celery mode, the API queues a replacement delivery when it finds an abandoned attempt. The job keeps its ID and records both attempts in its log. A second interruption, a Manim error, or a render timeout marks the job failed.

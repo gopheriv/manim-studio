@@ -24,6 +24,9 @@ class FrameSample(StrictModel):
     layout_object_ids: list[str] = Field(default_factory=list, alias="layoutObjectIds", max_length=32)
     measured_object_ids: list[str] = Field(default_factory=list, alias="measuredObjectIds", max_length=32)
     framed_object_ids: list[str] = Field(default_factory=list, alias="framedObjectIds", max_length=32)
+    # Native pixel bounds (left, top, right, bottom) of each label and layout object measured on this frame.
+    object_bounds: dict[str, tuple[float, float, float, float]] = Field(default_factory=dict, alias="objectBounds",
+                                                                        max_length=96)
 
 
 class VisualFinding(StrictModel):

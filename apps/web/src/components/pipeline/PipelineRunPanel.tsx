@@ -62,6 +62,9 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
   const beatStatus = new Map((pipeline?.beats ?? []).map((beat) => [beat.id, beat]));
   const twin = pipeline?.twin;
   const twinFindings: TwinFinding[] = twin?.findings ?? [];
+  const recheck = pipeline?.visionAfterRepair;
+  const hasFinalVision = recheck?.status === 'clear' || recheck?.status === 'needs_revision';
+  const vision = hasFinalVision ? recheck : pipeline?.vision;
   return <section className="pipeline-run" aria-label="AI animation pipeline">
     <header className="pipeline-run-heading">
       <div>
@@ -96,7 +99,8 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
           id: claim.id ?? claim.statement, kind: claim.kind, statement: claim.statement, checkNodeId: null, outcome: 'pending', detail: null,
         }));
         return <li key={beat.id} className={`pipeline-beat beat-${status?.status ?? 'pending'}`}>
-          <strong>{beat.title}</strong> <small>{beat.durationSeconds}s{status?.status === 'failed' ? ' · not built' : ''}</small>
+          <strong>{beat.title}</strong> <small>{beat.durationSeconds}s{status?.status === 'failed' ? ' · not built' : ''}
+            {status?.durationMs !== undefined ? ` · ${formatSeconds(status.durationMs)} processing` : ''}</small>
           <p>{beat.narration}</p>
           {claims.length > 0 && <ul className="pipeline-claims" aria-label={`Claims in ${beat.title}`}>{claims.map((claim) => <li key={claim.id} className={`pipeline-claim claim-${claim.outcome}`} title={claim.detail ?? undefined}>
             <span className="claim-mark" aria-hidden="true">{CLAIM_MARK[claim.outcome]}</span>
@@ -132,14 +136,19 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
     {pipeline?.preview && <div className="pipeline-section">
       <div className="pipeline-section-title">PREVIEW · {pipeline.preview.status}{pipeline.preview.attempts.length > 1 ? ` · ${pipeline.preview.attempts.length} renders` : ''}</div>
     </div>}
-    {pipeline?.vision && <div className="pipeline-section">
-      <div className="pipeline-section-title">VISION · {pipeline.vision.status}{pipeline.vision.model ? ` · ${pipeline.vision.model}` : ''}</div>
-      {pipeline.vision.detail && <small>{pipeline.vision.detail}</small>}
-      {(pipeline.vision.issues?.length ?? 0) > 0 && <ul className="pipeline-findings">{pipeline.vision.issues!.map((issue, index) => <li key={index}>
-        {issue.nodeId
-          ? <button type="button" className="text-button" onClick={() => onFocusNode(issue.nodeId!, issue.description)}>{issue.severity} · {issue.description}</button>
+    {vision && <div className="pipeline-section">
+      <div className="pipeline-section-title">{hasFinalVision ? 'FINAL VISION' : 'VISION'} · {vision.status}{vision.model ? ` · ${vision.model}` : ''}</div>
+      {vision.detail && <small>{vision.detail}</small>}
+      {recheck && !hasFinalVision && <p>Vision could not confirm the repaired preview. The earlier review is shown here.</p>}
+      {(vision.issues?.length ?? 0) > 0 && <ul className="pipeline-findings">{vision.issues!.map((issue, index) => {
+        const target = issue.nodeId ?? issue.attribution?.nodeIds[0];
+        return <li key={index}>
+        {target
+          ? <button type="button" className="text-button" onClick={() => onFocusNode(target, issue.description)}>{issue.severity} · {issue.description}</button>
           : <span>{issue.severity} · {issue.description}</span>}
-      </li>)}</ul>}
+        {issue.unconfirmed && <small>The repaired preview was not reviewed at this moment.</small>}
+        {issue.attribution && <small>{issue.attribution.detail}</small>}
+      </li>; })}</ul>}
     </div>}
     {(pipeline?.log.length ?? 0) > 0 && <details className="pipeline-section">
       <summary>Stage timings</summary>

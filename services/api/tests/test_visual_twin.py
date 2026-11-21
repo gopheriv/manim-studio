@@ -47,6 +47,8 @@ def test_offscreen_label_is_an_error_and_auto_fix_brings_it_inside():
     assert issues[0].code == "parameter.layout" and {"x", "y", "font_size"} <= set(issues[0].parameters)
     fixed, changes = auto_fix(request, report)
     assert changes and twin(fixed).passed
+    unchanged, changes = auto_fix(request, report, protected={"note"})
+    assert not changes and unchanged == request
 
 
 def test_overlapping_labels_are_separated():
