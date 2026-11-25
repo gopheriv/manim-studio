@@ -12,7 +12,7 @@ AI requests go only to the configured provider. The OpenAI adapter sends statele
 
 ## API admission controls
 
-The API rejects request bodies above 8 MiB by default (`MANIM_STUDIO_MAX_REQUEST_BYTES`). Asset uploads keep their own streaming limit. A deployment shared beyond one trusted user can also set `MANIM_STUDIO_API_TOKEN` to require a bearer token on every route except health checks, and `MANIM_STUDIO_RATE_LIMITS` to limit render and model requests per client address. The token is a shared secret, and the bundled web client does not send it. User accounts, project ownership checks, and tenant isolation are not implemented. [ADR-012](adr/012-rendering-security.md#api-admission-controls)
+The API rejects request bodies above 8 MiB by default (`MANIM_STUDIO_MAX_REQUEST_BYTES`). Asset uploads keep their own streaming limit. Local mode supports the optional shared `MANIM_STUDIO_API_TOKEN`. The hosted beta uses administrator-provisioned accounts, revocable `Secure` and `HttpOnly` session cookies, origin and CSRF validation on writes, and account-scoped queries. Shared API tokens do not authenticate hosted sessions. Requests to another account’s resource return 404. [Hosted beta setup](HOSTED_BETA.md)
 
 ## Local development
 
@@ -20,7 +20,7 @@ Manim runs in a separate process with a per-job working directory, a 240-second 
 
 ## Compose deployment
 
-The supplied Compose file separates the API from the Celery Manim worker. The API can reach PostgreSQL, Redis, Qdrant, and an egress network for configured OpenAI calls. The worker only joins the internal service network, has no external route, and runs as non-root with dropped Linux capabilities, `no-new-privileges`, a read-only root filesystem, bounded writable locations, and process/memory limits. Render input remains generated Manim source from registered graph operations. This is container-level isolation; stronger per-job isolation and production hardening remain necessary before accepting arbitrary public workloads.
+The base Compose file separates the API from the Celery Manim worker. The hosted overlay directs Manim preview and export jobs to a Linux host broker through a private Unix socket. The broker launches one container per job with no network, a read-only image, capped scratch mounts, CPU, memory and process limits, and a wall-clock deadline. It accepts scene text and an optional label plan and keeps the Docker socket outside both application containers. Render input remains generated Manim source from registered graph operations. Keep signup closed while running the hosted release gates. [Deployment and verification](HOSTED_BETA.md)
 
 ## Artifact handling
 

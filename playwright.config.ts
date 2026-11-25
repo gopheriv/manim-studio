@@ -6,6 +6,7 @@ const apiPort = Number(process.env.MANIM_STUDIO_E2E_API_PORT ?? 8010);
 const webPort = Number(process.env.MANIM_STUDIO_E2E_WEB_PORT ?? 5174);
 const apiUrl = `http://127.0.0.1:${apiPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
+const hostedUrl = process.env.MANIM_STUDIO_E2E_HOSTED_URL;
 const dataDir = join(tmpdir(), `manim-studio-playwright-${process.pid}`);
 const visionFixture = process.env.MANIM_STUDIO_E2E_VISION === '1';
 const visionPort = Number(process.env.MANIM_STUDIO_E2E_VISION_PORT ?? 8022);
@@ -26,10 +27,11 @@ export default defineConfig({
   use: {
     ...devices['Desktop Chrome'],
     channel: 'chromium',
-    baseURL: webUrl,
+    baseURL: hostedUrl ?? webUrl,
+    ignoreHTTPSErrors: process.env.MANIM_STUDIO_E2E_LOCAL_CERT === '1',
     trace: 'retain-on-failure',
   },
-  webServer: [
+  webServer: hostedUrl ? undefined : [
     ...(visionFixture ? [{ command: `node e2e/fixtures/vision-provider.mjs ${visionPort}`, url: `${visionUrl}/health`, timeout: 10_000 }] : []),
     ...(proposalFixture ? [{ command: `node e2e/fixtures/proposal-provider.mjs ${proposalPort}`, url: `${proposalUrl}/health`, timeout: 10_000 }] : []),
     {

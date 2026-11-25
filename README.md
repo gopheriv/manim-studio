@@ -107,6 +107,8 @@ On a Linux Docker daemon with Compose 2.24.4 or later, run `python3 services/api
 
 ## Configuration
 
+For invite-only hosting with browser accounts and per-job containers, use the [hosted beta deployment guide](docs/HOSTED_BETA.md).
+
 Copy `.env.example` to `.env` for local overrides. The API reads:
 
 - `MANIM_STUDIO_DATA_DIR` — project, render-job, logs, and local artifacts directory.
