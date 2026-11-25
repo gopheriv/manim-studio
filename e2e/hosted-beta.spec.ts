@@ -21,8 +21,11 @@ async function createAndRender(page: Page, name: string, output: string) {
   const picker = page.getByLabel('Load example');
   await expect(picker).toBeEnabled();
   await picker.selectOption({ label: 'Geometry · Circle transformation' });
-  await expect(page.getByLabel('Project name')).toHaveValue(/Circle transformation/i);
-  await page.getByLabel('Project name').fill(name);
+  const projectName = page.getByLabel('Project name');
+  await expect(projectName).toHaveValue('Geometry · Circle transformation (editable copy)');
+  await expect(picker).toBeEnabled();
+  await projectName.fill(name);
+  await expect(projectName).toHaveValue(name);
   const saveResponse = page.waitForResponse((response) =>
     response.request().method() === 'PUT' && /\/api\/projects\/[^/]+$/.test(response.url()), { timeout: 60_000 });
   await page.getByRole('button', { name: 'Save project' }).click();
