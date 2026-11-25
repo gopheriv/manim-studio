@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import os
 import threading
+from contextvars import copy_context
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -192,6 +193,7 @@ def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
     Idempotent per ``runId``: the run is recorded before it is dispatched, so a retried start returns the same run.
     The number of active runs is capped, which also bounds the executor's queue.
     """
+    api_support.require_scene_access(request.project_id, request.scene_id)
     if not llm_is_configured():
         raise HTTPException(status_code=503,
                             detail="Configure an LLM provider (OPENAI_API_KEY, the Codex CLI, or Ollama) to create animations.")
@@ -217,7 +219,7 @@ def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
         run = create_proposal_run(run_id, request, mode="pipeline",
                                   timeout_seconds=_positive_int("MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS", 1800))
         try:
-            future = api_support.pipeline_executor.submit(execute_pipeline, run_id, request)
+            future = api_support.pipeline_executor.submit(copy_context().run, execute_pipeline, run_id, request)
         except RuntimeError as error:  # the executor is shutting down
             fail_proposal_run(run_id, 503)
             raise HTTPException(status_code=503, detail="The AI pipeline is shutting down. Try again shortly.") from error

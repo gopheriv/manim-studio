@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .account_context import hosted_mode
 from .telemetry import record
 
 DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
@@ -26,6 +27,7 @@ DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _UPLOAD_ROUTE = re.compile(r"^/api/projects/[^/]+/assets/?$")
 _PUBLIC_ROUTES = frozenset({"/api/health"})
 _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("login", re.compile(r"^/api/session/login/?$")),
     ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
     ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|pipeline-runs|model|explain-node|suggest-animation|reindex"
                       r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair))/?$")),
@@ -104,6 +106,8 @@ class HostedControls:
             raise ValueError("MANIM_STUDIO_MAX_REQUEST_BYTES must be at least 1024.")
         limits = rate_limits if rate_limits is not None else parse_rate_limits(
             os.environ.get("MANIM_STUDIO_RATE_LIMITS", ""))
+        if hosted_mode() and "login" not in limits:
+            limits = {**limits, "login": RateLimit(12, 60)}
         self.limiter = _SlidingWindow(limits, clock)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -114,7 +118,7 @@ class HostedControls:
         if not path.startswith("/api/") or method == "OPTIONS":
             await self.app(scope, receive, send)
             return
-        if self.token and path not in _PUBLIC_ROUTES and not self._authorized(scope):
+        if self.token and not hosted_mode() and path not in _PUBLIC_ROUTES and not self._authorized(scope):
             record("admission_rejected", reason="unauthenticated")
             await _reply(send, 401, "Authentication is required.", {"www-authenticate": "Bearer"})
             return

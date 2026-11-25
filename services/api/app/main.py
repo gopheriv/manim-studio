@@ -10,9 +10,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import api_support
+from .account_context import hosted_mode
 from .api_support import animation_engine, render_manager  # noqa: F401  (re-exported for scripts and tests)
+from .browser_sessions import BrowserSessions, public_origin
 from .hosted_controls import HostedControls
-from .routers import ai, catalog, graphs, pipeline, projects, renders, system
+from .routers import ai, catalog, graphs, pipeline, projects, renders, session, system
 from .telemetry import RequestTelemetry
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ def recover_work(stop: threading.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if hosted_mode():
+        public_origin()
     stop = threading.Event()
     recovery = asyncio.create_task(asyncio.to_thread(recover_work, stop))
     try:
@@ -46,6 +50,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 # Inside telemetry so rejections keep a request ID, and inside CORS so browsers can read them.
+app.add_middleware(BrowserSessions)
 app.add_middleware(HostedControls)
 app.add_middleware(
     CORSMiddleware,
@@ -57,5 +62,5 @@ app.add_middleware(
 )
 app.add_middleware(RequestTelemetry)
 
-for module in (system, catalog, ai, pipeline, graphs, projects, renders):
+for module in (system, session, catalog, ai, pipeline, graphs, projects, renders):
     app.include_router(module.router)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import tempfile
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -14,13 +15,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
 from ..api_support import asset_location_is_owned, parse_asset_id, parse_project_id, parse_scene_id, readable_size
+from ..graph_patches import PatchConflict
 from ..schemas import (
     CreateSceneRequest,
     ProjectAsset,
     ProjectDocument,
     SceneDocument,
 )
-from ..storage import delete_project, get_project, list_projects, save_project
+from ..storage import delete_project, edit_project_assets, get_project, list_projects, save_project
 
 router = APIRouter()
 
@@ -34,7 +36,10 @@ def projects() -> list[ProjectDocument]:
 def create_project(project: ProjectDocument) -> ProjectDocument:
     if get_project(project.id) is not None:
         raise HTTPException(status_code=409, detail="A project with this ID already exists")
-    return save_project(project.model_copy(update={"assets": []}))
+    try:
+        return save_project(project.model_copy(update={"assets": []}))
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @router.get("/api/projects/{project_id}", response_model=ProjectDocument)
@@ -68,16 +73,20 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
 @router.delete("/api/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_project(project_id: str) -> Response:
     canonical_id = parse_project_id(project_id)
-    project = get_project(canonical_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    try:
+
+    def remove_assets(project: ProjectDocument) -> None:
         for asset in project.assets:
             if asset_location_is_owned(asset.location, canonical_id, asset.id):
                 api_support.render_manager.artifact_store.delete(asset.location)
+
+    try:
+        removed = delete_project(canonical_id, remove_assets=remove_assets)
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(status_code=502, detail="Could not remove the project's stored assets") from error
-    delete_project(canonical_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Project not found")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -184,6 +193,8 @@ def upload_project_asset(project_id: str, file: UploadFile = File(...)) -> Proje
     max_bytes = int(os.environ.get("MANIM_STUDIO_MAX_ASSET_BYTES", str(100 * 1024 * 1024)))
     temporary_path: Path | None = None
     asset_id = str(uuid4())
+    location: str | None = None
+    store = api_support.render_manager.artifact_store
     try:
         with tempfile.NamedTemporaryFile(prefix="manim-studio-asset-", suffix=Path(filename).suffix, delete=False) as temporary:
             temporary_path = Path(temporary.name)
@@ -193,22 +204,24 @@ def upload_project_asset(project_id: str, file: UploadFile = File(...)) -> Proje
                 if size_bytes > max_bytes:
                     raise HTTPException(status_code=413, detail=f"{filename} is larger than the {readable_size(max_bytes)} upload limit.")
                 temporary.write(chunk)
-        location = api_support.render_manager.artifact_store.persist_file(
-            temporary_path, f"projects/{project.id}/assets/{asset_id}/{filename}", media_type
-        )
+        with edit_project_assets(project.id, size_bytes) as assets:
+            location = store.persist_file(temporary_path, f"projects/{project.id}/assets/{asset_id}/{filename}", media_type)
+            asset = ProjectAsset(id=asset_id, name=filename, mediaType=media_type, location=location, sizeBytes=size_bytes)
+            assets.append(asset)
     except HTTPException:
         raise
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="Project not found") from error
     except Exception as error:
+        if location is not None:
+            with suppress(Exception):
+                store.delete(location)
         raise HTTPException(status_code=502, detail="Artifact storage could not persist the uploaded asset") from error
     finally:
         file.file.close()
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
 
-    asset = ProjectAsset(id=asset_id, name=filename, mediaType=media_type, location=location, sizeBytes=size_bytes)
-    project.assets.append(asset)
-    project.updated_at = datetime.now(UTC)
-    save_project(project)
     return asset
 
 
@@ -250,22 +263,21 @@ def download_project_asset(project_id: str, asset_id: str) -> FileResponse | Str
 
 @router.delete("/api/projects/{project_id}/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project_asset(project_id: str, asset_id: str) -> Response:
-    project = get_project(parse_project_id(project_id))
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project_id = parse_project_id(project_id)
     canonical_asset_id = parse_asset_id(asset_id)
-    asset = next((item for item in project.assets if item.id == canonical_asset_id), None)
-    if asset is None:
-        raise HTTPException(status_code=404, detail="Asset not found")
-    if not asset_location_is_owned(asset.location, project.id, asset.id):
-        raise HTTPException(status_code=404, detail="Asset not found")
     try:
-        api_support.render_manager.artifact_store.delete(asset.location)
+        with edit_project_assets(project_id) as assets:
+            asset = next((item for item in assets if item.id == canonical_asset_id), None)
+            if asset is None or not asset_location_is_owned(asset.location, project_id, asset.id):
+                raise HTTPException(status_code=404, detail="Asset not found")
+            api_support.render_manager.artifact_store.delete(asset.location)
+            assets.remove(asset)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="Project not found") from error
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(status_code=502, detail="Artifact storage could not delete the asset") from error
-    project.assets = [item for item in project.assets if item.id != canonical_asset_id]
-    project.updated_at = datetime.now(UTC)
-    save_project(project)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -178,7 +178,8 @@ def stop_proposal_run(run_id: str, status: StopStatus) -> ProposalRun:
                 ProposalRunRecord.id == run_id, ProposalRunRecord.status.in_((*_ACTIVE, "ready_for_review")),
             ).values(status=status, updated_at=now, result=None))
         run = session.get(ProposalRunRecord, run_id)
-        assert run is not None
+        if run is None:
+            raise HTTPException(status_code=404, detail="Proposal run not found.")
         return _view(run)
 
 

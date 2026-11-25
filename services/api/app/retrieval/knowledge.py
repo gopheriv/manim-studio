@@ -85,6 +85,10 @@ class KnowledgeRecord:
 
 
 def _configured_semantic_adapters() -> tuple[EmbeddingProvider, QdrantVectorStore] | None:
+    from ..account_context import hosted_mode
+
+    if hosted_mode():
+        return None  # Semantic queries would otherwise send unmetered paid embedding requests.
     try:
         embedding_provider = configured_embedding_provider()
         vector_store = configured_vector_store()
@@ -229,8 +233,12 @@ def _example_records() -> list[KnowledgeRecord]:
 
 
 def _saved_component_records() -> list[KnowledgeRecord]:
+    from ..account_context import hosted_mode
     from ..saved_components import list_components
 
+    if hosted_mode():
+        # The shared lexical and vector index may only contain public inputs.
+        return []
     try:
         saved_components = list_components()
     except SQLAlchemyError as error:

@@ -81,6 +81,7 @@ def create_render(
             raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
         if project_id and get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        api_support.require_scene_access(project_id, request.scene_id)
         analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
                                         project_id=request.project_id if final_export else project_id, scene_id=request.scene_id)
         compiled = compile_analysis(analysis, production_export=True) if final_export else compile_analysis(analysis)

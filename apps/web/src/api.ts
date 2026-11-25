@@ -1,6 +1,17 @@
 import type { CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
+export type BrowserSession = { hosted: boolean; account: { id: string; username: string } | null; csrfToken: string | null };
+
+let browserSession: BrowserSession | null = null;
+
+export function setBrowserSession(session: BrowserSession) {
+  browserSession = session;
+}
+
+export function browserAccountId() {
+  return browserSession?.account?.id ?? null;
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly issues: ValidationIssue[], readonly status?: number) {
@@ -14,14 +25,21 @@ function structuredIssues(detail: unknown): ValidationIssue[] {
     && typeof entry.code === 'string' && typeof entry.message === 'string');
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+function fetchApi(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   if (init?.body instanceof FormData) headers.delete('Content-Type');
   else if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  const response = await fetch(path, {
-    ...init,
-    headers,
-  });
+  if (browserSession?.csrfToken && init?.method && !['GET', 'HEAD'].includes(init.method)) {
+    headers.set('X-CSRF-Token', browserSession.csrfToken);
+  }
+  return fetch(path, { ...init, headers, credentials: 'same-origin' });
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetchApi(path, init);
+  if (response.status === 401 && browserSession?.account && !path.startsWith('/api/session')) {
+    window.location.reload();
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { detail?: unknown } | null;
     const detail = Array.isArray(body?.detail)
@@ -34,6 +52,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  session: () => request<BrowserSession>('/api/session'),
+  login: (username: string, password: string) => request<BrowserSession>('/api/session/login', {
+    method: 'POST', body: JSON.stringify({ username, password }),
+  }),
+  logout: () => request<void>('/api/session/logout', { method: 'POST' }),
   health: () => request<{ status: string; databaseReady: boolean; manimCE: string | null; ffmpeg: boolean; latex: boolean; components: number; llmConfigured: boolean; semanticRetrievalConfigured: boolean; llmModel?: string | null; llmModelPreferred?: string | null; llmModelVerified?: boolean | null; reasoningEffort?: string | null }>('/api/health'),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),
@@ -50,7 +73,7 @@ export const api = {
   createScene: (projectId: string, name: string) => request(`/api/projects/${projectId}/scenes`, { method: 'POST', body: JSON.stringify({ name }) }),
   assets: (projectId: string) => request<ProjectAsset[]>(`/api/projects/${projectId}/assets`),
   downloadAsset: async (projectId: string, assetId: string) => {
-    const response = await fetch(`/api/projects/${projectId}/assets/${assetId}`);
+    const response = await fetchApi(`/api/projects/${projectId}/assets/${assetId}`);
     if (!response.ok) throw new Error(`Could not download project asset (${response.status}).`);
     return response.blob();
   },
@@ -66,7 +89,7 @@ export const api = {
   evaluate: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, time: number, signal: AbortSignal) =>
     request<EvaluatedScene>('/api/graphs/evaluate', { method: 'POST', signal, body: JSON.stringify({ graph, timeline, scene, time }) }),
   previewFrame: async (graph: unknown, timeline: unknown, scene: unknown, time: number) => {
-    const response = await fetch('/api/graphs/preview-frame', {
+    const response = await fetchApi('/api/graphs/preview-frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ graph, timeline, scene, time }),

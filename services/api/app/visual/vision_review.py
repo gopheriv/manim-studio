@@ -102,11 +102,13 @@ class VisionArtifactUnavailable(RuntimeError):
 
 
 def vision_settings() -> tuple[VisionProviderName, str] | None:
+    from ..account_context import hosted_mode
+
     model = os.environ.get("MANIM_STUDIO_VISION_MODEL", "").strip()
     provider = os.environ.get("MANIM_STUDIO_VISION_PROVIDER", "openai").strip().lower()
     if model and provider == "openai" and os.environ.get("OPENAI_API_KEY", "").strip():
         return "openai", model
-    if model and provider == "ollama":
+    if model and provider == "ollama" and not hosted_mode():
         return "ollama", model
     return None
 

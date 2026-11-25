@@ -39,6 +39,7 @@ router = APIRouter()
 
 @router.post("/api/graph-patches/apply", response_model=GraphPatchResult)
 def apply_patch_to_scene(request: PatchApplication) -> GraphPatchResult:
+    api_support.require_scene_access(request.project_id, request.scene_id)
     try:
         verify_patch_evidence(request)
         result = apply_graph_patch(request)
@@ -91,12 +92,14 @@ def validate(request: GraphRequest) -> ValidationResult:
 
 @router.post("/api/graphs/compile", response_model=CompileResult)
 def compile_scene(request: SceneCompileRequest) -> CompileResult:
+    api_support.require_scene_access(request.project_id, request.scene_id)
     return animation_engine.compile(request.graph, request.timeline, request.scene,
                                     project_id=request.project_id, scene_id=request.scene_id)
 
 
 @router.post("/api/graphs/ir", response_model=IRMigrationResponse)
 def migrate_scene(request: IRMigrationRequest) -> IRMigrationResponse:
+    api_support.require_scene_access(request.project_id, request.scene_id)
     analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
                                     project_id=request.project_id, scene_id=request.scene_id)
     if analysis.ir is None:

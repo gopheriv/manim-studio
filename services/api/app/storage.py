@@ -4,12 +4,16 @@ import json
 import os
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
+from .account_context import account_id, hosted_mode
+from .account_quotas import ensure_storage_space, lock_account
 from .db import database_url, session_scope
 from .graph_patches import (
     CommitScenePatch,
@@ -38,7 +42,9 @@ def projects_dir() -> Path:
     return data_root() / "projects"
 
 
-def _import_legacy_projects() -> None:
+def import_legacy_projects(*, administrator: bool = False) -> None:
+    if hosted_mode() and not administrator:
+        return
     key = str(database_url())
     with _legacy_lock:
         if key in _legacy_imported:
@@ -108,17 +114,24 @@ def _canonical_project(project: ProjectDocument) -> ProjectDocument:
 
 
 def save_project(project: ProjectDocument) -> ProjectDocument:
-    _import_legacy_projects()
+    import_legacy_projects()
     with session_scope() as session:
+        owner = account_id.get()
+        if owner is not None:
+            lock_account(session, owner)
         record = session.get(ProjectRecord, project.id)
         if record is None:
             project = _canonical_project(project)
             session.add(_project_record(project))
+            try:
+                session.flush()
+            except IntegrityError as error:
+                raise PatchConflict("That project ID cannot be used. Create a new project and retry.") from error
         else:
             stored = ProjectDocument.model_validate(record.document)
             inherited: dict[str, object] = {}
             for field_name in ("scenes", "active_scene_id", "assets", "source_version"):
-                if field_name not in project.model_fields_set:
+                if field_name not in project.model_fields_set or (owner is not None and field_name == "assets"):
                     inherited[field_name] = getattr(stored, field_name)
             if inherited:
                 project = project.model_copy(update=inherited)
@@ -130,15 +143,33 @@ def save_project(project: ProjectDocument) -> ProjectDocument:
     return project
 
 
+@contextmanager
+def edit_project_assets(project_id: str, additional_bytes: int = 0):
+    """Serialize asset quota and changes to the project document in one unit of work."""
+    with session_scope() as session:
+        if owner := account_id.get():
+            if additional_bytes:
+                ensure_storage_space(session, owner, additional_bytes)
+            else:
+                lock_account(session, owner)
+        record = session.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id).with_for_update())
+        if record is None:
+            raise LookupError("Project not found")
+        project = ProjectDocument.model_validate(record.document)
+        yield project.assets
+        record.updated_at = datetime.now(UTC)
+        record.document = project.model_copy(update={"updated_at": record.updated_at}).model_dump(mode="json", by_alias=True)
+
+
 def get_project(project_id: str) -> ProjectDocument | None:
-    _import_legacy_projects()
+    import_legacy_projects()
     with session_scope() as session:
         record = session.get(ProjectRecord, project_id)
         return _canonical_project(ProjectDocument.model_validate(record.document)) if record else None
 
 
 def list_projects() -> list[ProjectDocument]:
-    _import_legacy_projects()
+    import_legacy_projects()
     with session_scope() as session:
         records = session.scalars(select(ProjectRecord).order_by(ProjectRecord.updated_at.desc())).all()
         return [_canonical_project(ProjectDocument.model_validate(record.document)) for record in records]
@@ -147,7 +178,7 @@ def list_projects() -> list[ProjectDocument]:
 def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch, *,
                        verify: Callable[[PatchApplication], None] | None = None) -> CommittedScenePatch:
     """Atomically update the saved scene and append its approved revision."""
-    _import_legacy_projects()
+    import_legacy_projects()
     with session_scope() as session:
         record = session.get(ProjectRecord, project_id)
         if record is None:
@@ -201,7 +232,7 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
 
 
 def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatchRevision]:
-    _import_legacy_projects()
+    import_legacy_projects()
     with session_scope() as session:
         record = session.get(ProjectRecord, project_id)
         if record is None:
@@ -217,12 +248,16 @@ def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatc
                                    patch=row.patch, scene=row.scene_document) for row in rows]
 
 
-def delete_project(project_id: str) -> bool:
-    _import_legacy_projects()
+def delete_project(project_id: str, *, remove_assets: Callable[[ProjectDocument], None] | None = None) -> bool:
+    import_legacy_projects()
     with session_scope() as session:
-        record = session.get(ProjectRecord, project_id)
+        if owner := account_id.get():
+            lock_account(session, owner)
+        record = session.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id).with_for_update())
         if record is None:
             return False
+        if remove_assets is not None:
+            remove_assets(ProjectDocument.model_validate(record.document))
         session.delete(record)
     return True
 

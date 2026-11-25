@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { Activity, AlertCircle, ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, CircleHelp, ClipboardPaste, Clock3, Code2, Copy, FilePlus2, FolderOpen, Gauge, History as HistoryIcon, LoaderCircle, Pencil, Play, Plus, Redo2, Save, Search, Shapes, Sparkles, Terminal, Trash2, Undo2, Video, X } from 'lucide-react';
 import { api, ApiError } from './api';
@@ -38,7 +38,7 @@ type DockTab = typeof DOCK_TABS[number];
 type ParabolaLesson = { projectId: string; shiftNodeId: string; baselineShiftY: number; step: 'select-shift' | 'change-shift' | 'preview' | 'export' | 'complete' };
 type DiagnosticFocus = { identity: SceneRevisionIdentity; issue: ValidationIssue };
 
-function StudioWorkspace() {
+function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const { screenToFlowPosition, getNode, setCenter, fitView } = useReactFlow();
   const flowCanvasRef = useRef<HTMLDivElement | null>(null);
   const componentsQuery = useStudioQueryComponents();
@@ -1524,6 +1524,7 @@ function StudioWorkspace() {
           <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project"><ArrowUpFromLine size={15} /><span className="top-action-label secondary">Import</span></button>
           <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(event) => void importProject(event)} />
           <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save'}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
+          {sessionControl}
           <span className="top-separator" />
           <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile'}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
           <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span></button>
@@ -1684,6 +1685,8 @@ function StudioWorkspace() {
   );
 }
 
-function App() { return <ReactFlowProvider><StudioWorkspace /></ReactFlowProvider>; }
+function App({ sessionControl }: { sessionControl?: ReactNode }) {
+  return <ReactFlowProvider><StudioWorkspace sessionControl={sessionControl} /></ReactFlowProvider>;
+}
 
 export default App;

@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import model_gateway
+from .account_context import account_id, hosted_mode
+from .account_quotas import reserve_ai_call, settle_ai_call
 from .proposal_runs import (
     exhaust_model_budget_if_spent,
     model_input_count_required,
@@ -454,9 +456,10 @@ class OpenAIResponsesProvider:
     def _request_json(self, request_body: dict[str, Any]) -> dict[str, Any]:
         repair = request_body["text"]["format"]["name"] == "manim_repair_edits"
         input_count = None
-        if model_input_count_required():
+        if account_id.get() is not None or model_input_count_required():
             proposal_checkpoint("repairing" if repair else "proposing")
             count_body = {key: request_body[key] for key in ("model", "input", "text")}
+            reserve_ai_call(request_body["model"], 0, 0)
             count = self._post_json("responses/input_tokens", count_body).get("input_tokens")
             if type(count) is not int or count < 0:
                 raise ProviderUnavailable("The model endpoint did not return a valid input-token count.")
@@ -468,6 +471,7 @@ class OpenAIResponsesProvider:
         body = {**request_body, "max_output_tokens": max_output}
         if reasoning:
             body["reasoning"] = reasoning
+        reservation = reserve_ai_call(request_body["model"], input_count or 0, max_output)
         try:
             payload = self._post_json("responses", body)
         except ProviderHTTPError as error:
@@ -476,8 +480,10 @@ class OpenAIResponsesProvider:
                 raise
             model_gateway.mark_reasoning_rejected(request_body["model"])
             body.pop("reasoning")
+            reservation = reserve_ai_call(request_body["model"], input_count or 0, max_output)
             payload = self._post_json("responses", body)
         usage = payload.get("usage")
+        settle_ai_call(reservation, request_body["model"], usage)
         if isinstance(usage, dict):
             model_usage("openai", usage.get("input_tokens"), usage.get("output_tokens"))
             record_model_usage(max_output, usage.get("input_tokens"), usage.get("output_tokens"), reserved_input=input_count)
@@ -781,6 +787,8 @@ class OllamaProvider(OpenAIResponsesProvider):
 
 def configured_provider() -> GraphGenerationProvider:
     provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    if hosted_mode() and provider != "openai":
+        raise ProviderUnavailable("Hosted AI requires the OpenAI API and configured account billing rates.")
     if provider == "openai":
         return OpenAIResponsesProvider()
     if provider == "codex":

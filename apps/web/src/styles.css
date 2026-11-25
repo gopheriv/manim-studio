@@ -27,6 +27,35 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; min-width: 1050px; overflow: hidden; }
 body { background: var(--bg); }
+
+.session-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--text);
+}
+
+.session-form {
+  display: grid;
+  gap: 18px;
+  width: min(100%, 360px);
+  padding: 24px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 10px;
+}
+
+.session-form h1 { font-size: 20px; margin: 0; }
+.session-form label { display: grid; gap: 7px; }
+.session-form input {
+  padding: 9px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.session-form button { justify-self: start; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .55; }
