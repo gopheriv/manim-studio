@@ -4,7 +4,7 @@ Manim Studio is a mathematical animation workspace built around Manim Community 
 
 ## Current implementation
 
-- React + TypeScript + Vite editor with a React Flow canvas and **323 built-in operations** for ManimCE 0.21.0. Browse by category or subcategory, search by teaching intent, and connect typed inputs for axes, equations, trackers, and quantities with units. Inspect parameters, edit the timeline, preview a frame, and export Python or MP4. The editor includes recoverable drafts, render history, local save/open, undo/redo, and a reusable graph library.
+- React + TypeScript + Vite editor with a React Flow canvas and **327 blocks (326 distinct operations)** for ManimCE 0.21.0. Browse by category or subcategory, search by teaching intent, and connect typed inputs for axes, equations, trackers, and quantities with units. Inspect parameters, edit the timeline, preview a frame, and export Python or MP4. The editor includes recoverable drafts, render history, local save/open, undo/redo, and a reusable graph library.
 - The Examples picker opens 20 editable lessons, including a verified matrix inverse and cubic derivative, overlapping motion and color changes, matching equation terms, a moving secant, a grid shear, vector projection, a histogram, breadth-first traversal, a camera orbit, staggered reveals, a traced point, and a force diagram. The guided parabola lesson walks through an edit, preview, and MP4 export.
 - Verification blocks check symbolic claims under explicit assumptions, exact matrix results with fractional entries, authored point placement, and constant-force relationships with typed SI inputs. The Code panel links findings and exact counterexamples to their blocks. Disproved claims block preview and export.
 - Fast geometry previews evaluate supported shapes, transforms, fades, trackers, functions, and analytic motion at the timeline playhead. Select Fast geometry in the preview mode menu to scrub an approximate canvas preview. Effects that need Manim show a fallback message, and Preview frame captures the actual rendered scene.
@@ -106,6 +106,8 @@ With Docker Compose installed, run `docker compose up --build` and open <http://
 On a Linux Docker daemon with Compose 2.24.4 or later, run `python3 services/api/scripts/verify_compose_rendering.py` to exercise render recovery. The script creates a disposable Compose project on a loopback port, restarts Redis with a queued render, interrupts a Celery prefork child, and verifies both downloaded MP4s. It removes that test project's containers and volumes on exit. The Linux CI job runs the same command.
 
 ## Configuration
+
+For invite-only hosting with browser accounts and per-job containers, use the [hosted beta deployment guide](docs/HOSTED_BETA.md).
 
 Copy `.env.example` to `.env` for local overrides. The API reads:
 

@@ -240,7 +240,36 @@ def _area(bounds: Bounds) -> float:
     return max(bounds[2] - bounds[0], 1e-6) * max(bounds[3] - bounds[1], 1e-6)
 
 
-def run_twin(ir: AnimationSceneIR) -> TwinReport:
+@dataclass
+class _Simulation:
+    objects: dict[str, _Object]
+    windows: list[_Window]
+    duration: float
+    gaps: list[TwinGap]
+    morph_targets: set[str | None]
+
+
+@dataclass(frozen=True)
+class FrameObject:
+    """A block the twin shows at one time, with its estimated bounds in scene units."""
+    node_id: str
+    kind: str
+    text: bool
+    bounds: Bounds
+
+
+def frame_objects(ir: AnimationSceneIR, times: list[float]) -> tuple[dict[float, list[FrameObject]], list[str], tuple[float, float]]:
+    """The blocks the twin shows at each time, the visual blocks it cannot place (gaps), and the frame size in scene units."""
+    simulation = _simulate(ir)
+    visible = {time: [FrameObject(obj.node_id, obj.kind, obj.text, obj.bounds_at(time))
+                      for obj in simulation.objects.values() if obj.visible_at(time)] for time in times}
+    behaviors = {node.id: node.behavior for node in ir.nodes}
+    unplaced = [gap.node_id for gap in simulation.gaps if behaviors.get(gap.node_id) == "object"]
+    return visible, list(dict.fromkeys(unplaced)), _frame(ir)
+
+
+def _simulate(ir: AnimationSceneIR) -> _Simulation:
+    """Every block the twin can estimate, with its visibility window and motions."""
     kinds = {node.id: COMPONENT_BY_ID[node.component_id]["kind"] for node in ir.nodes}
     names = {node.id: COMPONENT_BY_ID[node.component_id]["name"] for node in ir.nodes}
     params = {node.id: dict(node.parameters) for node in ir.nodes}
@@ -370,7 +399,14 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
         if node_id in objects and not place(node_id):
             del objects[node_id]
             gaps.append(TwinGap(nodeId=node_id, reason=f"{names[node_id]}: its anchor needs a rendered frame."))
+    # A Transform target is never added itself: the source takes its shape, so its content is still shown.
+    morph_targets = {source(window.node_id, "target") for window in windows if window.kind in TRANSFORMS}
+    return _Simulation(objects, windows, duration, gaps, morph_targets)
 
+
+def run_twin(ir: AnimationSceneIR) -> TwinReport:
+    simulation = _simulate(ir)
+    objects, windows, duration, gaps = simulation.objects, simulation.windows, simulation.duration, simulation.gaps
     frame_width, frame_height = _frame(ir)
     half_w, half_h = frame_width / 2, frame_height / 2
     times = sorted({round(min(duration, step * QUANTUM_SECONDS), 4) for step in range(int(duration / QUANTUM_SECONDS) + 2)}
@@ -431,10 +467,8 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
                 if _overlap(first_bounds, bounds) > 0.5 * _area(first_bounds):
                     report("twin.overlap", "warning", time, first.node_id, f"{first.name} sits on top of {obj.name} at {time:.2f}s.",
                            "Move the label beside the object it describes.", related=obj.node_id, bounds=first_bounds)
-    # A Transform target is never added itself: the source takes its shape, so its content is still shown.
-    morph_targets = {source(window.node_id, "target") for window in windows if window.kind in TRANSFORMS}
     for obj in objects.values():
-        if obj.appear is None and obj.node_id not in morph_targets:
+        if obj.appear is None and obj.node_id not in simulation.morph_targets:
             report("twin.never_visible", "warning", 0.0, obj.node_id, f"{obj.name} is never shown.",
                    "Animate it (for example Create or Write) or remove it.")
     ordered = sorted(findings.values(), key=lambda item: (item.severity != "error", item.time, item.code))
@@ -443,7 +477,7 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
                       estimatedNodes=len(objects), findings=ordered, gaps=gaps)
 
 
-def auto_fix(scene: GraphRequest, report: TwinReport) -> tuple[GraphRequest, list[str]]:
+def auto_fix(scene: GraphRequest, report: TwinReport, *, protected: set[str] | None = None) -> tuple[GraphRequest, list[str]]:
     """Deterministic fixes for positioned blocks: pull clipped/off-screen items inside and separate overlapping labels."""
     nodes = {node.id: node for node in scene.graph.nodes}
     half_w, half_h = report.frame_width / 2 - 0.3, report.frame_height / 2 - 0.3
@@ -451,7 +485,7 @@ def auto_fix(scene: GraphRequest, report: TwinReport) -> tuple[GraphRequest, lis
     changes: list[str] = []
     for finding in report.findings:
         node = nodes.get(finding.node_id or "")
-        if node is None or finding.bounds is None or finding.severity != "error":
+        if node is None or (protected and node.id in protected) or finding.bounds is None or finding.severity != "error":
             continue
         p = {**node.parameters, **updates.get(node.id, {})}
         if not {"x", "y"} <= set(COMPONENT_BY_ID[node.component_id]["parameters"]):

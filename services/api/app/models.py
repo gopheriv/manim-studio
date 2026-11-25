@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -11,7 +11,46 @@ class Base(DeclarativeBase):
     pass
 
 
-class ProjectRecord(Base):
+class AccountRecord(Base):
+    __tablename__ = "accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    password_hash: Mapped[str] = mapped_column(String(160), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class BrowserSessionRecord(Base):
+    __tablename__ = "browser_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class DailyUsageRecord(Base):
+    __tablename__ = "account_daily_usage"
+
+    account_id: Mapped[str] = mapped_column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    ai_calls: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    reserved_microusd: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class RenderSlotRecord(Base):
+    __tablename__ = "account_render_slots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(36), ForeignKey("accounts.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class OwnedRecord:
+    owner_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("accounts.id"), index=True)
+
+
+class ProjectRecord(OwnedRecord, Base):
     __tablename__ = "projects"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -22,7 +61,7 @@ class ProjectRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
-class ProjectRevisionRecord(Base):
+class ProjectRevisionRecord(OwnedRecord, Base):
     __tablename__ = "project_revisions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -40,7 +79,7 @@ Index("ix_project_revisions_scene_time", ProjectRevisionRecord.project_id, Proje
       ProjectRevisionRecord.applied_at)
 
 
-class RenderJobRecord(Base):
+class RenderJobRecord(OwnedRecord, Base):
     __tablename__ = "render_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -70,7 +109,7 @@ class RenderSubmissionRecord(Base):
     job_id: Mapped[str] = mapped_column(String(36), ForeignKey("render_jobs.id", ondelete="CASCADE"), nullable=False, unique=True)
 
 
-class ProposalRunRecord(Base):
+class ProposalRunRecord(OwnedRecord, Base):
     __tablename__ = "proposal_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -83,7 +122,7 @@ class ProposalRunRecord(Base):
     failure_status: Mapped[int | None]
 
 
-class SavedComponentRecord(Base):
+class SavedComponentRecord(OwnedRecord, Base):
     __tablename__ = "saved_components"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

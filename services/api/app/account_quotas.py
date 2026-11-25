@@ -1,0 +1,148 @@
+"""Durable quota decisions serialized by account, shared by API and render workers."""
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session
+
+from .account_context import account_id
+from .db import session_scope
+from .models import AccountRecord, DailyUsageRecord, ProjectRecord, RenderJobRecord, RenderSlotRecord
+
+
+class RenderAccountBusy(Exception):
+    pass
+
+
+def _limit(name: str, default: int) -> int:
+    value = int(os.environ.get(f"MANIM_STUDIO_ACCOUNT_{name}", str(default)))
+    if value <= 0:
+        raise ValueError(f"MANIM_STUDIO_ACCOUNT_{name} must be positive.")
+    return value
+
+
+def lock_account(session: Session, owner: str) -> None:
+    # An UPDATE locks the account row on PostgreSQL and starts a write transaction on SQLite.
+    changed = session.execute(update(AccountRecord).where(AccountRecord.id == owner, AccountRecord.disabled.is_(False))
+                              .values(disabled=False)).rowcount
+    if changed != 1:
+        raise HTTPException(403, "This account is disabled.")
+
+
+def _render_count(session: Session, owner: str, status: str) -> int:
+    query = select(func.count()).select_from(RenderJobRecord).where(
+        RenderJobRecord.owner_id == owner, RenderJobRecord.status == status,
+    )
+    return session.scalar(query) or 0
+
+
+def admit_queued_render(session: Session, owner: str) -> None:
+    lock_account(session, owner)
+    limit = _limit("QUEUED_RENDERS", 4)
+    if _render_count(session, owner, "queued") >= limit:
+        raise HTTPException(429, f"Your queue already has {limit} renders. Wait or cancel a render, then try again.")
+
+
+def reserve_render_slot(session: Session, owner: str, lease_id: str, timeout: int) -> None:
+    lock_account(session, owner)
+    now = datetime.now(UTC)
+    session.execute(delete(RenderSlotRecord).where(RenderSlotRecord.account_id == owner, RenderSlotRecord.expires_at <= now))
+    active = session.scalar(select(func.count()).select_from(RenderSlotRecord).where(
+        RenderSlotRecord.account_id == owner, RenderSlotRecord.id != lease_id,
+    )) or 0
+    if active >= _limit("ACTIVE_RENDERS", 1):
+        raise RenderAccountBusy
+    expiry = now + timedelta(seconds=4 * timeout + 60)
+    lease = session.get(RenderSlotRecord, lease_id)
+    if lease is None:
+        session.add(RenderSlotRecord(id=lease_id, account_id=owner, expires_at=expiry))
+    else:
+        lease.expires_at = expiry
+
+
+def release_render_slot(lease_id: str) -> None:
+    with session_scope() as session:
+        session.execute(delete(RenderSlotRecord).where(RenderSlotRecord.id == lease_id))
+
+
+@contextmanager
+def preview_slot(timeout: int) -> Iterator[None]:
+    owner = account_id.get()
+    if owner is None:
+        yield
+        return
+    lease_id = str(uuid4())
+    with session_scope() as session:
+        try:
+            reserve_render_slot(session, owner, lease_id, timeout)
+        except RenderAccountBusy as error:
+            raise HTTPException(429, "Your render slots are busy. Wait for a render to finish or cancel one.") from error
+    try:
+        yield
+    finally:
+        release_render_slot(lease_id)
+
+
+def ensure_storage_space(session: Session, owner: str, additional_bytes: int) -> None:
+    lock_account(session, owner)
+    assets = session.scalars(select(ProjectRecord.document).where(ProjectRecord.owner_id == owner))
+    assets_size = sum(asset.get("sizeBytes", 0) for project in assets for asset in project.get("assets", []))
+    renders = session.scalars(select(RenderJobRecord.request_data["manifest"]["verification"]["sizeBytes"].as_integer()).where(
+        RenderJobRecord.owner_id == owner, RenderJobRecord.artifact_path.is_not(None),
+    ))
+    if assets_size + sum(size or 0 for size in renders) + additional_bytes > _limit("STORAGE_BYTES", 2 * 1024 ** 3):
+        raise HTTPException(429, "Your account storage is full. Remove stored assets or ask the operator for more space.")
+
+
+def _price(model: str, input_tokens: int, output_tokens: int) -> int:
+    if model != os.environ.get("MANIM_STUDIO_ACCOUNT_BILLING_MODEL"):
+        raise HTTPException(503, "AI billing is unavailable for the selected model. Contact the operator.")
+    try:
+        rates = [Decimal(os.environ[f"MANIM_STUDIO_MODEL_{kind}_USD_PER_MILLION"]) for kind in ("INPUT", "OUTPUT")]
+        if not all(rate.is_finite() and rate > 0 for rate in rates):
+            raise ValueError
+    except (KeyError, ValueError, InvalidOperation) as error:
+        raise HTTPException(503, "The operator must configure hosted AI billing rates.") from error
+    return int((rates[0] * input_tokens + rates[1] * output_tokens).to_integral_value(rounding=ROUND_CEILING))
+
+
+def reserve_ai_call(model: str, input_tokens: int, output_tokens: int) -> tuple[date, int] | None:
+    owner = account_id.get()
+    if owner is None:
+        return None
+    estimated = _price(model, input_tokens, output_tokens)
+    day = datetime.now(UTC).date()
+    with session_scope() as session:
+        lock_account(session, owner)
+        usage = session.get(DailyUsageRecord, (owner, day))
+        if usage is None:
+            usage = DailyUsageRecord(account_id=owner, day=day, ai_calls=0, reserved_microusd=0)
+            session.add(usage)
+        if usage.ai_calls >= _limit("AI_CALLS_PER_DAY", 100):
+            raise HTTPException(429, "You have reached your daily AI request limit. Try again after midnight UTC.")
+        if usage.reserved_microusd + estimated > _limit("AI_MICROUSD_PER_DAY", 1_000_000):
+            raise HTTPException(429, "This call would exceed your daily AI budget. Use a smaller request or try tomorrow.")
+        usage.ai_calls += 1
+        usage.reserved_microusd += estimated
+    return day, estimated
+
+
+def settle_ai_call(reservation: tuple[date, int] | None, model: str, usage: object) -> None:
+    owner = account_id.get()
+    if owner is None or reservation is None or not isinstance(usage, dict):
+        return  # Keep the conservative spend charge when the provider has not reported usage.
+    tokens = (usage.get("input_tokens"), usage.get("output_tokens"))
+    if any(type(value) is not int or value < 0 for value in tokens):
+        return
+    day, estimated = reservation
+    actual = _price(model, *tokens)
+    with session_scope() as session:
+        session.execute(update(DailyUsageRecord).where(DailyUsageRecord.account_id == owner, DailyUsageRecord.day == day)
+                        .values(reserved_microusd=DailyUsageRecord.reserved_microusd + actual - estimated))

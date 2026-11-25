@@ -11,9 +11,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from .account_context import account_id
 from .engine import get_engine
 from .rendering import RenderManager
-from .storage import data_root
+from .storage import data_root, get_project
 
 render_manager = RenderManager()
 # AI pipeline runs (storyboard -> render -> review) run off the request thread; each holds one render at a time.
@@ -62,6 +63,16 @@ def parse_saved_component_id(value: str) -> str:
         return str(UUID(value))
     except ValueError as error:
         raise HTTPException(status_code=404, detail="Saved component not found") from error
+
+
+def require_scene_access(project_id: str | None, scene_id: str | None) -> None:
+    if account_id.get() is None or project_id in {None, "unsaved"} or project_id.startswith("new:"):
+        return  # The caller supplied the entire unsaved draft and no stored project is referenced.
+    project = get_project(parse_project_id(project_id))
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if scene_id is not None and not any(scene.id == scene_id for scene in project.scenes):
+        raise HTTPException(status_code=404, detail="Scene not found")
 
 
 def asset_location_is_owned(location: str, project_id: str, asset_id: str) -> bool:

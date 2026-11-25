@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import logging
 import os
 import threading
+from contextvars import copy_context
+from functools import partial
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -14,12 +17,17 @@ from .. import api_support, model_gateway
 from ..ai import GraphGenerationProvider, ProviderUnavailable, configured_provider, llm_is_configured
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchApplication, PatchConflict, apply_graph_patch, propose_patch
 from ..pipeline.orchestrator import Pipeline, PipelineOutcome, PipelineRequest, PipelineTools
+from ..process_lock import cache_lock
 from ..proposal_runs import (
     ProposalRun,
     count_active_runs,
     create_proposal_run,
+    current_proposal_run_id,
     fail_proposal_run,
     finish_proposal_run,
+    interrupt_pipeline_run,
+    interrupted_pipeline_candidates,
+    owned_render_ids,
     pipeline_checkpoint,
     proposal_checkpoint,
     read_proposal_run,
@@ -28,6 +36,7 @@ from ..proposal_runs import (
 from ..rendering import RenderQueueUnavailable, job_response
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import GraphRequest, RenderJobResponse, ValidationIssue
+from ..storage import data_root
 from ..visual.repair import VisualRepairRequest, propose_visual_repair
 from ..visual.vision_review import VisionReviewRequest, run_review, vision_settings
 from . import ai as ai_routes
@@ -44,6 +53,24 @@ def _positive_int(name: str, default: int) -> int:
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def _pipeline_lease(run_id: str):
+    key = hashlib.sha256(run_id.encode("ascii")).hexdigest()
+    return cache_lock(data_root() / "pipeline", key, 0)
+
+
+def recover_interrupted_runs() -> None:
+    """Fail work left behind by another API process before recovering the render queue."""
+    for run_id in interrupted_pipeline_candidates():
+        with _pipeline_lease(run_id) as orphaned:
+            if not orphaned:
+                continue
+            interrupt_pipeline_run(run_id)
+            run = read_proposal_run(run_id)
+            if run is not None and run.status in {"failed", "cancelled", "superseded", "budget_exhausted"}:
+                for job_id in owned_render_ids(run):
+                    api_support.render_manager.cancel(job_id)
 
 
 def pipeline_vision_settings() -> tuple[str, str] | None:
@@ -79,7 +106,7 @@ def build_tools(request: PipelineRequest, provider: GraphGenerationProvider) -> 
                 revision=compiled.ir_digest, scene_name="AI pipeline preview", source_map=compiled.source_map,
                 ir_digest=compiled.ir_digest, compiler=compiled.compiler_version,
                 profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-                scene_ir=analysis.ir)
+                scene_ir=analysis.ir, pipeline_run_id=current_proposal_run_id())
         except RenderQueueUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         return job.id
@@ -130,6 +157,7 @@ def execute_pipeline(run_id: str, request: PipelineRequest) -> None:
     """Run a pipeline whose run record already exists (created by the start endpoint before dispatch)."""
     try:
         with track_proposal_run(run_id, request, mode="pipeline", create=False):
+            proposal_checkpoint("storyboarding")
             if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai":
                 model_gateway.resolve_openai_model()
             try:
@@ -166,11 +194,12 @@ def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
     Idempotent per ``runId``: the run is recorded before it is dispatched, so a retried start returns the same run.
     The number of active runs is capped, which also bounds the executor's queue.
     """
+    api_support.require_scene_access(request.project_id, request.scene_id)
     if not llm_is_configured():
         raise HTTPException(status_code=503,
                             detail="Configure an LLM provider (OPENAI_API_KEY, the Codex CLI, or Ollama) to create animations.")
     run_id = str(request.run_id or uuid4())
-    with _start_lock:
+    with _start_lock, contextlib.ExitStack() as lease:
         existing = read_proposal_run(run_id)
         if existing is not None:
             if existing.mode != "pipeline":
@@ -180,13 +209,24 @@ def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
         if count_active_runs("pipeline") >= limit:
             raise HTTPException(status_code=429, detail=(
                 f"{limit} animations are already being created. Wait for one to finish or stop it, then try again."))
+        if not lease.enter_context(_pipeline_lease(run_id)):
+            raise HTTPException(status_code=503, detail="This run is being started. Retry with the same run ID.")
+        # Another server could have completed this ID after the first lookup and before we acquired its lease.
+        existing = read_proposal_run(run_id)
+        if existing is not None:
+            if existing.mode != "pipeline":
+                raise HTTPException(status_code=409, detail="This run ID belongs to another kind of AI run.")
+            return existing
         run = create_proposal_run(run_id, request, mode="pipeline",
                                   timeout_seconds=_positive_int("MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS", 1800))
-    try:
-        api_support.pipeline_executor.submit(execute_pipeline, run_id, request)
-    except RuntimeError as error:  # the executor is shutting down
-        fail_proposal_run(run_id, 503)
-        raise HTTPException(status_code=503, detail="The AI pipeline is shutting down. Try again shortly.") from error
+        try:
+            run_in_account = partial(copy_context().run, execute_pipeline)
+            future = api_support.pipeline_executor.submit(run_in_account, run_id, request)
+        except RuntimeError as error:  # the executor is shutting down
+            fail_proposal_run(run_id, 503)
+            raise HTTPException(status_code=503, detail="The AI pipeline is shutting down. Try again shortly.") from error
+        worker_lease = lease.pop_all()
+        future.add_done_callback(lambda _: worker_lease.close())
     return run
 
 

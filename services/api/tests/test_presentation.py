@@ -62,9 +62,11 @@ def test_verify_expression_conditions_replace_the_hardcoded_inspector_rules():
     parameters = COMPONENT_BY_ID["control.verify_expression"]["presentation"]["parameters"]
     assert parameters["expression"]["visibleWhen"] == {"inputConnected": "function", "is": False}
     assert parameters["interval"]["visibleWhen"] == {"parameter": "restrict_interval", "equals": [True]}
-    assert parameters["point"]["visibleWhen"] == {"parameter": "operation", "equals": ["limit"]}
+    assert parameters["point"]["visibleWhen"] == {"parameter": "operation", "equals": ["limit", "derivative_at"]}
     assert parameters["direction"]["visibleWhen"] == {"parameter": "operation", "equals": ["limit"]}
-    assert set(parameters["operation"]["optionLabels"]) == {"equivalent", "derivative", "antiderivative", "limit"}
+    assert set(parameters["operation"]["optionLabels"]) == {
+        "equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit",
+    }
 
 
 def test_ports_say_what_they_accept():

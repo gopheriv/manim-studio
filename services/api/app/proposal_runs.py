@@ -11,14 +11,14 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import model_gateway
 from .db import session_scope
 from .graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, PatchConflict, editor_revision
-from .models import ProposalRunRecord
+from .models import ProposalRunRecord, RenderJobRecord
 from .schemas import RenderJobResponse, StrictModel
 
 PipelinePhase = Literal["storyboarding", "lowering", "simulating", "rendering_preview", "inspecting"]
@@ -107,6 +107,62 @@ def read_proposal_run(run_id: str) -> ProposalRun | None:
         return _view(run) if run is not None else None
 
 
+def interrupted_pipeline_candidates() -> list[str]:
+    """Runs whose owner must be checked, including stopped runs with an unfinished owned render."""
+    unfinished = select(RenderJobRecord.request_data["pipelineRunId"].as_string()).where(
+        RenderJobRecord.status.in_(("queued", "running")),
+    )
+    with session_scope() as session:
+        return list(session.scalars(select(ProposalRunRecord.id).where(
+            ProposalRunRecord.context["mode"].as_string() == "pipeline",
+            ProposalRunRecord.status.in_(_ACTIVE)
+            | (ProposalRunRecord.status.in_(("cancelled", "superseded", "budget_exhausted", "failed"))
+               & ProposalRunRecord.id.in_(unfinished)),
+        )))
+
+
+def owned_render_ids(run: ProposalRun) -> list[str]:
+    with session_scope() as session:
+        durable_ids = session.scalars(select(RenderJobRecord.id).where(
+            RenderJobRecord.request_data["pipelineRunId"].as_string() == run.id,
+            RenderJobRecord.status.in_(("queued", "running")),
+        )).all()
+    return list(dict.fromkeys(job_id for job_id in (
+        *durable_ids, *(run.pipeline or {}).get("renders", []), run.candidate_render_job_id,
+    ) if job_id))
+
+
+def active_pipeline_render_owner(session: Session, run_id: str) -> None:
+    """Serialize an owned render's submission with Stop and timeout before the job can be dispatched."""
+    now = _now()
+    changed = session.execute(update(ProposalRunRecord).where(
+        ProposalRunRecord.id == run_id,
+        ProposalRunRecord.status.in_(_ACTIVE),
+        ProposalRunRecord.expires_at > now,
+    ).values(updated_at=now))
+    if changed.rowcount != 1:
+        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+
+
+def current_proposal_run_id() -> str | None:
+    return _run_id.get()
+
+
+def interrupt_pipeline_run(run_id: str) -> None:
+    with session_scope() as session:
+        run = session.get(ProposalRunRecord, run_id)
+        if run is None or run.status not in _ACTIVE:
+            return
+        context = {**run.context, "pipeline": {
+            "stage": "storyboarding", "log": [], "autoFixes": [], "repairs": [], "beats": [],
+            **(run.context.get("pipeline") or {}),
+            "error": "The API stopped before this run was finished. Start a new run to try again.",
+        }}
+        session.execute(update(ProposalRunRecord).where(
+            ProposalRunRecord.id == run_id, ProposalRunRecord.status.in_(_ACTIVE),
+        ).values(status="failed", result=None, failure_status=503, updated_at=_now(), context=context))
+
+
 def stop_proposal_run(run_id: str, status: StopStatus) -> ProposalRun:
     now = _now()
     # A stop may arrive before the proposal POST. Reserve its ID so the
@@ -122,7 +178,8 @@ def stop_proposal_run(run_id: str, status: StopStatus) -> ProposalRun:
                 ProposalRunRecord.id == run_id, ProposalRunRecord.status.in_((*_ACTIVE, "ready_for_review")),
             ).values(status=status, updated_at=now, result=None))
         run = session.get(ProposalRunRecord, run_id)
-        assert run is not None
+        if run is None:
+            raise HTTPException(status_code=404, detail="Proposal run not found.")
         return _view(run)
 
 

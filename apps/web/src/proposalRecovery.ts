@@ -1,7 +1,10 @@
+import { browserAccountId } from './api';
 import type { SceneRevisionIdentity } from './sceneRevision';
 
 function storageKey(identity: SceneRevisionIdentity): string {
-  return `manim-studio.proposal-run.v1:${JSON.stringify([identity.projectId, identity.sceneId])}`;
+  const account = browserAccountId();
+  const identityParts = account ? [account, identity.projectId, identity.sceneId] : [identity.projectId, identity.sceneId];
+  return `manim-studio.proposal-run.v1:${JSON.stringify(identityParts)}`;
 }
 
 export function readProposalRun(identity: SceneRevisionIdentity): string | null {

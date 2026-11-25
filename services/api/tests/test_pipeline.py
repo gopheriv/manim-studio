@@ -65,7 +65,9 @@ class FakeTools:
                                    {"id": "write_title", "componentId": "animation.write"}],
                            [{"id": "e1", "source": "title", "target": "write_title"}], [("write_title", 0)])
         if self.hide == "always" or (self.hide == "once" and not retried):
-            return _append(scene, [{"id": "region", "componentId": "geometry.circle"}], [], [])
+            return _append(scene, [{"id": "region", "componentId": "geometry.circle"},
+                                   {"id": "shift_title", "componentId": "animation.shift"}],
+                           [{"id": "shift", "source": "title", "target": "shift_title"}], [("shift_title", 0)])
         return _append(scene, [{"id": "region", "componentId": "geometry.circle"}, {"id": "draw", "componentId": "animation.create"}],
                        [{"id": "e2", "source": "region", "target": "draw"}], [("draw", 0)])
 
@@ -109,8 +111,9 @@ def test_msir_normalizes_hints_and_schema_is_strict():
     assert storyboard.beats[0].objects[0].component_hint == "typography.text"
     schema = storyboard_schema(["typography.text"])
     assert schema["additionalProperties"] is False and set(schema["required"]) == set(schema["properties"])
+    assert schema["properties"]["beats"]["items"]["properties"]["narration"]["minLength"] == 1
     prompt = beat_prompt(storyboard, 1)
-    assert "Beat 2/2" in prompt and "Verify" in prompt and len(prompt) <= 1200
+    assert "Beat 2/2" in prompt and "supplies claim check blocks" in prompt and len(prompt) <= 1200
 
 
 def test_pipeline_runs_every_stage_and_reports_progress():
@@ -266,7 +269,7 @@ def test_a_layout_edit_that_breaks_validation_is_discarded_not_fatal(monkeypatch
     # and the whole lesson failed after every beat had been built.
     from app.pipeline import orchestrator
 
-    def invalid_fix(scene, report):
+    def invalid_fix(scene, report, *, protected=None):
         nodes = [node.model_copy(update={"parameters": {**node.parameters, "x": -50}}) if node.id == "title" else node
                  for node in scene.graph.nodes]
         return scene.model_copy(update={"graph": scene.graph.model_copy(update={"nodes": nodes})}), ["Moved the title."]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -208,7 +208,7 @@ class ValidationIssue(StrictModel):
 
 class SymbolicClaim(StrictModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-    operation: Literal["equivalent", "derivative", "antiderivative", "limit"]
+    operation: Literal["equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit"]
     expression: str = Field(min_length=1, max_length=120)
     expected: str = Field(min_length=1, max_length=120)
     domain: Literal["real", "integer", "complex"] = "real"
@@ -278,6 +278,7 @@ class RenderRequest(StrictModel):
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
     revision: str | None = Field(default=None, max_length=128)
     scene_name: str | None = Field(default=None, alias="sceneName", max_length=160)
+    approved_run_id: UUID | None = Field(default=None, alias="approvedRunId")
     graph: NodeGraph
     timeline: list[TimelineEvent] = Field(default_factory=list)
     scene: SceneConfig = Field(default_factory=SceneConfig)

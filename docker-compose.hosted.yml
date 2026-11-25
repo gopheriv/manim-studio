@@ -1,0 +1,37 @@
+# Apply only after the operator has configured TLS and started the host sandbox broker.
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a deployment-specific PostgreSQL password}
+  api:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      MANIM_STUDIO_ACCESS_MODE: hosted
+      MANIM_STUDIO_PUBLIC_ORIGIN: ${MANIM_STUDIO_PUBLIC_ORIGIN:?Set the public HTTPS origin}
+      MANIM_STUDIO_SANDBOX_SOCKET: /run/manim-studio/sandbox.sock
+      MANIM_STUDIO_RATE_LIMITS: ${MANIM_STUDIO_RATE_LIMITS:-login=12/60,render=12/60,ai=20/60}
+      MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS: ${MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS:-1}
+      MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS: ${MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS:-4}
+      MANIM_STUDIO_ACCOUNT_STORAGE_BYTES: ${MANIM_STUDIO_ACCOUNT_STORAGE_BYTES:-2147483648}
+      MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY: ${MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY:-100}
+      MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY: ${MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY:-1000000}
+      MANIM_STUDIO_ACCOUNT_BILLING_MODEL: ${MANIM_STUDIO_ACCOUNT_BILLING_MODEL:-}
+    volumes:
+      - ${MANIM_STUDIO_SANDBOX_DIR:?Set the host sandbox socket directory}:/run/manim-studio:ro
+  render-worker:
+    restart: unless-stopped
+    environment:
+      MANIM_STUDIO_ACCESS_MODE: hosted
+      MANIM_STUDIO_SANDBOX_SOCKET: /run/manim-studio/sandbox.sock
+      MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS: ${MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS:-1}
+      MANIM_STUDIO_ACCOUNT_STORAGE_BYTES: ${MANIM_STUDIO_ACCOUNT_STORAGE_BYTES:-2147483648}
+    volumes:
+      - ${MANIM_STUDIO_SANDBOX_DIR:?Set the host sandbox socket directory}:/run/manim-studio:ro
+  web:
+    restart: unless-stopped
+    ports: !override
+      - "${MANIM_STUDIO_WEB_BIND:-127.0.0.1}:${MANIM_STUDIO_WEB_TLS_PORT:-8443}:8443"
+    volumes:
+      - ./deploy/nginx-hosted.conf:/etc/nginx/manim-studio-listeners/hosted.conf:ro
+      - ${MANIM_STUDIO_TLS_DIR:?Set the certificate directory}:/etc/manim-studio/tls:ro

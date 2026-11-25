@@ -212,6 +212,14 @@ def assess_video(path: Path, ir: AnimationSceneIR, verification: VideoVerificati
                 sample.measured_object_ids = sorted({item.node_id for item in native_frame.objects if item.bounds is not None})
                 sample.framed_object_ids = sorted({item.node_id for item in native_frame.objects
                     if item.bounds is not None and viewport_factor(item.bounds, verification.width, verification.height, padding=0) <= 1})
+                boxes: dict[str, tuple[float, float, float, float]] = {}
+                for node_id, bounds in [*((label.node_id, label.bounds) for label in native_frame.labels),
+                                        *((item.node_id, item.bounds) for item in native_frame.objects if item.bounds is not None)]:
+                    known = boxes.get(node_id, bounds)
+                    boxes[node_id] = (min(known[0], bounds[0]), min(known[1], bounds[1]),
+                                      max(known[2], bounds[2]), max(known[3], bounds[3]))
+                sample.object_bounds = {node_id: tuple(round(float(value), 1) for value in box)
+                                        for node_id, box in sorted(boxes.items())}
                 label_observations.extend(observations)
                 native_frames += 1
                 visible_labels += len(native_frame.labels)

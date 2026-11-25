@@ -14,6 +14,7 @@ from ..api_support import parse_project_id, parse_render_id
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
+from ..proposal_runs import read_proposal_run
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderSubmission, RenderSubmissionConflict, job_response
 from ..retrieval.knowledge import knowledge_index
@@ -45,12 +46,30 @@ def project_render_history(project_id: str) -> list[RenderJobResponse]:
     return [job_response(job) for job in api_support.render_manager.for_project(canonical_id)]
 
 
+def _approved_project_id(request: RenderRequest) -> str | None:
+    run = read_proposal_run(str(request.approved_run_id))
+    if run is None or run.mode != "pipeline" or run.status not in {"applied", "committed"} or run.proposal is None:
+        raise HTTPException(status_code=409, detail="Apply a reviewed AI lesson before exporting it.")
+    approved = run.proposal
+    if ((request.project_id, request.scene_id) != (run.project_id, run.scene_id)
+            or (request.graph, request.timeline, request.scene) != (approved.graph, approved.timeline, approved.scene)):
+        raise HTTPException(status_code=409, detail="The project, scene or revision differs from the approved lesson.")
+    # Unsaved drafts have an editor identity but no project record or render history.
+    if request.project_id is None or request.project_id.startswith("new:"):
+        return None
+    return parse_project_id(request.project_id)
+
+
 @router.post("/api/renders", response_model=RenderJobResponse, status_code=status.HTTP_202_ACCEPTED)
 def create_render(
     request: RenderRequest,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
 ) -> RenderJobResponse:
-    project_id = parse_project_id(request.project_id) if request.project_id else None
+    final_export = request.approved_run_id is not None
+    if final_export:
+        project_id = _approved_project_id(request)
+    else:
+        project_id = parse_project_id(request.project_id) if request.project_id else None
     submission = RenderSubmission.from_request(idempotency_key, request, project_id) if idempotency_key is not None else None
     try:
         if submission is not None:
@@ -62,9 +81,10 @@ def create_render(
             raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
         if project_id and get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        api_support.require_scene_access(project_id, request.scene_id)
         analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
-                                        project_id=project_id, scene_id=request.scene_id)
-        compiled = compile_analysis(analysis)
+                                        project_id=request.project_id if final_export else project_id, scene_id=request.scene_id)
+        compiled = compile_analysis(analysis, production_export=True) if final_export else compile_analysis(analysis)
         if not compiled.valid or compiled.code is None:
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
         job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,

@@ -440,7 +440,8 @@ export type ClaimOutcome = 'verified' | 'disproved' | 'unsupported' | 'skipped' 
 
 export type PipelineClaim = {
   id: string; kind: string; statement: string; checkNodeId: string | null; outcome: ClaimOutcome; detail: string | null;
-  ambiguousChecks?: string[];
+  required?: boolean;
+  presentation?: { status: 'pending' | 'unbound' | 'unscheduled' | 'not_observed' | 'observed' | 'skipped'; objectIds: string[]; time?: number; missingObjectIds?: string[] };
   /** What a check planned in the storyboard tests, e.g. "d/dx(x**2) = 2*x". */
   checkSummary?: string | null;
 };
@@ -448,6 +449,9 @@ export type PipelineClaim = {
 export type LessonProblem =
   | { kind: 'beat_dropped'; beatId: string; title: string; detail: string }
   | { kind: 'check_failed'; beatId: string; claimId: string | null; statement: string | null; detail: string }
+  | { kind: 'claim_unverified' | 'claim_unseen'; beatId: string; claimId: string; statement: string; detail: string }
+  | { kind: 'claim_plan_missing'; detail: string }
+  | { kind: 'visual_review_unconfirmed'; detail: string }
   | { kind: 'preview_missing'; detail: string }
   | { kind: 'review_flagged'; source: 'vision'; nodeId: string | null; type: string; time: number | null; detail: string };
 
@@ -455,6 +459,8 @@ export type LessonStatus = {
   status: 'complete' | 'partial' | 'flagged';
   problems: LessonProblem[];
   claims: Record<'verified' | 'disproved' | 'unsupported' | 'skipped', number>;
+  beats?: { built: number; planned: number };
+  visualReview?: string;
 };
 
 export type RepairCheck = {
@@ -464,11 +470,18 @@ export type RepairCheck = {
 
 export type PipelineStage = 'storyboarding' | 'lowering' | 'validating' | 'simulating' | 'rendering_preview' | 'inspecting';
 
+type PipelineVision = {
+  status: string; model?: string; detail?: string;
+  issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number;
+    attribution?: { detail: string; nodeIds: string[] }; unconfirmed?: boolean }[];
+};
+
 export type PipelineState = {
   stage: PipelineStage;
   storyboard?: { title: string; learningGoal: string; audience: string; beats: StoryboardBeat[] };
   beats: { id: string; title: string; status: 'lowering' | 'lowered' | 'failed'; summary?: string; detail?: string;
-    nodeIds?: string[]; start?: number | null; end?: number | null; claims?: PipelineClaim[]; checkFailures?: string[] }[];
+    nodeIds?: string[]; start?: number | null; end?: number | null; claims?: PipelineClaim[]; checkFailures?: string[];
+    durationMs?: number }[];
   renders?: string[];
   lesson?: LessonStatus;
   repairChecks?: RepairCheck[];
@@ -478,8 +491,8 @@ export type PipelineState = {
   repairs: { stage: string; outcome: 'applied' | 'failed'; issues: string[]; summary?: string; detail?: string }[];
   preview?: { jobId: string; status: string; attempts: { jobId: string; status: string; irDigest: string }[] };
   visual?: { status: string; findings: VisualFinding[] };
-  vision?: { status: string; model?: string; detail?: string;
-    issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number }[] };
+  vision?: PipelineVision;
+  visionAfterRepair?: PipelineVision;
   log: { stage: string; durationMs: number; outcome: string; detail: string }[];
   error?: string;
 };

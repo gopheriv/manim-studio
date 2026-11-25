@@ -130,6 +130,8 @@ def verify(claim: SymbolicClaim) -> MathFinding:
         assumptions.append(f"x is in [{claim.interval[0]:g}, {claim.interval[1]:g}]")
     if claim.operation == "limit":
         assumptions.append(f"x approaches {claim.point:g} from {claim.direction}")
+    if claim.operation == "derivative_at":
+        assumptions.append(f"two-sided derivative at x = {claim.point:g}")
 
     def finding(status, message, method="verification", counterexample=None):
         return MathFinding(status=status, property=claim.operation, expression=claim.expression,
@@ -146,6 +148,39 @@ def verify(claim: SymbolicClaim) -> MathFinding:
         raw_expected = _convert(claim.expected, neutral, evaluate=False)
         natural = _natural_domain(raw, neutral, complex_domain)
         expected_domain = _natural_domain(raw_expected, neutral, complex_domain)
+        if claim.operation in {"derivative_at", "definite_integral"}:
+            if claim.domain != "real" or raw_expected.has(neutral):
+                raise Unsupported("This calculation requires a real domain and a constant expected result.")
+            expression = _convert(claim.expression, neutral, evaluate=True)
+            expected = _convert(claim.expected, neutral, evaluate=True)
+            if expected.is_finite is not True or expected.is_real is not True:
+                return finding("error", "The expected result must be a finite real number.")
+            if claim.operation == "derivative_at":
+                point = _rational(claim.point)
+                available = natural.intersect(domain)
+                if available.interior.contains(point) is not sp.S.true:
+                    return finding("unknown", "The function's domain does not cover both sides of this point.", "domain_analysis")
+                quotient = (expression - expression.subs(neutral, point)) / (neutral - point)
+                values = [sp.limit(quotient, neutral, point, dir=side) for side in ("-", "+")]
+            else:
+                if claim.interval is None:
+                    raise Unsupported("A definite integral requires two finite interval bounds.")
+                left, right = map(_rational, claim.interval)
+                if left >= right or sp.Interval(left, right).is_subset(natural.intersect(domain)) is not True:
+                    return finding("unknown", "The full integration interval must lie in the function's real domain.", "domain_analysis")
+                values = [sp.integrate(expression, (neutral, left, right))]
+            for value in values:
+                if value in (sp.oo, -sp.oo):
+                    return finding("disproved", "The calculation is not finite.", "symbolic", str(value))
+                if value.is_finite is not True or value.is_real is not True or value.has(sp.Integral, sp.Limit):
+                    return finding("unknown", "The exact value could not be established.")
+            differences = [sp.simplify(value - expected) for value in values]
+            if all(difference == 0 for difference in differences):
+                return finding("verified", "The exact calculation equals the expected value.", "symbolic")
+            if any(difference.is_zero is False for difference in differences):
+                return finding("disproved", "An exact result differs from the expected value.", "symbolic",
+                               ", ".join(str(value) for value in values))
+            return finding("unknown", "The exact value could not be compared to the expected value.")
         if claim.operation == "limit":
             if claim.domain != "real" or raw_expected.has(neutral):
                 raise Unsupported("Limits require a real domain and a constant expected result.")

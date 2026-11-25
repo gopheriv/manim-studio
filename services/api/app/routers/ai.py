@@ -28,6 +28,7 @@ from ..proposal_runs import (
     ProposalRun,
     StopProposalRun,
     finish_proposal_run,
+    owned_render_ids,
     proposal_checkpoint,
     read_proposal_run,
     reject_proposal_run,
@@ -133,6 +134,10 @@ def explain_node(request: ExplainNodeRequest) -> NodeExplanationResponse:
 
 @router.post("/api/ai/reindex", response_model=KnowledgeIndexStatus)
 def reindex_knowledge(request: ReindexRequest | None = None) -> KnowledgeIndexStatus:
+    from ..account_context import hosted_mode
+
+    if hosted_mode():
+        raise HTTPException(status_code=403, detail="The hosted knowledge index is managed by the operator.")
     upstream_result = None
     if request is not None and request.include_upstream:
         version = installed_manim_version() or "0.21.0"
@@ -354,6 +359,7 @@ def repair_graph(request: GraphRepairRequest) -> GraphRepairResponse:
 @router.post("/api/ai/proposals", response_model=GraphProposalReview)
 def ai_proposal(request: AIProposalRequest,
                 run_id: Annotated[UUID | None, Header(alias="X-Proposal-Run-ID")] = None) -> GraphProposalReview:
+    api_support.require_scene_access(request.project_id, request.scene_id)
     with track_proposal_run(str(run_id) if run_id else None, request):
         review = _build_ai_proposal(request)
         if run_id is not None:
@@ -379,8 +385,7 @@ def stop_ai_proposal(run_id: UUID, request: StopProposalRun) -> ProposalRun:
     run = stop_proposal_run(str(run_id), request.status)
     if run.status == request.status:
         # Every render the run created (a pipeline's previews and its candidate), whether queued or running.
-        jobs = [*(run.pipeline or {}).get("renders", []), run.candidate_render_job_id]
-        for job_id in dict.fromkeys(job for job in jobs if job):
+        for job_id in owned_render_ids(run):
             api_support.render_manager.cancel(job_id)
     return run
 

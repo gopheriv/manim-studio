@@ -13,23 +13,28 @@ import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
+from .account_context import account_id, hosted_mode
+from .account_quotas import admit_queued_render, ensure_storage_space, lock_account, preview_slot, release_render_slot, reserve_render_slot
 from .artifact_storage import ArtifactStore, create_artifact_store
 from .compiler import _var
 from .db import session_scope
 from .engine import get_engine
 from .ir import AnimationSceneIR
 from .models import RenderJobRecord, RenderSubmissionRecord
-from .proposal_runs import link_candidate_render
+from .proposal_runs import active_pipeline_render_owner, link_candidate_render
 from .render_cache import atomic_json, cache_lock, cached_artifact, prune_cache
 from .render_identity import (
     ArtifactManifest,
@@ -168,14 +173,17 @@ class RenderSubmission:
 
     @classmethod
     def from_request(cls, key: str, request: RenderRequest, project_id: str | None) -> RenderSubmission:
-        payload = request.model_dump(mode="json", by_alias=True)
+        payload = request.model_dump(mode="json", by_alias=True,
+                                     exclude={"approved_run_id"} if request.approved_run_id is None else set())
         payload["projectId"] = project_id
         for event, snapshot in zip(request.timeline, payload["timeline"], strict=True):
             # Omitted timeline IDs are generated independently on each request.
             if "id" not in event.model_fields_set:
                 snapshot.pop("id")
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return cls(hashlib.sha256(key.encode()).hexdigest(), hashlib.sha256(canonical.encode()).hexdigest())
+        owner = account_id.get()
+        scoped_key = f"{owner}:{key}" if owner is not None else key
+        return cls(hashlib.sha256(scoped_key.encode()).hexdigest(), hashlib.sha256(canonical.encode()).hexdigest())
 
 
 class PreviewRenderFailed(RuntimeError):
@@ -217,12 +225,14 @@ class RenderManager:
         """Render one cached low-quality scene and extract a still frame at the requested time."""
         started = time.monotonic()
         preview_root = data_root() / "previews"
+        if owner := account_id.get():
+            preview_root /= owner
         preview_root.mkdir(parents=True, exist_ok=True)
         with stage("preview_dependencies"):
             identity = render_identity(code, ir_digest=ir_digest, compiler=compiler, profile=profile)
         key = identity.cache_key()
         entry = preview_root / key
-        with self.preview_lock:
+        with preview_slot(self.timeout_seconds), self.preview_lock:
             with cache_lock(preview_root, key, self.timeout_seconds) as acquired:
                 if not acquired:
                     raise TimeoutError("The native preview cache is busy. Try the frame again.")
@@ -262,7 +272,8 @@ class RenderManager:
                               source_map: list[SourceMapEntry] | None = None, reuse_native: bool = True) -> None:
         # A content-addressed working directory lets Manim reuse its own
         # completed play calls after an interrupted render of this exact scene.
-        job_dir = preview_root / ("native" if reuse_native else f"native-{uuid4().hex}")
+        isolated = hosted_mode()
+        job_dir = preview_root / ("native" if reuse_native and not isolated else f"native-{uuid4().hex}")
         job_dir.mkdir(parents=True, exist_ok=True)
         if source_map:
             (job_dir / "source-map.json").write_bytes(_source_map_adapter.dump_json(source_map, by_alias=True))
@@ -271,6 +282,9 @@ class RenderManager:
             source.write_text(code, encoding="utf-8")
             media_dir = job_dir / "media"
             command = get_engine().render_command(source, media_dir, "preview")
+            if isolated:
+                media_dir.mkdir()
+                command = self._sandbox_command(source, media_dir, "preview")
             log_path = job_dir / "render.log"
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
             started = time.monotonic()
@@ -307,7 +321,7 @@ class RenderManager:
             cached_video.unlink(missing_ok=True)
             raise
         finally:
-            if not reuse_native and job_dir.parent.resolve() == preview_root.resolve() and not job_dir.is_symlink():
+            if (not reuse_native or isolated) and job_dir.parent.resolve() == preview_root.resolve() and not job_dir.is_symlink():
                 shutil.rmtree(job_dir, ignore_errors=True)
 
     def _extract_preview_frame(self, video: Path, time_seconds: float, *, frame_rate: int = 30) -> bytes:
@@ -367,17 +381,20 @@ class RenderManager:
 
     def replay_submission(self, submission: RenderSubmission) -> RenderJob | None:
         with session_scope() as session:
-            row = session.execute(
-                select(RenderSubmissionRecord.request_hash, RenderJobRecord)
-                .join(RenderJobRecord, RenderJobRecord.id == RenderSubmissionRecord.job_id)
-                .where(RenderSubmissionRecord.key_hash == submission.key_hash)
-            ).one_or_none()
-            if row is None:
-                return None
-            request_hash, job = row
-            if request_hash != submission.request_hash:
-                raise RenderSubmissionConflict("This Idempotency-Key was already used with a different render request.")
-            return self._job_from_record(job)
+            return self._replay(session, submission)
+
+    def _replay(self, session, submission: RenderSubmission) -> RenderJob | None:
+        row = session.execute(
+            select(RenderSubmissionRecord.request_hash, RenderJobRecord)
+            .join(RenderJobRecord, RenderJobRecord.id == RenderSubmissionRecord.job_id)
+            .where(RenderSubmissionRecord.key_hash == submission.key_hash)
+        ).one_or_none()
+        if row is None:
+            return None
+        request_hash, job = row
+        if request_hash != submission.request_hash:
+            raise RenderSubmissionConflict("This Idempotency-Key was already used with a different render request.")
+        return self._job_from_record(job)
 
     def _read_job(self, job_id: str) -> RenderJob | None:
         with session_scope() as session:
@@ -397,7 +414,7 @@ class RenderManager:
                source_map: list[SourceMapEntry] | None = None, ir_digest: str | None = None,
                compiler: str | None = None, profile: dict[str, Any] | None = None,
                scene_ir: AnimationSceneIR | None = None, submission: RenderSubmission | None = None,
-               proposal_run_id: str | None = None) -> RenderJob:
+               proposal_run_id: str | None = None, pipeline_run_id: str | None = None) -> RenderJob:
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
         now = datetime.now(UTC)
@@ -420,6 +437,8 @@ class RenderManager:
                     "renderProfile": profile or scene.model_dump(by_alias=True)}
         if scene_ir is not None and scene_ir.project_id != project_id:
             metadata["irProjectId"] = scene_ir.project_id
+        if pipeline_run_id is not None:
+            metadata["pipelineRunId"] = pipeline_run_id
         if proposal_run_id is not None:
             budget = int(os.environ.get("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "240"))
             if not 1 <= budget <= 86400:
@@ -428,8 +447,18 @@ class RenderManager:
             job.budget_seconds = budget
         try:
             with session_scope() as session:
+                if owner := account_id.get():
+                    lock_account(session, owner)
+                    if submission is not None:
+                        replayed = self._replay(session, submission)
+                        if replayed is not None:
+                            return replayed
+                    admit_queued_render(session, owner)
+                if pipeline_run_id is not None:
+                    active_pipeline_render_owner(session, pipeline_run_id)
                 session.add(RenderJobRecord(
-                    id=job.id, project_id=project_id, status=job.status, quality=scene.quality,
+                    id=job.id, project_id=project_id, status=job.status,
+                    quality=metadata["renderProfile"].get("quality", scene.quality),
                     created_at=now, updated_at=now, request_data=metadata, cancel_requested=False,
                     logs_path=str(logs),
                 ))
@@ -637,8 +666,9 @@ class RenderManager:
 
     def _set_status(self, job_id: str, status: JobStatus, message: str | None = None, *,
                     diagnostics: list[ValidationIssue] | None = None, only_queued: bool = False,
-                    manifest: ArtifactManifest | None = None, stage: ActiveRenderStage | None = None) -> RenderJob | None:
-        with session_scope() as session:
+                    manifest: ArtifactManifest | None = None, stage: ActiveRenderStage | None = None,
+                    transaction: Session | None = None) -> RenderJob | None:
+        with (session_scope() if transaction is None else nullcontext(transaction)) as session:
             record = session.get(RenderJobRecord, job_id)
             if record is None:
                 return None
@@ -686,6 +716,11 @@ class RenderManager:
                 message = _CANDIDATE_BUDGET_MESSAGE
                 metadata["diagnostics"] = [_candidate_budget_issue().model_dump(mode="json", by_alias=True)]
             failed = exhausted or budget_expired
+            if record.owner_id is not None and not failed:
+                try:
+                    reserve_render_slot(session, record.owner_id, job_id, self.timeout_seconds)
+                except HTTPException as error:
+                    failed, message = True, str(error.detail)
             changed = session.execute(update(RenderJobRecord).where(RenderJobRecord.id == job_id,
                 RenderJobRecord.status.in_(("queued", "running")), RenderJobRecord.cancel_requested.is_(False)).values(
                 status="failed" if failed else "running", message=message, updated_at=now,
@@ -717,8 +752,9 @@ class RenderManager:
         error_type = None
         native_duration_ms = None
         diagnostics: list[ValidationIssue] = []
+        media_dir = job_dir / f"media-{job.attempt}"
+        output_path = job_dir / "output.mp4"
         try:
-            media_dir = job_dir / f"media-{job.attempt}"
             media_dir.mkdir()
             command = get_engine().render_command(job_dir / "scene.py", media_dir, quality)
             env = self._renderer_environment()
@@ -730,6 +766,9 @@ class RenderManager:
             identity = render_identity(code, ir_digest=metadata.get("irDigest"),
                                        compiler=metadata.get("compilerVersion"), profile=metadata.get("renderProfile"))
             command = self._frame_capture_command(command, job_dir, media_dir, identity.ir_digest, identity.render_profile)
+            if hosted_mode():
+                command = self._sandbox_command(job_dir / "scene.py", media_dir, quality,
+                                                timeout=_candidate_budget_remaining(deadline, self.timeout_seconds))
             _candidate_budget_remaining(deadline, self.timeout_seconds)
             started_at = datetime.now(UTC)
             if active.cancelled.is_set() or self._cancel_requested(job_id):
@@ -791,7 +830,6 @@ class RenderManager:
                 with candidates[0].open("rb") as artifact:
                     if artifact.read(8)[4:8] != b"ftyp":
                         raise RuntimeError("ManimCE output did not contain a valid MP4 file signature.")
-                output_path = job_dir / "output.mp4"
                 shutil.copy2(candidates[0], output_path)
                 with stage("artifact_verification", job_id=job_id, attempt=job.attempt):
                     if deadline is None:
@@ -810,24 +848,20 @@ class RenderManager:
                     final_job = self._set_status(job_id, "cancelled", "Render cancelled during verification.")
                     return
                 _candidate_budget_remaining(deadline, self.timeout_seconds)
-                artifact_location = self.artifact_store.persist_file(
-                    output_path, f"renders/{job_id}/output.mp4"
-                )
                 manifest = ArtifactManifest(
                     jobId=job_id, projectId=metadata.get("irProjectId", metadata.get("projectId", job.project_id)),
                     sceneId=job.scene_id, revision=job.revision,
                     identity=identity, startedAt=started_at, completedAt=datetime.now(UTC),
-                    artifact=artifact_location, verification=verification,
+                    artifact=str(output_path), verification=verification,
                     environmentStable=identity.environment == environment_after,
                     diagnostics=identity.environment.findings + environment_after.findings,
                     visualReport=visual_report,
                 )
-                manifest_path = job_dir / "manifest.json"
-                atomic_json(manifest_path, manifest.model_dump_json(by_alias=True, indent=2).encode())
-                self.artifact_store.persist_file(manifest_path, f"renders/{job_id}/manifest.json", "application/json")
+                final_job = self._publish_output(job_id, output_path, manifest)
+                if final_job is None or final_job.status != "succeeded":
+                    return
                 log.write(f"\nVerified output.mp4 ({(job_dir / 'output.mp4').stat().st_size} bytes) in {time.monotonic() - started:.1f}s.\n")
                 log.write(f"Visual assessment: {visual_report.status}, {len(visual_report.samples)} sampled frames.\n")
-            final_job = self._set_status(job_id, "succeeded", "Render completed and the MP4 artifact was verified.", manifest=manifest)
         except Exception as error:  # The job record reports the failure; the API worker remains available.
             error_type = type(error).__name__
             if isinstance(error, CandidateRenderBudgetExceeded) or (
@@ -848,9 +882,55 @@ class RenderManager:
                 self._stop_supervised_render(active.process)
             active.process = None
             outcome = final_job.status if final_job is not None else "missing"
+            if hosted_mode():
+                shutil.rmtree(media_dir, ignore_errors=True)
+                if outcome != "succeeded":
+                    output_path.unlink(missing_ok=True)
+                release_render_slot(job_id)
             record_telemetry("render_finished", job_id=job_id, attempt=job.attempt,
                              outcome="interrupted" if outcome == "running" else outcome,
                              duration_ms=elapsed_ms(started), native_duration_ms=native_duration_ms, error_type=error_type)
+
+    def _sandbox_command(self, source: Path, media: Path, quality: str, *, timeout: float | None = None) -> list[str]:
+        socket_path = os.environ.get("MANIM_STUDIO_SANDBOX_SOCKET", "")
+        if sys.platform != "linux" or not socket_path or not Path(socket_path).is_absolute():
+            raise RuntimeError("Hosted rendering requires a configured Linux render sandbox.")
+        return [sys.executable, str(Path(__file__).with_name("sandbox_transport.py")), "client", socket_path,
+                str(source), str(media), quality, str(max(1, min(600, math.floor(timeout or self.timeout_seconds))))]
+
+    def _publish_output(self, job_id: str, output_path: Path, manifest: ArtifactManifest) -> RenderJob | None:
+        persisted: list[str] = []
+        try:
+            with session_scope() as session:
+                record = session.get(RenderJobRecord, job_id)
+                if record is None:
+                    return None
+                if record.owner_id is not None:
+                    ensure_storage_space(session, record.owner_id, manifest.verification.size_bytes)
+                session.refresh(record, with_for_update=True)
+                if record.cancel_requested or record.status != "running":
+                    return self._job_from_record(record)
+                deadline = record.request_data.get("renderBudgetDeadline")
+                if deadline and datetime.fromisoformat(deadline) <= datetime.now(UTC):
+                    raise CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
+                artifact = self.artifact_store.persist_file(output_path, f"renders/{job_id}/output.mp4")
+                persisted.append(artifact)
+                published = manifest.model_copy(update={"artifact": artifact})
+                manifest_path = output_path.with_name("manifest.json")
+                atomic_json(manifest_path, published.model_dump_json(by_alias=True, indent=2).encode())
+                persisted.append(self.artifact_store.persist_file(manifest_path, f"renders/{job_id}/manifest.json", "application/json"))
+                completed = self._set_status(job_id, "succeeded", "Render completed and the MP4 artifact was verified.",
+                                             manifest=published, transaction=session)
+                if completed is None or completed.status != "succeeded":
+                    raise CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
+                return completed
+        except Exception:
+            for location in persisted:
+                try:
+                    self.artifact_store.delete(location)
+                except Exception:
+                    _logger.warning("Could not clean up an unpublished render artifact for %s", job_id)
+            raise
 
     @staticmethod
     def _stop_supervised_render(process: subprocess.Popen[str]) -> None:

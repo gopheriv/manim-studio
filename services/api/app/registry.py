@@ -36,7 +36,11 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("geometry.dot", "Dot", "Geometry", "Place a dot at a coordinate.", "dot", {"x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8), "radius": _p("number", 0.08, min=0.02, max=0.5), "color": COLOR}, tags=["point", "marker"]),
     _node("geometry.axes", "Axes", "Geometry", "Create a coordinate system with configurable data ranges and scene lengths.", "axes", {"x_min": _p("number", -5, min=-20, max=0), "x_max": _p("number", 5, min=0, max=20), "y_min": _p("number", -3, min=-20, max=0), "y_max": _p("number", 3, min=0, max=20), "x_length": _p("number", 12.8, min=2, max=20), "y_length": _p("number", 7.2, min=2, max=12), "color": COLOR}, outputs=[_port("object", "Coordinate System", "mobject", capabilities=["coordinate_system", "two_dimensional_axes"])], tags=["axes", "coordinates", "graph"]),
     _node("geometry.number_plane", "Number Plane", "Geometry", "Create a two-dimensional number plane with configurable data ranges and scene lengths.", "number_plane", {"x_min": _p("number", -5, min=-20, max=0), "x_max": _p("number", 5, min=0, max=20), "y_min": _p("number", -3, min=-20, max=0), "y_max": _p("number", 3, min=0, max=20), "x_length": _p("number", 12.8, min=2, max=20), "y_length": _p("number", 7.2, min=2, max=12), "color": COLOR}, outputs=[_port("object", "Coordinate System", "mobject", capabilities=["coordinate_system", "two_dimensional_axes"])], tags=["plane", "coordinates", "grid"]),
-    _node("geometry.function_graph", "Function Graph", "Plotting & Calculus", "Plot a validated real-valued function on coordinate axes.", "function_graph", {"expression": _p("expression", "x**2", max_length=120), "x_min": _p("number", -3, min=-10, max=0), "x_max": _p("number", 3, min=0, max=10), "color": COLOR}, inputs=[_port("axes", "Axes", "mobject", requires_capabilities=["coordinate_system"])], tags=["function", "plot", "parabola", "graph"], subcategory="Calculus"),
+    _node("geometry.function_graph", "Function Graph", "Plotting & Calculus", "Plot a validated real-valued function on coordinate axes, with optional breaks at discontinuities.", "function_graph", {
+        "expression": _p("expression", "x**2", max_length=120), "x_min": _p("number", -3, min=-10, max=0),
+        "x_max": _p("number", 3, min=0, max=10), "color": COLOR,
+        "discontinuities": _p("number_list", [], min_items=0, max_items=8, min_value=-10, max_value=10),
+    }, inputs=[_port("axes", "Axes", "mobject", requires_capabilities=["coordinate_system"])], tags=["function", "plot", "parabola", "graph"], subcategory="Calculus"),
     _node("typography.text", "Text", "Text", "Display plain text using Manim's Text object at a configurable scene position.", "text", {"text": _p("text", "Hello, math!", max_length=160), "font_size": _p("integer", 36, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, tags=["label", "title", "text"]),
     _node("typography.formula", "Math Formula", "Text", "Render a restricted LaTeX math expression at a configurable scene position.", "formula", {"tex": _p("formula", r"y=x^2", max_length=120), "font_size": _p("integer", 48, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, tags=["equation", "latex", "math"]),
     _node("typography.math_terms", "Matchable Math Terms", "Text", "Render a bounded list of separate LaTeX parts so matching transforms can move identical terms independently.", "math_terms", {"terms": _p("text_list", ["x^2", "+", "y^2", "=", "1"], min_items=1, max_items=20, max_length=120, tex=True), "font_size": _p("integer", 48, min=12, max=96), "color": COLOR, "x": _p("number", 0, min=-12, max=12), "y": _p("number", 0, min=-8, max=8)}, outputs=[_port("object", "Matchable Equation", "mobject", capabilities=["matchable_equation"])], tags=["equation", "terms", "matching", "latex", "algebra"], subcategory="Equation Terms"),
@@ -86,8 +90,8 @@ COMPONENTS: list[dict[str, Any]] = [
     _node("animation.move_along_path", "Move Along Path", "Animation", "Move an object along a path. Projectile paths use the analytic constant-gravity position equations; timeline duration controls playback speed.", "move_along_path", parameters={}, inputs=[_port("object", "Object", "mobject", required=True), _port("path", "Path", "mobject", required=True)], outputs=[_port("animation", "Animation", "animation")], tags=["path", "motion", "projectile", "gravity", "trajectory", "physics", "acceleration"]),
     _node("animation.wait", "Wait", "Animation", "Hold the current frame for the timeline duration.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay"]),
     _node("control.delay", "Delay", "Control", "Pause playback for this timeline event's duration before later events begin.", "wait", parameters={}, inputs=[], outputs=[_port("animation", "Animation", "animation")], tags=["pause", "delay", "wait"]),
-    _node("control.verify_expression", "Verify Expression", "Control", "Check equivalence, derivatives, antiderivatives, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.", "control_verify_expression", {
-        "operation": _p("enum", "derivative", options=["equivalent", "derivative", "antiderivative", "limit"]),
+    _node("control.verify_expression", "Verify Expression", "Control", "Check equivalence, derivatives, integrals, and limits with explicit assumptions. Connect a Function Graph to check the expression it actually plots.", "control_verify_expression", {
+        "operation": _p("enum", "derivative", options=["equivalent", "derivative", "derivative_at", "antiderivative", "definite_integral", "limit"]),
         "expression": _p("expression", "x**3", max_length=120),
         "expected": _p("expression", "3*x**2", max_length=120),
         "domain": _p("enum", "real", options=["real", "integer", "complex"]),
@@ -348,7 +352,9 @@ BASE_PRESENTATION: dict[str, dict[str, Any]] = {
         "color": {"help": "Color of the grid lines."}}},
     "geometry.function_graph": {"parameters": {
         "x_min": {"help": "Left end of the plotted interval.", "unit": "axis units"},
-        "x_max": {"help": "Right end of the plotted interval.", "unit": "axis units"}}},
+        "x_max": {"help": "Right end of the plotted interval.", "unit": "axis units"},
+        "discontinuities": {"label": "Discontinuities", "help": "X-values to skip where the function is undefined or has a jump.",
+                            "group": "Math", "unit": "axis units"}}},
     "geometry.arc": {"parameters": {"angle": {"label": "Sweep", "help": "Angle the arc covers, anticlockwise from its start angle."}}},
     "geometry.regular_polygon": {"parameters": {"radius": {"help": "Distance from the center to each corner."}}},
     "geometry.star": {"parameters": {
@@ -397,7 +403,7 @@ BASE_PRESENTATION: dict[str, dict[str, Any]] = {
         "expression": {"help": "Expression to check, as a function of x. Hidden when a Function Graph supplies it.", "group": "Check",
                        "visibleWhen": {"inputConnected": "function", "is": False}},
         "interval": {"visibleWhen": {"parameter": "restrict_interval", "equals": [True]}},
-        "point": {"visibleWhen": {"parameter": "operation", "equals": ["limit"]}},
+        "point": {"visibleWhen": {"parameter": "operation", "equals": ["limit", "derivative_at"]}},
         "direction": {"label": "Approach from", "help": "Side from which x approaches the limit point.", "group": "Check",
                       "optionLabels": {"both": "Both sides", "left": "The left", "right": "The right"},
                       "visibleWhen": {"parameter": "operation", "equals": ["limit"]}}}},

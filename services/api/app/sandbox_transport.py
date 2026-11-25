@@ -1,0 +1,242 @@
+"""Run compiler-generated scenes in disposable Docker containers on a trusted Linux host.
+
+The API and Celery worker use a private Unix socket. Only the host broker can
+reach the Docker daemon. The protocol carries scene text, never a command, a
+mount path, an image name, a credential, or a container option from the caller.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import select
+import socket
+import socketserver
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+from shutil import copyfileobj
+from uuid import uuid4
+
+MAX_REQUEST = 8 * 1024 ** 2
+MAX_OUTPUT = 256 * 1024 ** 2
+ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2}
+DONE = b"\nMANIM-STUDIO-EXIT:"
+QUALITY = {"preview": "-ql", "production": "-qh"}
+
+
+def read_request(stream) -> tuple[bytes, dict]:
+    raw = stream.readline(MAX_REQUEST + 1)
+    if not raw.endswith(b"\n") or len(raw) > MAX_REQUEST:
+        raise ValueError("Render request exceeds the sandbox input limit.")
+    body = json.loads(raw)
+    if not isinstance(body, dict) or set(body) != {"source", "quality", "timeout", "labels"}:
+        raise ValueError("Invalid render request.")
+    if (not isinstance(body["source"], str) or not isinstance(body["quality"], str) or body["quality"] not in QUALITY
+            or type(body["timeout"]) is not int or not 1 <= body["timeout"] <= 600
+            or (body["labels"] is not None and not isinstance(body["labels"], str))):
+        raise ValueError("Invalid render input, quality or deadline.")
+    return raw, body
+
+
+def container_command(image: str, name: str) -> list[str]:
+    return [
+        "docker", "run", "--rm", "--interactive", "--pull=never", "--name", name,
+        "--network=none", "--ipc=none", "--read-only", "--user=10001:10001", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=96", "--cpus=2", "--memory=2g", "--memory-swap=2g",
+        "--log-driver=none", "--ulimit=nofile=512:512", "--ulimit=fsize=251658240:251658240",
+        "--tmpfs=/work:rw,nosuid,nodev,noexec,size=512m,mode=0700,uid=10001,gid=10001",
+        "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=192m,mode=1777",
+        "--workdir=/work", "--entrypoint=python", image, "/app/app/sandbox_transport.py", "render",
+    ]
+
+
+class Broker(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, path: str, image: str, concurrency: int) -> None:
+        if concurrency < 1:
+            raise ValueError("Sandbox concurrency must be positive.")
+        self.image = image
+        self.slots = threading.BoundedSemaphore(concurrency)
+        super().__init__(path, BrokerHandler)
+
+
+class BrokerHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        self.request.settimeout(10)
+        process = None
+        name = f"manim-job-{uuid4().hex}"
+        status = 1
+        if not self.server.slots.acquire(blocking=False):
+            self.request.sendall(DONE + b"075")
+            return
+        try:
+            raw, body = read_request(self.rfile)
+            with tempfile.TemporaryFile() as payload:
+                payload.write(raw)
+                payload.seek(0)
+                process = subprocess.Popen(container_command(self.server.image, name), stdin=payload,
+                                           stdout=subprocess.PIPE, stderr=sys.stderr)
+                status = self.transfer(process, time.monotonic() + body["timeout"] + 10)
+        except (OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                # The CLI may have exited before a container could be removed.
+                try:
+                    subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if process.stdout is not None:
+                    process.stdout.close()
+            self.server.slots.release()
+        try:
+            self.request.sendall(DONE + f"{max(0, status):03d}".encode())
+        except OSError:
+            pass  # The caller cancelled or its supervisor stopped.
+
+    def transfer(self, process: subprocess.Popen, deadline: float) -> int:
+        assert process.stdout is not None
+        transferred = 0
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([self.request, process.stdout], [], [], 0.25)
+            if self.request in ready:
+                raise ConnectionError("Render client disconnected.")
+            if process.stdout in ready:
+                chunk = os.read(process.stdout.fileno(), 64 * 1024)
+                if not chunk:
+                    return process.wait(timeout=max(0.1, deadline - time.monotonic()))
+                transferred += len(chunk)
+                if transferred > MAX_OUTPUT:
+                    raise ValueError("Render exceeded its output limit.")
+                self.request.sendall(chunk)
+        raise TimeoutError("Container render exceeded its wall-clock limit.")
+
+
+def render_inside_container() -> int:
+    _, body = read_request(sys.stdin.buffer)
+    work = Path("/work")
+    source = work / "scene.py"
+    log = work / "render.log"
+    media = work / "media"
+    source.write_text(body["source"], encoding="utf-8")
+    media.mkdir()
+    labels = media / "label-plan.json"
+    if body["labels"] is not None:
+        labels.write_text(body["labels"], encoding="utf-8")
+    command = [sys.executable, str(Path(__file__).with_name("native_label_capture.py")), str(media / "encoding.started"),
+               str(labels) if labels.exists() else "", QUALITY[body["quality"]], "--silent", "--renderer", "cairo",
+               "--format", "mp4", "--media_dir", str(media), "--disable_caching", str(source), "GeneratedScene"]
+    with log.open("wb") as stream:
+        try:
+            status = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                                    timeout=body["timeout"], check=False).returncode
+        except subprocess.TimeoutExpired:
+            stream.write(b"\nManimCE exceeded the sandbox wall-clock limit.\n")
+            status = 124
+    movies = list(media.glob("videos/scene/*/GeneratedScene.mp4"))
+    if len(movies) != 1 and status == 0:
+        status = 1
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+        files = {"render.log": log, "native-labels.json": media / "native-labels.json"}
+        if status == 0:
+            files["output.mp4"] = movies[0]
+        for name, path in files.items():
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > ENTRY_LIMITS[name]:
+                continue
+            archive.add(path, arcname=name, recursive=False)
+    return status if status >= 0 else 1
+
+
+def request_render(path: str, source: Path, media: Path, quality: str, timeout: int) -> int:
+    labels = media / "label-plan.json"
+    body = {"source": source.read_text(encoding="utf-8"), "quality": quality, "timeout": timeout,
+            "labels": labels.read_text(encoding="utf-8") if labels.is_file() else None}
+    raw = json.dumps(body).encode() + b"\n"
+    if len(raw) > MAX_REQUEST:
+        raise ValueError("Render request exceeds the sandbox input limit.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection, tempfile.TemporaryFile() as output:
+        connection.settimeout(timeout + 20)
+        connection.connect(path)
+        connection.sendall(raw)
+        while chunk := connection.recv(64 * 1024):
+            output.write(chunk)
+            if output.tell() > MAX_OUTPUT + len(DONE) + 3:
+                raise ValueError("Render exceeded its output limit.")
+        size = output.tell()
+        footer_size = len(DONE) + 3
+        if size < footer_size:
+            raise RuntimeError("The render sandbox did not report an exit status.")
+        output.seek(-footer_size, os.SEEK_END)
+        footer = output.read()
+        if not footer.startswith(DONE) or not footer[-3:].isdigit():
+            raise RuntimeError("The render sandbox sent an invalid exit status.")
+        status = int(footer[-3:])
+        if size == footer_size:
+            raise RuntimeError("The render sandbox is busy or unavailable. Try again shortly.")
+        output.seek(0)
+        received = set()
+        with tarfile.open(fileobj=output, mode="r|") as archive:
+            for entry in archive:
+                if (not entry.isfile() or entry.name not in ENTRY_LIMITS or entry.name in received
+                        or not 0 <= entry.size <= ENTRY_LIMITS[entry.name]):
+                    raise ValueError("The render sandbox returned an unexpected file.")
+                received.add(entry.name)
+                extracted = archive.extractfile(entry)
+                assert extracted is not None
+                if entry.name == "render.log":
+                    copyfileobj(extracted, sys.stdout.buffer)
+                    sys.stdout.buffer.flush()
+                else:
+                    with (media / entry.name).open("xb") as file:
+                        copyfileobj(extracted, file)
+        if status == 0 and "output.mp4" not in received:
+            raise RuntimeError("The render sandbox did not return an MP4.")
+        return status
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    serve = commands.add_parser("serve")
+    serve.add_argument("socket")
+    serve.add_argument("image")
+    serve.add_argument("--gid", type=int, default=10001)
+    serve.add_argument("--concurrency", type=int, default=2)
+    client = commands.add_parser("client")
+    client.add_argument("socket")
+    client.add_argument("source", type=Path)
+    client.add_argument("media", type=Path)
+    client.add_argument("quality", choices=QUALITY)
+    client.add_argument("timeout", type=int)
+    commands.add_parser("render")
+    args = parser.parse_args()
+    if args.action == "render":
+        return render_inside_container()
+    if args.action == "client":
+        return request_render(args.socket, args.source, args.media, args.quality, args.timeout)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image):
+        parser.error("the broker requires a locally built Docker image ID (sha256:...)")
+    os.umask(0o117)
+    with Broker(args.socket, args.image, args.concurrency) as broker:
+        try:
+            os.chown(args.socket, -1, args.gid)
+            os.chmod(args.socket, 0o660)
+            broker.serve_forever()
+        finally:
+            Path(args.socket).unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

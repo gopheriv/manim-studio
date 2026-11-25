@@ -19,7 +19,14 @@ from app.main import app
 from app.models import RenderJobRecord
 from app.render_identity import ArtifactManifest
 from app.visual.contract import FrameSample, VisualFinding, VisualReport
-from app.visual.vision_review import select_frames
+from app.visual.vision_review import select_frames, vision_output_schema
+
+
+def test_vision_region_is_nullable_and_required_for_strict_provider_output():
+    issue = vision_output_schema()["$defs"]["VisionIssue"]
+    assert set(issue["required"]) == set(issue["properties"])
+    region = issue["properties"]["region"]
+    assert "default" not in region and {"type": "null"} in region["anyOf"]
 
 
 @pytest.fixture
