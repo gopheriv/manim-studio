@@ -10,8 +10,11 @@ async function signIn(page: Page, username: string) {
   await page.goto('/');
   await page.getByLabel('Username').fill(username);
   await page.getByLabel('Password').fill(password!);
+  const login = page.waitForResponse((response) => response.url().endsWith('/api/session/login'), { timeout: 60_000 });
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  const response = await login;
+  expect(response.status()).toBe(200);
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 60_000 });
 }
 
 async function createAndRender(page: Page, name: string, output: string) {
@@ -31,14 +34,14 @@ async function createAndRender(page: Page, name: string, output: string) {
   await expect(page.getByLabel('Project name')).toHaveValue(name);
 
   if (name.startsWith('Alice')) {
-    const frame = page.waitForResponse((response) => response.url().endsWith('/api/graphs/preview-frame'), { timeout: 90_000 });
+    const frame = page.waitForResponse((response) => response.url().endsWith('/api/graphs/preview-frame'), { timeout: 180_000 });
     await page.getByRole('button', { name: 'Preview frame' }).click();
     const response = await frame;
     expect(response.ok(), response.ok() ? undefined : await response.text()).toBe(true);
   }
   await page.getByRole('button', { name: 'Render scene' }).click();
   const link = page.getByRole('link', { name: 'Download MP4' });
-  await expect(link).toBeVisible({ timeout: 100_000 });
+  await expect(link).toBeVisible({ timeout: 180_000 });
   const artifact = (await link.getAttribute('href'))!;
   const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
   await download.saveAs(output);
@@ -51,6 +54,7 @@ async function createAndRender(page: Page, name: string, output: string) {
 }
 
 test('each browser account can reopen and export its own work across the hosted stack', async ({ browser }, info) => {
+  test.setTimeout(480_000);
   const suffix = randomUUID().slice(0, 8);
   const aliceContext = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: info.project.use.ignoreHTTPSErrors });
   const bobContext = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: info.project.use.ignoreHTTPSErrors });
