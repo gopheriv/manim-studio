@@ -23,11 +23,14 @@ async function createAndRender(page: Page, name: string, output: string) {
   await picker.selectOption({ label: 'Geometry · Circle transformation' });
   await expect(page.getByLabel('Project name')).toHaveValue(/Circle transformation/i);
   await page.getByLabel('Project name').fill(name);
+  const saveResponse = page.waitForResponse((response) =>
+    response.request().method() === 'PUT' && /\/api\/projects\/[^/]+$/.test(response.url()), { timeout: 60_000 });
   await page.getByRole('button', { name: 'Save project' }).click();
+  const response = await saveResponse;
+  expect(response.status()).toBe(200);
+  const project = await response.json();
+  expect(project.name).toBe(name);
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
-  const projects = await (await page.request.get('/api/projects')).json();
-  const project = projects.find((item: { name: string }) => item.name === name);
-  expect(project).toBeDefined();
   await page.reload();
   await expect(page.getByLabel('Open project').locator('option').filter({ hasText: name })).toHaveCount(1);
   await page.getByLabel('Open project').selectOption(project.id);

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from .account_context import account_id, hosted_mode
 from .account_quotas import admit_queued_render, ensure_storage_space, lock_account, preview_slot, release_render_slot, reserve_render_slot
@@ -664,8 +666,9 @@ class RenderManager:
 
     def _set_status(self, job_id: str, status: JobStatus, message: str | None = None, *,
                     diagnostics: list[ValidationIssue] | None = None, only_queued: bool = False,
-                    manifest: ArtifactManifest | None = None, stage: ActiveRenderStage | None = None) -> RenderJob | None:
-        with session_scope() as session:
+                    manifest: ArtifactManifest | None = None, stage: ActiveRenderStage | None = None,
+                    transaction: Session | None = None) -> RenderJob | None:
+        with (session_scope() if transaction is None else nullcontext(transaction)) as session:
             record = session.get(RenderJobRecord, job_id)
             if record is None:
                 return None
@@ -916,12 +919,11 @@ class RenderManager:
                 manifest_path = output_path.with_name("manifest.json")
                 atomic_json(manifest_path, published.model_dump_json(by_alias=True, indent=2).encode())
                 persisted.append(self.artifact_store.persist_file(manifest_path, f"renders/{job_id}/manifest.json", "application/json"))
-                record.artifact_path = artifact
-                record.request_data = {**record.request_data, "manifest": published.model_dump(mode="json", by_alias=True)}
-                record.status = "succeeded"
-                record.message = "Render completed and the MP4 artifact was verified."
-                record.updated_at = datetime.now(UTC)
-                return self._job_from_record(record)
+                completed = self._set_status(job_id, "succeeded", "Render completed and the MP4 artifact was verified.",
+                                             manifest=published, transaction=session)
+                if completed is None or completed.status != "succeeded":
+                    raise CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
+                return completed
         except Exception:
             for location in persisted:
                 try:
