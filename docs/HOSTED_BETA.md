@@ -5,13 +5,22 @@ Hosted mode uses invite-only accounts. The operator creates each account with th
 ## Deploy to Linux staging
 
 1. Back up PostgreSQL and the project and render storage together. Drain the render queue and stop writers before migrating an existing workspace. Use a disposable copy for staging.
-2. Build `Dockerfile.api` at the release commit and tag it `manim-studio-render:beta`. Start the broker under a supervisor on the Linux host. It needs Docker access and a private socket parent directory. Use a mode-0750 directory with group ID `10001`, shared with the non-root API and worker. Start with an unused `sandbox.sock` path.
+2. Build `Dockerfile.api` at the release commit and tag it `manim-studio-render:beta`. Run the broker on the Linux host
+   with the systemd unit, so it comes back after a crash or reboot. It needs Docker access and recreates
+   `/run/manim-studio` (mode 0750, group 10001, shared with the non-root API and worker) at every start.
 
    ```bash
    docker build -f Dockerfile.api -t manim-studio-render:beta .
-   image=$(docker image inspect --format '{{.Id}}' manim-studio-render:beta)
-   python3 services/api/app/sandbox_transport.py serve /run/manim-studio/sandbox.sock "$image"
+   docker build -f Dockerfile.web -t manim-studio-web:beta .
+   install -d -m 0700 /etc/manim-studio
+   install -m 0644 deploy/systemd/manim-studio-broker.service /etc/systemd/system/
+   install -m 0600 deploy/systemd/broker.env.example /etc/manim-studio/broker.env
+   sed -i "s|^MANIM_STUDIO_RENDER_IMAGE_ID=.*|MANIM_STUDIO_RENDER_IMAGE_ID=$(docker image inspect --format '{{.Id}}' manim-studio-render:beta)|" \
+     /etc/manim-studio/broker.env
+   systemctl daemon-reload && systemctl enable --now manim-studio-broker
    ```
+
+   Set `MANIM_STUDIO_SANDBOX_DIR=/run/manim-studio` for Compose.
 
 3. Set deployment-specific URL-safe `POSTGRES_PASSWORD` and `MANIM_STUDIO_DB_APP_PASSWORD` (for example `openssl rand -hex 24` each). The first is used only by the one-shot `migrate` service, which applies migrations and provisions the `manim_app` role that the API and render worker use. Also set `MANIM_STUDIO_PUBLIC_ORIGIN` to the exact browser origin including any nonstandard port, `MANIM_STUDIO_SANDBOX_DIR` to the broker’s socket directory, and `MANIM_STUDIO_TLS_DIR` to a directory with `site.crt` and `site.key` readable by the unprivileged nginx user. Keep the TLS key readable only by its owner and nginx. The overlay binds HTTPS on loopback at port 8443 by default. Use an authenticated ingress for the invite-only pilot.
 
@@ -138,23 +147,41 @@ Pull requests run neither job; they run the gate's unit tests with the backend s
 
 ### Backup and restore
 
-Back up the database and the artifact store together, with writers stopped:
+Automated backups are encrypted on the host with restic and kept off-host. Each run dumps PostgreSQL (`--no-owner
+--no-privileges`) and then archives the matching artifact volume. It verifies both against a SHA-256 manifest, stores
+them as one snapshot, keeps 7 daily, 4 weekly and 6 monthly snapshots, deletes the unencrypted staging copy and writes
+`/var/lib/manim-studio/backup-status.json`, which the monitor checks.
 
-1. Close ingress, let queued and running renders finish (`SELECT count(*) FROM render_jobs WHERE status IN
-   ('queued','running')` returns 0), then `docker compose ... stop web api render-worker`.
-2. `docker compose ... exec -T db pg_dump -U manim -d manim_studio --format=custom --no-owner > postgres.dump`.
-3. Archive the `studio-data` volume as root with numeric owners, for example
-   `docker run --rm -v PROJECT_studio-data:/data:ro --user 0 --entrypoint tar API_IMAGE -C /data --numeric-owner -cf - . > artifacts.tar`.
-   Record SHA-256 sums for both files and a per-file inventory. Redis holds only the drained queue. Qdrant is a derived
-   index; rebuild it with `POST /api/ai/reindex` if dense retrieval is used.
+```bash
+install -m 0644 deploy/backup/manim-studio-backup.service deploy/backup/manim-studio-backup.timer /etc/systemd/system/
+install -m 0600 deploy/backup/backup.env.example /etc/manim-studio/backup.env       # set the repository and credentials
+(umask 077; head -c 48 /dev/urandom | base64 > /etc/manim-studio/restic.password)  # store a copy off-host as well
+python3 services/api/scripts/backup_hosted.py init --env-file /etc/manim-studio/backup.env
+systemctl daemon-reload && systemctl enable --now manim-studio-backup.timer
+systemctl start manim-studio-backup.service && cat /var/lib/manim-studio/backup-status.json   # first backup
+```
 
-To restore, create the new stack's containers without starting them (`docker compose ... create`), then start only `db`.
-Check the backup checksums and `pg_restore -U manim -d manim_studio --no-owner --exit-on-error < postgres.dump`. Extract
-`artifacts.tar` into the empty `studio-data` volume with `tar --numeric-owner -xpf -`. Compare the inventory and row
-counts with the backup, then start the stack. The existing accounts and passwords come back with the database. On the
-disposable stack (2026-12-04, 29 artifact files) the backup took 4.8 s. The restore loaded the database and artifacts
-18 s after starting a clean stack, and served the first verified MP4 download at 57 s. Production data and storage
-will differ, so measure it again on the production host.
+Online backups are consistent for every MP4 the dump references, unless that MP4 was deleted during the backup. For a
+planned migration, add `--quiesce` to stop the API, web and workers for the duration, or close ingress and drain the
+queue first. Redis holds only the queue. Qdrant is a derived index; rebuild it with `POST /api/ai/reindex` if dense
+retrieval is used. Without the restic password the backups cannot be read, so keep a copy off the host.
+
+To restore into a clean stack (new volumes or a new host):
+
+```bash
+python3 services/api/scripts/backup_hosted.py restore --env-file /etc/manim-studio/backup.env --to /root/restore
+docker compose -f docker-compose.yml -f docker-compose.hosted.yml create
+docker compose -f docker-compose.yml -f docker-compose.hosted.yml up -d --wait db
+python3 services/api/scripts/backup_hosted.py load --backup /root/restore --compose-project PROJECT \
+  --image manim-studio-render:beta
+docker compose -f docker-compose.yml -f docker-compose.hosted.yml up -d --wait   # migrate re-provisions manim_app
+```
+
+`load` refuses a non-empty database or volume. It checks the manifest checksums before loading, then the file
+inventory, row counts and Alembic revision after. Accounts and passwords come back with the database. Sessions also
+return, but expire within 12 hours. The rehearsal measures this path in CI: on GitHub-hosted runners (2 CPUs, 8 GB)
+the first verified MP4 was served 35–41 s after starting the clean stack. Measure it again on the production host
+with production data.
 
 ### Still to run at the final HTTPS address
 
