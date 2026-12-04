@@ -243,6 +243,8 @@ test('each account is denied the other account\'s records even with exact IDs', 
     expect(projects.some((item: { id: string }) => item.id === project.id), 'project list').toBe(false);
     const templates = await (await request.get('/api/library/components')).json();
     expect(templates.some((item: { id: string }) => owner.template!.endsWith(item.id)), 'template list').toBe(false);
+    const storage = await (await request.get('/api/account/storage')).json();
+    expect(storage.renders.some((item: { id: string }) => owner.render.endsWith(item.id)), 'storage list').toBe(false);
 
     const reads = [projectUrl, `${projectUrl}/scenes`, sceneUrl, `${sceneUrl}/revisions`, `${projectUrl}/assets`, owner.asset!.url,
       `${projectUrl}/renders`, owner.render, `${owner.render}/logs`, `${owner.render}/manifest`, owner.artifact,
@@ -264,6 +266,7 @@ test('each account is denied the other account\'s records even with exact IDs', 
       [`DELETE ${owner.asset!.url}`, () => request.delete(owner.asset!.url, { headers })],
       [`DELETE ${owner.template}`, () => request.delete(owner.template!, { headers })],
       [`POST ${owner.render}/cancel`, () => request.post(`${owner.render}/cancel`, { headers })],
+      [`DELETE ${owner.render}`, () => request.delete(owner.render, { headers })],
       [`POST ${owner.render}/vision-review`, () => request.post(`${owner.render}/vision-review`, { headers, data: {} })],
       [`POST ${owner.run}/stop`, () => request.post(`${owner.run}/stop`, { headers, data: { status: 'cancelled' } })],
       [`POST ${owner.run}/reject`, () => request.post(`${owner.run}/reject`, { headers })],
@@ -278,6 +281,23 @@ test('each account is denied the other account\'s records even with exact IDs', 
       [`DELETE ${projectUrl}`, () => request.delete(projectUrl, { headers })],
     ];
     for (const [label, send] of writes) await expectDenied(await send(), label, secret);
+
+    // Nested references: IDs inside a request body that name the other account's records.
+    const patch = { schema_version: 'm2m.patch.v1', base_revision: '0'.repeat(64), operations: [], reason: 'intrusion' };
+    await expectDenied(await request.post('/api/graph-patches/apply', { headers,
+      data: { ...graph, projectId: project.id, sceneId: project.activeSceneId, patch } }),
+    'POST /api/graph-patches/apply for the other scene', secret);
+    const ownProject = (owner === a ? b : a).project;
+    const borrowedRun = await request.post('/api/renders', { headers, data: { graph: ownProject.graph,
+      timeline: ownProject.timeline, scene: ownProject.scene, projectId: ownProject.id, sceneId: ownProject.activeSceneId,
+      approvedRunId: owner.run!.split('/').pop() } });
+    expect([404, 409], 'an export cannot claim the other account\'s approved AI run').toContain(borrowedRun.status());
+    expect(await borrowedRun.text()).not.toContain(secret);
+    // The shared search index never holds account templates, so a search cannot surface them.
+    const templateName = `${project.name} template`;
+    const search = await request.post('/api/ai/search-components', { headers, data: { query: templateName, limit: 30 } });
+    expect(search.status()).toBe(200);
+    expect(await search.text(), 'search returns no private template').not.toContain(owner.template!.split('/').pop()!);
 
     // Copying the owner's asset record into the intruder's own project must not expose or delete its bytes.
     const own = owner === a ? b : a;
@@ -302,6 +322,9 @@ test('each account is denied the other account\'s records even with exact IDs', 
     expect(Buffer.from(await (await mine.get(owner.asset!.url)).body()).equals(owner.asset!.bytes)).toBe(true);
     expect((await mine.get(owner.template!)).status()).toBe(200);
     expect(sha256(Buffer.from(await (await mine.get(owner.artifact)).body()))).toBe(owner.sha256);
+    const ownStorage = await (await mine.get('/api/account/storage')).json();
+    expect(ownStorage.renders.some((item: { id: string }) => owner.render.endsWith(item.id)), 'owner storage lists its MP4')
+      .toBe(true);
     const revisions = await (await mine.get(`${sceneUrl}/revisions`)).json();
     expect(revisions.map((item: { id: string }) => item.id)).toEqual(owner.revision ? [owner.revision] : []);
   }

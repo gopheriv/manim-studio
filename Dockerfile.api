@@ -16,10 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN groupadd --gid 10001 studio && useradd --uid 10001 --gid studio --create-home studio
 WORKDIR /app
-COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /usr/local/bin/uv
 COPY services/api/pyproject.toml services/api/uv.lock /app/
 # Install the locked runtime dependencies into the system interpreter (no dev tools in the image).
-RUN uv export --frozen --no-dev --no-hashes --project /app -o /tmp/requirements.txt \
+# uv is mounted only for this step, so the build tool never ships in the runtime image.
+RUN --mount=from=ghcr.io/astral-sh/uv:0.11.6,source=/uv,target=/usr/local/bin/uv \
+    uv export --frozen --no-dev --no-hashes --project /app -o /tmp/requirements.txt \
     && uv pip install --system --no-cache -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 COPY services/api/app /app/app

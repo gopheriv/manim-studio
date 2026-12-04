@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backup_hosted import create_backup, fetch, load_backup, psql, read_env_file, store, table_counts  # noqa: E402
 from hosted_stack import Stack, launch, prepare_stack, run, stop_broker, write_private  # noqa: E402
 from verify_compose_rendering import SCENE, wait_for  # noqa: E402
 from verify_hosted_recovery import StagingAccount  # noqa: E402
@@ -45,26 +47,10 @@ LEGACY_PORT = 8463
 MIGRATION = "20261125_0006"
 PREVIOUS_REVISION = "20261112_0005"
 SCRUBBED = ("MANIM_STUDIO_", "POSTGRES_", "AWS_", "OPENAI_", "COMPOSE_")
-INVENTORY = """
-import hashlib, json
-from pathlib import Path
-root = Path('/data')
-print(json.dumps({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                  for p in sorted(root.rglob('*')) if p.is_file()}))
-"""
-TABLES = ("accounts", "projects", "project_revisions", "render_jobs", "proposal_runs", "saved_components")
 
 
 def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 class Rehearsal:
@@ -161,74 +147,19 @@ class Rehearsal:
             "template": template["id"], "render": {"id": job["id"], "project": first["id"],
                                                    "sha256": manifest["verification"]["sha256"]}})
 
-    # Backup and restore ------------------------------------------------------------------------------------------
-
-    def psql(self, project: str, query: str) -> str:
-        return run("docker", "exec", f"{project}-db-1", "psql", "-U", "manim", "-d", "manim_studio", "-tA", "-v",
-                   "ON_ERROR_STOP=1", "-c", query)
-
-    def table_counts(self, project: str) -> dict:
-        present = set(self.psql(project, "SELECT tablename FROM pg_tables WHERE schemaname = 'public';").split())
-        return {table: int(self.psql(project, f"SELECT count(*) FROM {table};")) for table in TABLES if table in present}
-
-    def inventory(self, project: str, image: str) -> dict:
-        return json.loads(run("docker", "run", "--rm", "--network", "none", "-v", f"{project}_studio-data:/data:ro",
-                              "--user", "0", "--entrypoint", "python", image, "-c", INVENTORY, timeout=600))
+    # Backup and restore (shared with the operator's backup_hosted.py) -----------------------------------------
 
     def backup(self, project: str, image: str, name: str) -> dict:
         """Back up PostgreSQL and the matching artifact volume while API and workers are stopped."""
-        running = [line for line in run("docker", "ps", "--format", "{{.Names}}").splitlines()
-                   if line.startswith(f"{project}-") and any(service in line for service in ("-api-", "-render-worker-"))]
-        assert not running, f"Stop writers before the backup: {running}"
-        active = int(self.psql(project, "SELECT count(*) FROM render_jobs WHERE status IN ('queued', 'running');"))
-        assert active == 0, f"{active} renders are still queued or running"
         target = self.work / "backups" / name
-        target.mkdir(parents=True, exist_ok=False)
-        started = time.monotonic()
-        with (target / "postgres.dump").open("wb") as stream:
-            subprocess.run(["docker", "exec", f"{project}-db-1", "pg_dump", "-U", "manim", "-d", "manim_studio",
-                            "--format=custom", "--no-owner"], stdout=stream, check=True, timeout=600)
-        with (target / "artifacts.tar").open("wb") as stream:
-            subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{project}_studio-data:/data:ro",
-                            "--user", "0", "--entrypoint", "tar", image, "-C", "/data", "--numeric-owner", "-cf", "-",
-                            "."], stdout=stream, check=True, timeout=1800)
-        inventory = self.inventory(project, image)
-        (target / "artifacts.sha256.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
-        manifest = {
-            "createdAt": now(), "composeProject": project, "image": run("docker", "image", "inspect", "--format",
-                                                                         "{{.Id}}", image),
-            "alembicRevision": self.psql(project, "SELECT version_num FROM alembic_version;"),
-            "tables": self.table_counts(project), "artifactFiles": len(inventory),
-            "files": {name: {"sha256": sha256_file(target / name), "bytes": (target / name).stat().st_size}
-                      for name in ("postgres.dump", "artifacts.tar", "artifacts.sha256.json")},
-            "excluded": {"redis": "render queue drained before the backup",
-                         "qdrant": "derived retrieval index; rebuild with POST /api/ai/reindex"},
-            "seconds": round(time.monotonic() - started, 1),
-        }
-        (target / "backup-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest = create_backup(project, image, target, require_stopped=True)
         return {"path": str(target), **manifest}
 
-    def restore_volumes(self, backup: Path, project: str, image: str, start_db) -> dict:
+    @staticmethod
+    def restore_volumes(backup: Path, project: str, image: str, start_db) -> dict:
         """Load a verified backup into a fresh database and an empty artifact volume."""
-        manifest = json.loads((backup / "backup-manifest.json").read_text(encoding="utf-8"))
-        for name, expected in manifest["files"].items():
-            assert sha256_file(backup / name) == expected["sha256"], f"{name} does not match its backup checksum"
         start_db()
-        assert self.table_counts(project) == {}, "The restore target database is not empty"
-        assert self.inventory(project, image) == {}, "The restore target artifact volume is not empty"
-        with (backup / "postgres.dump").open("rb") as stream:
-            subprocess.run(["docker", "exec", "-i", f"{project}-db-1", "pg_restore", "-U", "manim", "-d", "manim_studio",
-                            "--no-owner", "--exit-on-error"], stdin=stream, check=True, timeout=600)
-        with (backup / "artifacts.tar").open("rb") as stream:
-            subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "-v", f"{project}_studio-data:/data",
-                            "--user", "0", "--entrypoint", "tar", image, "-C", "/data", "--numeric-owner", "-xpf", "-"],
-                           stdin=stream, check=True, timeout=1800)
-        expected_inventory = json.loads((backup / "artifacts.sha256.json").read_text(encoding="utf-8"))
-        restored = self.inventory(project, image)
-        assert restored == expected_inventory, "Restored artifact files differ from the backup inventory"
-        assert self.psql(project, "SELECT version_num FROM alembic_version;") == manifest["alembicRevision"]
-        assert self.table_counts(project) == manifest["tables"], "Restored row counts differ from the backup"
-        return {"tables": manifest["tables"], "artifactFiles": len(restored), "alembicRevision": manifest["alembicRevision"]}
+        return load_backup(backup, project, image)
 
     # Hosted release on migrated volumes -------------------------------------------------------------------------
 
@@ -247,9 +178,9 @@ class Rehearsal:
                               source=Path(self.args.source), api_image=self.args.api_image,
                               web_image=self.args.web_image, postgres_password=password)
         launch(stack, ["a", "b"])
-        revision = self.psql(self.project, "SELECT version_num FROM alembic_version;")
+        revision = psql(self.project, "SELECT version_num FROM alembic_version;")
         assert revision == MIGRATION, revision
-        owners = self.psql(self.project, "SELECT count(*) FROM projects WHERE owner_id IS NOT NULL;")
+        owners = psql(self.project, "SELECT count(*) FROM projects WHERE owner_id IS NOT NULL;")
         assert owners == "0", "Migration assigned owners without an operator decision"
         a, b = self.account(stack, "a"), self.account(stack, "b")
         legacy_urls = [f"/api/projects/{project}" for project in legacy["projects"]] + [
@@ -304,6 +235,13 @@ class Rehearsal:
         (self.work / "snapshot.json").write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
         stack.compose("stop", "web", "api", "render-worker", capture=False)
         backup = self.backup(self.project, self.args.api_image, "hosted")
+        backup["restorePath"] = backup["path"]
+        if self.args.restic_env:
+            # The operator path: encrypt into restic, drop the local copy, then restore from restic only.
+            settings = read_env_file(Path(self.args.restic_env))
+            backup["restic"] = store(settings, Path(backup["path"]), self.project)
+            shutil.rmtree(backup["path"])
+            backup["restorePath"] = str(fetch(settings, self.work / "backups" / "from-restic"))
         return self.record("backup", {**backup, "snapshot": {key: {"projects": len(value["projects"]),
                                                                     "renders": len(value["renders"])}
                                                               for key, value in snapshot.items()}})
@@ -323,12 +261,12 @@ class Rehearsal:
     def phase_downgrade(self) -> dict:
         """Exercise the schema downgrade on the disposable migrated copy after its backup."""
         stack = Stack(self.work / "upgrade-state")
-        before = self.table_counts(self.project)
+        before = table_counts(self.project)
         stack.compose("run", "--rm", "--no-deps", "migrate", "python", "-m", "alembic", "downgrade", PREVIOUS_REVISION,
                       capture=False, timeout=300)
-        revision = self.psql(self.project, "SELECT version_num FROM alembic_version;")
-        after = self.table_counts(self.project)
-        owner_columns = self.psql(self.project, "SELECT count(*) FROM information_schema.columns "
+        revision = psql(self.project, "SELECT version_num FROM alembic_version;")
+        after = table_counts(self.project)
+        owner_columns = psql(self.project, "SELECT count(*) FROM information_schema.columns "
                                                 "WHERE table_schema = 'public' AND column_name = 'owner_id';")
         assert revision == PREVIOUS_REVISION and "accounts" not in after and owner_columns == "0", (revision, after)
         assert all(after[table] == before[table] for table in after), (before, after)
@@ -337,7 +275,7 @@ class Rehearsal:
         return self.record("downgrade", {"from": MIGRATION, "to": revision, "rowsBefore": before, "rowsAfter": after})
 
     def phase_restore(self) -> dict:
-        backup = self.work / "backups" / "hosted"
+        backup = Path(self.load("backup")["restorePath"])
         snapshot = json.loads((self.work / "snapshot.json").read_text(encoding="utf-8"))
         project = f"{self.project}-restored"
         started = time.monotonic()
@@ -382,7 +320,7 @@ class Rehearsal:
         for project_entry in snapshot["a"]["projects"]:
             assert other.call(f"/api/projects/{project_entry['id']}")[0] == 404, "Isolation changed after restore"
         total = round(time.monotonic() - started, 1)
-        evidence = {"composeProject": project, "origin": stack.origin, "apiImageId": stack.meta["apiImageId"],
+        evidence = {"composeProject": project, "origin": stack.origin, "restoredFrom": "restic" if self.args.restic_env else "local", "apiImageId": stack.meta["apiImageId"],
                     "webImageId": stack.meta["webImageId"], **loaded, "verifiedMp4s": verified,
                     "secondsToDataLoaded": round(restored_at - started, 1), "secondsToFirstVerifiedMp4": first_verified,
                     "secondsToAllVerified": total,
@@ -437,6 +375,8 @@ def main() -> None:
     parser.add_argument("--project", default="m2m-rehearsal")
     parser.add_argument("--port", type=int, default=8453)
     parser.add_argument("--phases", default=",".join(PHASES), help=f"comma-separated subset of {', '.join(PHASES)}")
+    parser.add_argument("--restic-env", help="backup_hosted.py env file: send the hosted backup through restic and "
+                                             "restore it from there")
     parser.add_argument("--cleanup", action="store_true", help="remove every rehearsal stack and its volumes, then exit")
     args = parser.parse_args()
     rehearsal = Rehearsal(args)
