@@ -12,7 +12,7 @@ on:
       hosted:
         description: Hosted beta release checks or the image scan to run. Any choice but none skips the regular jobs.
         type: choice
-        options: [none, disposable, staging, both, scan]
+        options: [none, disposable, staging, both, scan, repeat]
         default: none
 
 permissions:
@@ -138,6 +138,49 @@ jobs:
           name: playwright-full-traces
           path: test-results/
           retention-days: 7
+
+  # The timeline editor test (reactive-catalog) failed intermittently on the example-open race. Run it ten times on
+  # request (hosted=repeat) to show the fix holds; no retries, so one failure fails the job.
+  timeline-repeat:
+    name: Timeline editor test, repeated
+    if: ${{ inputs.hosted == 'repeat' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.11.6'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+      - name: Install Manim system dependencies
+        run: bash .github/scripts/install-manim-system-deps.sh
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Install locked Python dependencies
+        working-directory: services/api
+        run: |
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Reactive catalog timeline test, ten times
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: timeline-repeat.json
+        run: npx playwright test e2e/reactive-catalog.spec.ts --repeat-each=10 --retries=0 --reporter=list,json
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: timeline-repeat-evidence
+          path: |
+            timeline-repeat.json
+            test-results/
+          retention-days: 14
 
   compose-render-recovery:
     name: Compose images and render recovery
