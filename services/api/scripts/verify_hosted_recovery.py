@@ -496,12 +496,15 @@ def main() -> None:
     parser.add_argument("--ca-file", help="trust this certificate for the loopback stack")
     parser.add_argument("--local-self-signed-cert", action="store_true", help="skip TLS verification (isolated loopback only)")
     parser.add_argument("--evidence", type=Path, help="write per-check results as JSON")
+    parser.add_argument("--staging-host", action="store_true",
+                        help="allow the deployment's real HTTPS origin when run on its own Docker host (staging only: "
+                             "the checks stop and kill the render worker)")
     parser.add_argument("--allow-swap-gap", action="store_true",
                         help="accept a sandbox whose memory-swap limit the host dropped (disposable hosts only)")
     args = parser.parse_args()
     parsed = urlsplit(args.origin)
-    if parsed.scheme != "https" or parsed.hostname not in {"localhost", "127.0.0.1"}:
-        parser.error("Use a disposable HTTPS development stack on loopback.")
+    if parsed.scheme != "https" or (parsed.hostname not in {"localhost", "127.0.0.1"} and not args.staging_host):
+        parser.error("Use a disposable HTTPS stack on loopback, or --staging-host on the staging deployment's own host.")
     if docker("info", "--format", "{{.OSType}}") != "linux":
         parser.error("Run on the Linux Docker host of the disposable stack.")
     context = ssl.create_default_context(cafile=args.ca_file)

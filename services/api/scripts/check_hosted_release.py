@@ -18,7 +18,9 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -147,14 +149,47 @@ def check_checks(name: str, evidence: dict, required: tuple[str, ...]) -> list[s
     return errors
 
 
-def check_backup_status(status: dict) -> list[str]:
-    """backup_hosted.py's status file: a stored snapshot and no error since."""
+def check_backup_status(status: dict, max_age_hours: float | None = None) -> list[str]:
+    """backup_hosted.py's status file: a stored snapshot and no error since, recent enough at sign-off."""
     errors = []
+    if max_age_hours is not None and status.get("lastSuccessAt"):
+        age = datetime.now(UTC) - datetime.fromisoformat(status["lastSuccessAt"].replace("Z", "+00:00"))
+        if age > timedelta(hours=max_age_hours):
+            errors.append(f"backup: the last stored snapshot is {age} old (more than {max_age_hours:g} h).")
     if not status.get("lastSuccessAt") or not status.get("snapshot"):
         errors.append("backup: no successful encrypted snapshot was recorded.")
     if status.get("lastError"):
         errors.append(f"backup: the last run failed: {status['lastError']}")
     return errors
+
+
+def check_identity(identity: dict, commit: str | None, origin: str | None, evidence: dict[str, str | None]) -> list[str]:
+    """Final sign-off binds every result to one deployment: its commit, image IDs and HTTPS origin."""
+    errors = []
+    for field in ("commit", "apiImageId", "webImageId", "origin"):
+        if not identity.get(field):
+            errors.append(f"identity: '{field}' is missing.")
+    if commit and identity.get("commit") and not identity["commit"].startswith(commit) and not commit.startswith(identity["commit"]):
+        errors.append(f"identity: the deployment runs {identity['commit']}, not the commit being signed off ({commit}).")
+    if origin and identity.get("origin") and identity["origin"] != origin:
+        errors.append(f"identity: the deployment is {identity['origin']}, but the tests ran against {origin}.")
+    for name, image in evidence.items():
+        if image is None:
+            errors.append(f"{name}: the evidence does not name its image.")
+        elif identity.get("apiImageId") and image != identity["apiImageId"]:
+            errors.append(f"{name}: ran on image {image}, not the deployed {identity['apiImageId']}.")
+    return errors
+
+
+def deployment_identity(project: str, commit: str, origin: str) -> dict:
+    """Read the running containers' image IDs on the Docker host of a deployment."""
+    def image(service: str) -> str:
+        return subprocess.check_output(["docker", "inspect", "--format", "{{.Image}}", f"{project}-{service}-1"],
+                                       text=True, timeout=30).strip()
+    api, worker = image("api"), image("render-worker")
+    if api != worker:
+        raise SystemExit(f"The API ({api}) and render worker ({worker}) run different images.")
+    return {"commit": commit, "origin": origin, "composeProject": project, "apiImageId": api, "webImageId": image("web")}
 
 
 def check_rehearsal(directory: Path) -> list[str]:
@@ -183,6 +218,13 @@ def scan_for_secrets(paths: list[Path], secrets: list[str]) -> list[str]:
     return errors
 
 
+def account_passwords(files: list[Path], environ: dict[str, str]) -> list[str]:
+    paths = [*files] + ([Path(environ["MANIM_STUDIO_E2E_HOSTED_ACCOUNTS"])]
+                        if environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS") else [])
+    return [item.get("password", "") for path in paths if path.is_file()
+            for item in load(path).get("accounts", {}).values()]
+
+
 def load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -192,6 +234,14 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     commands = parser.add_subparsers(dest="command", required=True)
     config = commands.add_parser("config")
     config.add_argument("--final", action="store_true")
+    identity = commands.add_parser("identity", help="record the running deployment's commit, images and origin")
+    identity.add_argument("--compose-project", required=True)
+    identity.add_argument("--commit", required=True)
+    identity.add_argument("--origin", required=True)
+    identity.add_argument("--out", type=Path, required=True)
+    scan = commands.add_parser("scan", help="fail if files that will be uploaded hold credentials")
+    scan.add_argument("paths", type=Path, nargs="+")
+    scan.add_argument("--secrets", type=Path, nargs="*", default=[])
     report = commands.add_parser("report")
     report.add_argument("--playwright", type=Path, nargs="+", required=True, help="Playwright JSON reports")
     report.add_argument("--recovery", type=Path)
@@ -200,7 +250,10 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     report.add_argument("--lifecycle", action="store_true", help="require the account lifecycle browser tests")
     report.add_argument("--operations", type=Path, help="verify_host_operations.py evidence")
     report.add_argument("--backup", type=Path, help="backup_hosted.py status file")
-    report.add_argument("--final", action="store_true")
+    report.add_argument("--final", action="store_true",
+                        help="release sign-off: requires lifecycle, recovery, limits, backup and identity evidence")
+    report.add_argument("--identity", type=Path, help="the deployment identity from the identity command")
+    report.add_argument("--commit", help="the commit being signed off (default: GITHUB_SHA)")
     report.add_argument("--scan", type=Path, nargs="*", default=[], help="files or directories that will be uploaded")
     report.add_argument("--secrets", type=Path, nargs="*", default=[],
                         help="more accounts files whose passwords must not appear in uploaded files")
@@ -208,16 +261,37 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     args = parser.parse_args(argv)
     environ = dict(os.environ if environ is None else environ)
     gaps: list[str] = []
+    if args.command == "identity":
+        recorded = deployment_identity(args.compose_project, args.commit, args.origin)
+        args.out.write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(recorded, indent=2))
+        return 0
+    if args.command == "scan":
+        errors = scan_for_secrets([path for path in args.paths if path.exists()], account_passwords(args.secrets, environ))
+        for error in errors:
+            print(f"FAIL {error}")
+        print("No credentials found." if not errors else f"Credential scan failed with {len(errors)} problem(s).")
+        return 1 if errors else 0
     if args.command == "config":
         errors = check_config(environ, final=args.final)
     else:
+        if args.final:
+            # Sign-off needs the whole evidence set, not just the browser suites.
+            args.lifecycle = True
+            for flag, value in (("--recovery", args.recovery), ("--limits", args.limits), ("--backup", args.backup),
+                                ("--identity", args.identity)):
+                if value is None:
+                    print(f"FAIL Release sign-off needs {flag} evidence.")
+            if None in (args.recovery, args.limits, args.backup, args.identity):
+                print("Hosted release gate failed: required evidence was not supplied.")
+                return 1
         required = dict(REQUIRED_BROWSER_TESTS)
         if args.rehearsal:
             required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
         if args.lifecycle:
             required[LIFECYCLE_BROWSER_TESTS[0]] = LIFECYCLE_BROWSER_TESTS[1]
-        missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup]
-                   if path and not path.is_file()]
+        missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup,
+                                     args.identity] if path and not path.is_file()]
         if args.rehearsal and not args.rehearsal.is_dir():
             missing.append(args.rehearsal)
         errors = [f"{path} is missing; its checks did not complete." for path in missing]
@@ -234,18 +308,23 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         if args.operations and args.operations.is_file():
             errors += check_checks("host operations", load(args.operations), REQUIRED_OPERATION_CHECKS)
         if args.backup and args.backup.is_file():
-            errors += check_backup_status(load(args.backup))
+            errors += check_backup_status(load(args.backup), 26 if args.final else None)
         if args.rehearsal and args.rehearsal.is_dir():
             errors += check_rehearsal(args.rehearsal)
         if args.final and gaps:
             errors += [f"Open gap at the final address: {gap}" for gap in gaps]
-        secrets = []
-        account_files = [*args.secrets] + ([Path(environ["MANIM_STUDIO_E2E_HOSTED_ACCOUNTS"])]
-                                           if environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS") else [])
-        for path in account_files:
-            if path.is_file():
-                secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
-        errors += scan_for_secrets([path for path in [*args.playwright, *args.scan] if path.exists()], secrets)
+        if args.identity and args.identity.is_file():
+            evidence_images = {}
+            if args.recovery and args.recovery.is_file():
+                evidence_images["recovery"] = load(args.recovery).get("apiImage")
+            if args.limits and args.limits.is_file():
+                evidence_images["render limits"] = load(args.limits).get("image")
+            if args.backup and args.backup.is_file():
+                evidence_images["backup"] = load(args.backup).get("image")
+            errors += check_identity(load(args.identity), args.commit or environ.get("GITHUB_SHA"),
+                                     environ.get("MANIM_STUDIO_E2E_HOSTED_URL"), evidence_images)
+        errors += scan_for_secrets([path for path in [*args.playwright, *args.scan] if path.exists()],
+                                   account_passwords(args.secrets, environ))
     for gap in gaps:
         print(f"GAP  {gap}")
     for error in errors:

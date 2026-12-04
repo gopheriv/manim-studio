@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from scripts.check_hosted_release import (
     LIFECYCLE_BROWSER_TESTS,
     REQUIRED_BROWSER_TESTS,
+    REQUIRED_LIMIT_CHECKS,
     REQUIRED_OPERATION_CHECKS,
     REQUIRED_RECOVERY_CHECKS,
     RESTORE_BROWSER_TEST,
@@ -36,9 +38,10 @@ def environment(accounts: Path, **overrides: str) -> dict[str, str]:
 
 
 def report(tmp_path: Path, statuses: dict[str, str] | None = None, annotations: dict[str, list] | None = None,
-           include_restore: bool = False) -> Path:
+           include_restore: bool = False, include_lifecycle: bool = False) -> Path:
     statuses, annotations = statuses or {}, annotations or {}
-    required = {**REQUIRED_BROWSER_TESTS, **({RESTORE_BROWSER_TEST[0]: (RESTORE_BROWSER_TEST[1],)} if include_restore else {})}
+    required = {**REQUIRED_BROWSER_TESTS, **({RESTORE_BROWSER_TEST[0]: (RESTORE_BROWSER_TEST[1],)} if include_restore else {}),
+                **({LIFECYCLE_BROWSER_TESTS[0]: LIFECYCLE_BROWSER_TESTS[1]} if include_lifecycle else {})}
     suites = []
     for file, titles in required.items():
         specs = [{"title": title, "file": file, "tests": [{
@@ -170,3 +173,71 @@ def test_lifecycle_tests_are_required_on_request_and_link_tokens_never_upload(tm
     assert "invite or reset link token" in capsys.readouterr().out
     leaked.write_text("opened https://staging.example/#invite=[redacted]")
     assert main(["report", "--playwright", str(path), "--scan", str(leaked)], environ=environment(accounts)) == 0
+
+
+API_IMAGE = "sha256:" + "a" * 64
+WEB_IMAGE = "sha256:" + "b" * 64
+COMMIT = "1234567890abcdef1234567890abcdef12345678"
+
+
+def final_evidence(tmp_path: Path, image: str = API_IMAGE, backup_hours_ago: float = 2) -> list[str]:
+    stored = (datetime.now(UTC) - timedelta(hours=backup_hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (tmp_path / "recovery.json").write_text(json.dumps({"apiImage": image, "checks": [
+        {"name": name, "status": "passed"} for name in REQUIRED_RECOVERY_CHECKS]}))
+    (tmp_path / "limits.json").write_text(json.dumps({"image": image, "checks": {
+        name: {"status": "passed"} for name in REQUIRED_LIMIT_CHECKS}}))
+    (tmp_path / "backup.json").write_text(json.dumps({"image": image, "lastSuccessAt": stored,
+                                                      "snapshot": "abc", "lastError": None}))
+    (tmp_path / "identity.json").write_text(json.dumps({"commit": COMMIT, "origin": "https://staging.example",
+                                                        "apiImageId": API_IMAGE, "webImageId": WEB_IMAGE}))
+    return ["--recovery", str(tmp_path / "recovery.json"), "--limits", str(tmp_path / "limits.json"),
+            "--backup", str(tmp_path / "backup.json"), "--identity", str(tmp_path / "identity.json"), "--commit", COMMIT]
+
+
+def staging(accounts: Path) -> dict[str, str]:
+    return environment(accounts, MANIM_STUDIO_E2E_HOSTED_URL="https://staging.example", MANIM_STUDIO_E2E_LOCAL_CERT=None)
+
+
+def test_final_sign_off_fails_with_only_core_browser_results(tmp_path, accounts, capsys):
+    assert main(["report", "--final", "--playwright", str(report(tmp_path))], environ=staging(accounts)) == 1
+    output = capsys.readouterr().out
+    for flag in ("--recovery", "--limits", "--backup", "--identity"):
+        assert f"needs {flag} evidence" in output
+
+
+def test_final_sign_off_requires_the_lifecycle_tests(tmp_path, accounts, capsys):
+    arguments = ["report", "--final", "--playwright", str(report(tmp_path)), *final_evidence(tmp_path)]
+    assert main(arguments, environ=staging(accounts)) == 1
+    assert "hosted-lifecycle.spec.ts" in capsys.readouterr().out
+
+
+def test_final_sign_off_passes_with_full_evidence_from_the_deployed_images(tmp_path, accounts):
+    arguments = ["report", "--final", "--playwright", str(report(tmp_path, include_lifecycle=True)),
+                 *final_evidence(tmp_path)]
+    assert main(arguments, environ=staging(accounts)) == 0
+
+
+def test_final_sign_off_rejects_evidence_from_other_images_or_commits(tmp_path, accounts, capsys):
+    path = str(report(tmp_path, include_lifecycle=True))
+    arguments = ["report", "--final", "--playwright", path, *final_evidence(tmp_path, image="sha256:" + "c" * 64)]
+    assert main(arguments, environ=staging(accounts)) == 1
+    assert "not the deployed" in capsys.readouterr().out
+    arguments = ["report", "--final", "--playwright", path, *final_evidence(tmp_path)][:-1] + ["fedcba98"]
+    assert main(arguments, environ=staging(accounts)) == 1
+    assert "not the commit being signed off" in capsys.readouterr().out
+
+
+def test_scan_gates_uploads_on_credentials(tmp_path, accounts):
+    upload = tmp_path / "upload"
+    upload.mkdir()
+    (upload / "report.json").write_text('{"ok": true}')
+    assert main(["scan", str(upload)], environ=environment(accounts)) == 0
+    (upload / "trace.txt").write_text(f"password={PASSWORDS['a']}")
+    assert main(["scan", str(upload)], environ=environment(accounts)) == 1
+
+
+def test_final_sign_off_rejects_a_stale_backup(tmp_path, accounts, capsys):
+    arguments = ["report", "--final", "--playwright", str(report(tmp_path, include_lifecycle=True)),
+                 *final_evidence(tmp_path, backup_hours_ago=30)]
+    assert main(arguments, environ=staging(accounts)) == 1
+    assert "more than 26 h" in capsys.readouterr().out

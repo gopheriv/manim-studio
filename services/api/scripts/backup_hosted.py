@@ -228,7 +228,8 @@ def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
         if restarted:
             run("docker", "start", *restarted, timeout=300)
         stored = store(settings, staging, project)
-        result = {"lastSuccessAt": now(), "composeProject": project, "alembicRevision": manifest["alembicRevision"],
+        result = {"lastSuccessAt": now(), "composeProject": project, "image": manifest["image"],
+                  "alembicRevision": manifest["alembicRevision"],
                   "artifactFiles": manifest["artifactFiles"], "tables": manifest["tables"],
                   "consistency": manifest["consistency"], **stored}
         write_status(Path(args.status_file), {**result, "lastError": None})
