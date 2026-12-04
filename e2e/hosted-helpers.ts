@@ -38,6 +38,18 @@ export function hostedAccounts(extra: Record<string, string | undefined> = {}): 
   return { a, b };
 }
 
+/** Sign-in, redeem and signup share per-client limits at nginx and in the API, and one test runner is one client.
+ *  Wait out a 429 using its Retry-After rather than raise the limits under test, then return the real answer. */
+export async function waitOut429<T extends { status(): number; headers(): Record<string, string> }>(
+  send: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await send();
+    if (response.status() !== 429 || attempt === 5) return response;
+    const seconds = Number(response.headers()['retry-after'] ?? '30');
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000 + 500));
+  }
+}
+
 export async function csrfHeaders(request: APIRequestContext) {
   const session = await (await request.get('/api/session')).json();
   expect(session.csrfToken, 'signed-in session exposes a CSRF token').toMatch(/^[0-9a-f]{64}$/);

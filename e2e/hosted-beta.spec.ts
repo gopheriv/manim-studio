@@ -2,7 +2,7 @@ import { expect, test, type APIResponse, type BrowserContext, type Page } from '
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { COOKIE, accountsFile, csrfHeaders, hostedAccounts, origin, required, sha256, signIn, type Account } from './hosted-helpers';
+import { COOKIE, accountsFile, csrfHeaders, hostedAccounts, origin, required, sha256, signIn, waitOut429, type Account } from './hosted-helpers';
 
 /*
  * Two-account release suite for an invite-only hosted deployment behind its real HTTPS ingress.
@@ -191,15 +191,15 @@ test('rejects anonymous, cross-site and signup requests before sign-in', async (
     expect((await anonymous.get('/api/projects')).status()).toBe(401);
     expect((await (await anonymous.get('/api/session')).json()).account).toBeNull();
     const credentials = accounts.a;
-    const wrong = await anonymous.post('/api/session/login', { headers: { Origin: origin! },
-      data: { username: credentials.username, password: `${credentials.password}-wrong` } });
+    const wrong = await waitOut429(() => anonymous.post('/api/session/login', { headers: { Origin: origin! },
+      data: { username: credentials.username, password: `${credentials.password}-wrong` } }));
     expect(wrong.status()).toBe(401);
-    const crossSite = await anonymous.post('/api/session/login', { headers: { Origin: 'https://attacker.example' },
-      data: { username: credentials.username, password: credentials.password } });
+    const crossSite = await waitOut429(() => anonymous.post('/api/session/login', {
+      headers: { Origin: 'https://attacker.example' }, data: { username: credentials.username, password: credentials.password } }));
     expect(crossSite.status(), 'login refuses a foreign Origin').toBe(403);
     expect(crossSite.headers()['set-cookie']).toBeUndefined();
     for (const path of ['/api/session/signup', '/api/accounts', '/api/session/register']) {
-      expect((await anonymous.post(path, { headers: { Origin: origin! }, data: {} })).status(), path).toBe(401);
+      expect((await waitOut429(() => anonymous.post(path, { headers: { Origin: origin! }, data: {} }))).status(), path).toBe(401);
     }
   } finally {
     await anonymous.dispose();
@@ -211,7 +211,8 @@ test('both accounts sign in, create, save, reopen, preview, render and download 
   await Promise.all([signIn(pages.a, accounts.a), signIn(pages.b, accounts.b)]);
   for (const page of [pages.a, pages.b]) {
     const headers = await csrfHeaders(page.request);
-    expect((await page.request.post('/api/session/signup', { headers, data: {} })).status(), 'no public signup route').toBe(404);
+    const signup = await waitOut429(() => page.request.post('/api/session/signup', { headers, data: {} }));
+    expect(signup.status(), 'no public signup route').toBe(404);
     expect((await page.request.get('/api/session')).headers()['cache-control']).toBe('private, no-store');
   }
   const suffix = randomUUID().slice(0, 8);

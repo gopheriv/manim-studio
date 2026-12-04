@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Manim Studio encrypted backup
+Description=Nightly Manim Studio maintenance window and encrypted backup
 
 [Timer]
 OnCalendar=*-*-* 03:30:00 UTC

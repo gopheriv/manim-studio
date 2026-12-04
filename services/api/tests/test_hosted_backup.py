@@ -1,9 +1,21 @@
+import hashlib
+import io
 import json
 import os
+import tarfile
 
 import pytest
 
-from scripts.backup_hosted import BACKUP_FILES, find_backup, read_env_file, sha256_file, verify_backup, write_status
+from scripts.backup_hosted import (
+    BACKUP_FILES,
+    archive_inventory,
+    count_copy_rows,
+    find_backup,
+    read_env_file,
+    sha256_file,
+    verify_backup,
+    write_status,
+)
 
 
 def make_backup(directory):
@@ -57,3 +69,25 @@ def test_status_keeps_the_last_success_after_a_failure(tmp_path):
     recorded = json.loads(status.read_text())
     assert recorded["lastSuccessAt"] == "2026-12-04T03:30:00Z" and recorded["snapshot"] == "abc123"
     assert recorded["lastError"].startswith("RuntimeError")
+
+
+def test_row_counts_come_from_the_dump_script_itself():
+    script = [b"SET statement_timeout = 0;\n",
+              b"COPY public.projects (id, document) FROM stdin;\n", b"p1\t{}\n", b"p2\t{\"a\": \"x\\ny\"}\n", b"\\.\n",
+              b"COPY public.render_jobs (id) FROM stdin;\n", b"\\.\n",
+              b"COPY public.alembic_version (version_num) FROM stdin;\n", b"20261205_0007\n", b"\\.\n"]
+    assert count_copy_rows(script) == {"projects": 2, "render_jobs": 0}
+
+
+def test_the_inventory_comes_from_the_archive_itself(tmp_path):
+    archive = tmp_path / "artifacts.tar"
+    with tarfile.open(archive, "w") as tar:
+        for name, data in (("./renders/a/output.mp4", b"movie"), ("./projects/p/assets/x/note.txt", b"note")):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+        directory = tarfile.TarInfo("./renders")
+        directory.type = tarfile.DIRTYPE
+        tar.addfile(directory)  # Directories are not files and stay out of the inventory.
+    assert archive_inventory(archive) == {"projects/p/assets/x/note.txt": hashlib.sha256(b"note").hexdigest(),
+                                          "renders/a/output.mp4": hashlib.sha256(b"movie").hexdigest()}

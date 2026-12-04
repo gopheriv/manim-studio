@@ -77,3 +77,38 @@ def test_the_worker_knows_the_busy_code():
     from app.rendering import SANDBOX_BUSY
 
     assert SANDBOX_BUSY == sandbox_transport.BUSY
+
+
+def bare_status_broker(path, status: bytes):
+    calls = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.rfile.readline()
+            calls.append(1)
+            self.request.sendall(sandbox_transport.DONE + status)
+
+    server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, calls
+
+
+@pytest.mark.parametrize("status", [b"125", b"001"])
+def test_a_broker_that_cannot_start_a_render_fails_at_once_instead_of_waiting(tmp_path, scene, monkeypatch, status):
+    slept = []
+    monkeypatch.setattr(sandbox_transport, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=slept.append))
+    server, calls = bare_status_broker(tmp_path / "broker.sock", status)
+    try:
+        with pytest.raises(RuntimeError, match=f"could not start the render \\(status {int(status)}\\)"):
+            sandbox_transport.request_render(str(tmp_path / "broker.sock"), *scene, "preview", 30)
+    finally:
+        server.shutdown()
+    assert len(calls) == 1 and slept == []
+
+
+def test_a_missing_broker_socket_fails_at_once(tmp_path, scene, monkeypatch):
+    slept = []
+    monkeypatch.setattr(sandbox_transport, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=slept.append))
+    with pytest.raises(OSError):
+        sandbox_transport.request_render(str(tmp_path / "absent.sock"), *scene, "preview", 30)
+    assert slept == []
