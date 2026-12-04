@@ -1,0 +1,24 @@
+# Encrypted off-host backup of PostgreSQL and the artifact store. Install with the timer:
+#   install -m 0644 deploy/backup/manim-studio-backup.{service,timer} /etc/systemd/system/
+#   install -m 0600 deploy/backup/backup.env.example /etc/manim-studio/backup.env   # then fill it in
+#   python3 services/api/scripts/backup_hosted.py init --env-file /etc/manim-studio/backup.env
+#   systemctl daemon-reload && systemctl enable --now manim-studio-backup.timer
+# Each run writes /var/lib/manim-studio/backup-status.json for the host monitor.
+[Unit]
+Description=Manim Studio encrypted backup (PostgreSQL and artifacts)
+Requires=docker.service
+After=docker.service
+ConditionPathExists=/etc/manim-studio/backup.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/manim-studio/backup.env
+ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/scripts/backup_hosted.py backup --env-file /etc/manim-studio/backup.env
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+StateDirectory=manim-studio
+TimeoutStartSec=2h
