@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import socket
 import ssl
 import struct
@@ -37,7 +38,7 @@ LONG_SCENE["timeline"][0]["duration"] = 8
 TERMINAL = {"succeeded", "failed", "cancelled"}
 # Rate-limit refusals start with "Too many" ("Too many requests...", "Too many sign-in attempts...", "Too many render or
 # preview requests..."); quota refusals never do.
-RATE_LIMITED = b'"detail":"Too many '
+RATE_LIMITED = re.compile(rb'"detail":\s*"Too many ')  # The API's limiter writes `"detail": "…"` with a space.
 
 # Behind the HTTPS proxy every account shares the API's per-client limiter bucket, so a check can be
 # rate limited by its own earlier requests. Waits are counted and reported rather than hidden.
@@ -93,7 +94,7 @@ class StagingAccount:
                     return response.status, response.headers, response.read()
             except HTTPError as error:
                 result = error.code, error.headers, error.read()
-            if result[0] != 429 or RATE_LIMITED not in result[2]:
+            if result[0] != 429 or not RATE_LIMITED.search(result[2]):
                 return result
             wait = min(65, int(result[1].get("Retry-After", "5")))
             RATE_LIMIT_WAITS.append({"path": path, "seconds": wait})
@@ -173,6 +174,10 @@ class Host:
         result = subprocess.run(["docker", "logs", "--since", "15m", container], capture_output=True, text=True,
                                 timeout=60)
         return [line[-300:] for line in (result.stdout + result.stderr).splitlines() if text in line][-limit:]
+
+    def render_jobs(self, username: str) -> int:
+        return int(self.sql("SELECT count(*) FROM render_jobs r JOIN accounts a ON a.id = r.owner_id "
+                            "WHERE a.username = :'username';", username=username))
 
     def render_slots(self, username: str) -> int:
         return int(self.sql("SELECT count(*) FROM account_render_slots s JOIN accounts a ON a.id = s.account_id "
@@ -271,8 +276,7 @@ def verify_queue_quota(account: StagingAccount, host: Host, limit: int) -> dict:
         assert sorted(result[0] for result in results) == [202] * limit + [429, 429], [r[0] for r in results]
         assert all(b"queue already has" in body for status, _, body in results if status == 429), "Not a queue quota refusal"
         admitted = next(index for index, result in enumerate(results) if result[0] == 202)
-        replay = submit(keys[admitted])
-        assert replay[0] == 202 and json.loads(replay[2])["id"] == jobs[0]
+        verify_replay(account, host, SCENE, keys[admitted], jobs[0], published=False)
         for job_id in jobs:
             assert account.call(f"/api/renders/{job_id}/cancel", {})[0] == 200, "cancel"
         jobs = []
@@ -344,6 +348,23 @@ def verify_publication_quota(account: StagingAccount, host: Host, project: dict,
             "retry": verified_single_mp4(account, host, retried)}
 
 
+def verify_replay(account: StagingAccount, host: Host, scene: dict, key: str, job_id: str, published: bool) -> dict:
+    """Replaying an Idempotency-Key returns the original job, adds no job and, once published, keeps one MP4."""
+    jobs_before = host.render_jobs(account.username)
+    status, _, body = account.call("/api/renders", scene, key=key)
+    if status != 202:
+        raise AssertionError(f"Replay was refused with {status}: {body[:300]!r}")
+    replayed = json.loads(body)["id"]
+    if replayed != job_id:
+        raise AssertionError(f"Replay returned job {replayed} instead of the original {job_id}")
+    jobs_after = host.render_jobs(account.username)
+    assert jobs_after == jobs_before, f"Replay added render jobs ({jobs_before} before, {jobs_after} after)"
+    if published:
+        files = host.python(host.worker, JOB_FILES, job_id)["mp4"]
+        assert files == [f"/app/data/renders/{job_id}/output.mp4"], f"Expected exactly one MP4 after the replay: {files}"
+    return {"replayStatus": status, "replayedJob": replayed, "accountJobs": jobs_after}
+
+
 def verify_render_deletion(account: StagingAccount, host: Host, job_id: str) -> dict:
     """Deleting an MP4 removes its files and returns its bytes to the account's quota."""
     before = account.get("/api/account/storage")
@@ -407,14 +428,13 @@ def verify_pool_interruption(account: StagingAccount, host: Host, allow_swap_gap
     recovery_seconds = round(time.monotonic() - interrupted_at, 1)
     assert recovered["status"] == "succeeded" and recovered["attempt"] == 2, recovered
     published = verified_single_mp4(account, host, recovered)
-    replay = account.call("/api/renders", LONG_SCENE, key=key)
-    assert replay[0] == 202 and json.loads(replay[2])["id"] == job["id"], "Replay created a second job"
+    replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)
     assert host.render_slots(account.username) == 0, "The interrupted render kept its slot"
     reclaimed, detail = preview(account)
     assert reclaimed == 200, f"Preview did not reclaim the render slot: {reclaimed} {detail}"
     return {"isolation": isolation, "previewWhileBusy": busy, "previewAfter": reclaimed,
-            "recoverySeconds": recovery_seconds, **published}
+            "recoverySeconds": recovery_seconds, "replay": replay, **published}
 
 
 def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
@@ -440,11 +460,11 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
                                          "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
                                          "sandboxes": host.sandboxes(all_states=True)}, indent=1))
     published = verified_single_mp4(account, host, recovered)
-    replay = account.call("/api/renders", LONG_SCENE, key=key)
-    assert replay[0] == 202 and json.loads(replay[2])["id"] == job["id"], "Replay created a second job"
+    replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)
     assert host.render_slots(account.username) == 0, "The restarted render kept its slot"
-    return {"orphanSandboxRemovedSeconds": orphan_removed, "recoverySeconds": recovery_seconds, **published}
+    return {"orphanSandboxRemovedSeconds": orphan_removed, "recoverySeconds": recovery_seconds, "replay": replay,
+            **published}
 
 
 def verify_clean_state(account: StagingAccount, host: Host, project: dict) -> dict:
