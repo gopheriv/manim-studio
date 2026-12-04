@@ -86,6 +86,29 @@ def test_rate_limits_are_per_class_and_client_and_reopen_after_the_window() -> N
     assert client.post("/api/renders").status_code == 200
 
 
+def test_people_behind_the_hosted_proxy_get_their_own_rate_limits(monkeypatch) -> None:
+    from uvicorn.config import Config
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    def behind_nginx() -> TestClient:
+        controls = HostedControls(fixture_app(), rate_limits={"render": RateLimit(1, 60)}, clock=Clock())
+        proxied = ProxyHeadersMiddleware(controls, trusted_hosts=Config(controls).forwarded_allow_ips)
+        return TestClient(proxied, client=("172.30.0.5", 40000))  # Every request arrives from the nginx container.
+
+    def first_try(client: TestClient, person: str) -> int:
+        return client.post("/api/renders", headers={"X-Forwarded-For": person}).status_code
+
+    # uvicorn's default trusts only 127.0.0.1, so everyone shared one bucket behind nginx.
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    shared = behind_nginx()
+    assert [first_try(shared, "203.0.113.1"), first_try(shared, "203.0.113.2")] == [200, 429]
+    # docker-compose.hosted.yml trusts the proxy; nginx overwrites X-Forwarded-For with the real address.
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    separate = behind_nginx()
+    assert [first_try(separate, "203.0.113.1"), first_try(separate, "203.0.113.2")] == [200, 200]
+    assert first_try(separate, "203.0.113.1") == 429
+
+
 def test_shared_token_gate_uses_bearer_credentials_and_keeps_health_public() -> None:
     client = TestClient(HostedControls(fixture_app(), token="correct-horse"))
     assert client.get("/api/health").status_code == 200
