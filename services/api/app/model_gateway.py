@@ -18,6 +18,8 @@ DEFAULT_PREFERRED_MODEL = "gpt-6.1-sol"
 DEFAULT_FALLBACK_MODELS = ("gpt-5.2", "gpt-5.1", "gpt-5")
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _CACHE_SECONDS = 600
+# A forced check (GET /api/ai/model) reuses a result this recent, so repeated requests cannot drive provider calls.
+_FORCED_CHECK_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,7 @@ class ModelResolution:
 
 
 _lock = threading.Lock()
+_refresh_lock = threading.Lock()  # One provider listing at a time; concurrent callers reuse its result.
 _cache: tuple[float, tuple[str, str, tuple[str, ...]], ModelResolution] | None = None
 _reasoning_rejected: set[str] = set()
 
@@ -105,18 +108,28 @@ def resolve_openai_model(*, force: bool = False) -> ModelResolution:
     """
     global _cache
     key = _key()
-    with _lock:
-        if not force and _cache and _cache[1] == key and time.monotonic() - _cache[0] < _CACHE_SECONDS:
-            return _cache[2]
-    base_url, preferred, fallbacks = key
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        resolution = ModelResolution(preferred, preferred, False, "unverified", "OPENAI_API_KEY is not set.")
-    else:
-        resolution = _resolve_from_listing(base_url, api_key, preferred, fallbacks)
-    with _lock:
-        _cache = (time.monotonic(), key, resolution)
-    return resolution
+    max_age = _FORCED_CHECK_SECONDS if force else _CACHE_SECONDS
+
+    def current() -> ModelResolution | None:
+        with _lock:
+            if _cache and _cache[1] == key and time.monotonic() - _cache[0] < max_age:
+                return _cache[2]
+        return None
+
+    if (resolution := current()) is not None:
+        return resolution
+    with _refresh_lock:
+        if (resolution := current()) is not None:  # Another request refreshed it while this one waited.
+            return resolution
+        base_url, preferred, fallbacks = key
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            resolution = ModelResolution(preferred, preferred, False, "unverified", "OPENAI_API_KEY is not set.")
+        else:
+            resolution = _resolve_from_listing(base_url, api_key, preferred, fallbacks)
+        with _lock:
+            _cache = (time.monotonic(), key, resolution)
+        return resolution
 
 
 def _resolve_from_listing(base_url: str, api_key: str, preferred: str, fallbacks: tuple[str, ...]) -> ModelResolution:

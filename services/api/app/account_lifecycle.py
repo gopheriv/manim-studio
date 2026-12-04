@@ -347,5 +347,14 @@ def delete_account(owner: str) -> bool:
             session.execute(delete(model).where(model.owner_id == owner))
         # Sessions, reset links, usage and render leases cascade with the account.
         session.execute(delete(AccountRecord).where(AccountRecord.id == owner))
+    _remove_preview_cache(owner)
     knowledge_index.reload()
     return True
+
+
+def _remove_preview_cache(owner: str) -> None:
+    """Cached preview renders of the account's scenes live under previews/<account id>; remove them too."""
+    root = (data_root() / "previews").resolve()
+    cache = root / owner
+    if cache.is_dir() and not cache.is_symlink() and cache.resolve().parent == root:
+        shutil.rmtree(cache, ignore_errors=True)

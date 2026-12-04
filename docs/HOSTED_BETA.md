@@ -43,6 +43,8 @@ Hosted mode uses invite-only accounts. The operator creates each account with th
    systemctl start manim-studio-monitor.service && journalctl -u manim-studio-monitor -n 20
    ```
 
+   nginx limits sign-in, invite/reset redemption and signup to 10 attempts a minute per client address (burst 5), answering 429 with `Retry-After`. The API's in-process limit stays as a second layer. If another proxy or load balancer is ever placed in front of nginx, configure `real_ip` first, or every user shares one budget.
+
    Container logs rotate at 10 MB with 5 files kept per service, so request logs with client addresses are bounded on disk.
 
 ## Accounts
@@ -59,6 +61,27 @@ Self-service signup is off. `MANIM_STUDIO_SELF_SIGNUP` defaults to false; keep i
 | `assign-legacy` | Gives the pre-account workspace to one account |
 
 A new link replaces any unused link of the same kind. Signed-in people manage their own account under **Account** in the editor: change the password (other browsers are signed out), sign out everywhere, download all of their data as a ZIP (projects with scenes and revisions, uploads, renders with MP4s and logs, templates, and AI runs), and delete the account. Deletion removes files first, then rows, then the account and its sessions; if it's interrupted, running it again finishes the job.
+
+## Retention
+
+A daily sweep (`deploy/retention/`, `python -m app.retention`, `--dry-run` to preview) keeps what people can download and bounds the rest:
+
+| Data | Kept |
+| --- | --- |
+| Verified MP4s, manifests and their render history | Until the owner deletes them (they count against the 2 GiB quota) |
+| Uploaded assets | Until the owner deletes them or the project |
+| Failed or cancelled renders (logs and sources, no MP4) | 30 days (`MANIM_STUDIO_FAILED_RENDER_RETENTION_DAYS`) |
+| Finished AI proposal runs, including prompts | 90 days (`MANIM_STUDIO_AI_RUN_RETENTION_DAYS`) |
+| Used or expired invite and reset links | 30 days (`MANIM_STUDIO_LINK_RETENTION_DAYS`) |
+| Daily AI usage counters | 400 days (`MANIM_STUDIO_USAGE_RETENTION_DAYS`) |
+| Render retry keys | 7 days |
+| Expired sessions and render leases | Removed on the next sweep |
+| Data exports | 1 hour (also deleted as soon as they are sent) |
+| Interrupted uploads and render folders with no record | 1 day |
+| Preview caches | 8 per account; removed with the account |
+| Container logs | 10 MB x 5 files per service |
+
+Deleting an account removes all of its data at once. Backups keep their own retention (see Backup and restore).
 
 ## Migration and rollback
 
@@ -79,10 +102,12 @@ To roll back, close ingress and stop API writes and render workers. Restore the 
 | `MANIM_STUDIO_ACCOUNT_STORAGE_BYTES` | 2 GiB of uploaded assets and published MP4s |
 | `MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY` | 100 provider requests |
 | `MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY` | 1 USD per UTC day |
+| `MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL` | 5 USD per UTC day across every account (hosted overlay default) |
+| `MANIM_STUDIO_MAX_CONCURRENT_UPLOADS` | 3 uploads at once per API process; each body is capped at `MANIM_STUDIO_MAX_ASSET_BYTES` plus 1 MiB |
 
-Pilot installations can leave AI disabled by omitting the API key. To enable it, set the OpenAI key server-side, pin a model in `MANIM_STUDIO_ACCOUNT_BILLING_MODEL`, and set `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to that model’s rates. Model fallbacks with different billing names will be rejected. The API counts token-count requests and reserves the maximum generation charge before calling the provider. It adjusts the charge if actual usage is reported. An uncertain provider outcome keeps the reserved charge for that UTC day. The process-level rate limits key on the client address the API sees. In release 0f29512 that is the bundled nginx proxy, so every account shares one login and one render budget (observed 2026-12-04). PR #11 forwards the client address from nginx. Keep per-client login and render limits at the authenticated ingress as well.
+Live AI stays disabled for the pilot. It needs both the server-side API key and a pinned billing model with rates, and the hosted overlay sets neither. Enabling it is a separate release decision (see the AI release check in the release report). To enable it, set the OpenAI key server-side, pin a model in `MANIM_STUDIO_ACCOUNT_BILLING_MODEL`, and set `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to that model’s rates. Model fallbacks with different billing names will be rejected. The API counts token-count requests and reserves the maximum generation charge before calling the provider, against both the account's cap and the shared daily ceiling; every retry reserves again. It adjusts the charge if actual usage is reported. An uncertain provider outcome keeps the reserved charge for that UTC day. The shared ceiling is checked under a database-wide lock (a PostgreSQL advisory lock), so concurrent requests from several API processes cannot overshoot it. `GET /api/ai/model` reuses a model check from the last 60 seconds and runs one provider listing at a time. The process-level rate limits key on the client address nginx forwards, and nginx itself limits sign-in per client (see Deploy step 5). Render workers take turns between accounts, so one account's queue cannot keep the worker to itself.
 
-Hosted search uses the shared, public catalog and documentation. Saved templates remain in the account’s library. Keep database, logs, preview caches and render metadata under an operator-defined retention and backup policy. The byte quota covers published MP4s and uploaded assets. Sandbox scratch space has separate fixed limits and is deleted with the container.
+Hosted search uses the shared, public catalog and documentation. Saved templates remain in the account’s library. The daily retention sweep bounds logs, preview caches and render metadata (see Retention). The byte quota covers published MP4s and uploaded assets. Sandbox scratch space has separate fixed limits and is deleted with the container.
 
 ## Release checks
 

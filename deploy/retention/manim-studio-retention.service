@@ -1,0 +1,17 @@
+# Daily retention sweep for a hosted Manim Studio stack (services/api/app/retention.py has the policy).
+# Install on the Docker host after the monitor (it reuses MONITOR_COMPOSE from monitor.env):
+#   install -m 0644 deploy/retention/manim-studio-retention.service deploy/retention/manim-studio-retention.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now manim-studio-retention.timer
+#   Preview first: ${MONITOR_COMPOSE} exec -T api python -m app.retention --dry-run
+[Unit]
+Description=Manim Studio retention sweep
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/manim-studio/monitor.env
+ExecStart=/bin/sh -c '${MONITOR_COMPOSE} exec -T api python -m app.retention'
+TimeoutStartSec=900
+NoNewPrivileges=yes
+PrivateTmp=yes

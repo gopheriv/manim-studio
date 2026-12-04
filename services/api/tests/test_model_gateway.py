@@ -119,3 +119,27 @@ def test_model_endpoint_reports_the_resolution():
     assert payload["llmModel"] == "gpt-5.2" and payload["source"] == "fallback"
     assert payload["llmModelPreferred"] == "gpt-6.1-sol" and payload["reasoningEffort"] == "high"
     assert health["llmModel"] == "gpt-5.2" and health["llmModelVerified"] is True
+
+
+def test_repeated_or_concurrent_model_checks_reach_the_provider_at_most_once_a_minute(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = []
+    now = [1000.0]
+    monkeypatch.setattr(model_gateway.time, "monotonic", lambda: now[0])
+
+    def counted(request, timeout):
+        calls.append(request.full_url)
+        return listing("gpt-6.1-sol")(request, timeout)
+
+    with patch("app.model_gateway.urllib.request.urlopen", side_effect=counted), TestClient(app) as client:
+        with ThreadPoolExecutor(8) as pool:
+            statuses = list(pool.map(lambda _i: client.get("/api/ai/model").status_code, range(8)))
+        assert statuses == [200] * 8 and len(calls) == 1
+        now[0] += 59
+        assert client.get("/api/ai/model").json()["llmModelVerified"] is True and len(calls) == 1
+        now[0] += 2
+        client.get("/api/ai/model")
+        assert len(calls) == 2
+        # Model calls keep using the 10-minute cache.
+        assert model_gateway.resolve_openai_model().model == "gpt-6.1-sol" and len(calls) == 2

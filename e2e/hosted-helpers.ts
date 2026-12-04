@@ -46,11 +46,20 @@ export async function csrfHeaders(request: APIRequestContext) {
 
 export async function signIn(page: Page, account: Account) {
   await page.goto('/');
-  await page.getByLabel('Username').fill(account.username);
-  await page.getByLabel('Password').fill(account.password);
-  const login = page.waitForResponse((response) => response.url().endsWith('/api/session/login'), { timeout: 60_000 });
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  expect((await login).status()).toBe(200);
+  for (let attempt = 0; ; attempt += 1) {
+    await page.getByLabel('Username').fill(account.username);
+    await page.getByLabel('Password').fill(account.password);
+    const login = page.waitForResponse((response) => response.url().endsWith('/api/session/login'), { timeout: 60_000 });
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const response = await login;
+    if (response.status() === 429 && attempt < 3) {
+      // One test runner is one client for the login limit; wait it out rather than raise the limit.
+      await page.waitForTimeout(Number(response.headers()['retry-after'] ?? '30') * 1000 + 500);
+      continue;
+    }
+    expect(response.status()).toBe(200);
+    break;
+  }
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 60_000 });
   const cookie = (await page.context().cookies()).find((item) => item.name === COOKIE);
   expect(cookie, 'session cookie is set').toBeDefined();

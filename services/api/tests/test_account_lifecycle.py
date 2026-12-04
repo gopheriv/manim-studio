@@ -204,11 +204,16 @@ def test_deleting_my_account_removes_everything_and_leaves_others_intact(hosted)
         sign_in(bob, "bob")
         mine = make_work(alice, alice_id, "Alice")
         theirs = make_work(bob, bob_id, "Bob")
+        previews = api_support.render_manager.root.parent / "previews"
+        for owner in (alice_id, bob_id):  # Cached native previews of each account's scenes.
+            (previews / owner / ("0" * 64)).mkdir(parents=True)
+            (previews / owner / ("0" * 64) / "output.mp4").write_bytes(b"preview")
         assert alice.post("/api/account/delete", json={"password": PASSWORD, "confirmUsername": "bob"}).status_code == 422
         assert alice.post("/api/account/delete", json={"password": "wrong password!!", "confirmUsername": "alice"}).status_code == 403
         assert alice.post("/api/account/delete", json={"password": PASSWORD, "confirmUsername": "Alice"}).status_code == 204
         assert not signed_in(alice) and sign_in(again, "alice").status_code == 401
         assert not api_support.render_manager._job_dir(mine["job"]).exists()
+        assert not (previews / alice_id).exists() and (previews / bob_id / ("0" * 64) / "output.mp4").is_file()
         assert bob.get(f"/api/projects/{theirs['project']['id']}").status_code == 200
         assert bob.get(f"/api/renders/{theirs['job']}/artifacts").content == b"Bob mp4"
     with session_scope() as session:

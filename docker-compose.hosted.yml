@@ -28,6 +28,8 @@ services:
       MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY: ${MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY:-100}
       MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY: ${MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY:-1000000}
       MANIM_STUDIO_ACCOUNT_BILLING_MODEL: ${MANIM_STUDIO_ACCOUNT_BILLING_MODEL:-}
+      # One daily ceiling across every account (5 USD by default), on top of each account's own cap.
+      MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL: ${MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL:-5000000}
     volumes:
       - ${MANIM_STUDIO_SANDBOX_DIR:?Set the host sandbox socket directory}:/run/manim-studio:ro
   render-worker:

@@ -32,6 +32,14 @@ REQUIRED_BROWSER_TESTS = {
         "signing out revokes the session on the server and leaves the other account signed in",
     ),
 }
+LIFECYCLE_BROWSER_TESTS = ("hosted-lifecycle.spec.ts", (
+    "an operator invite enrolls a new account through a single-use link",
+    "a reset link sets a new password and signs out every session",
+    "changing the password keeps this session and signs out the other browsers",
+    "sign out everywhere ends every session of the account",
+    "Download my data exports the account's own work and nothing else",
+    "deleting the account refuses sign-in afterwards and leaves other accounts intact",
+))
 RESTORE_BROWSER_TEST = ("hosted-restore.spec.ts",
                         "restored accounts reopen every restored project and download its verified MP4 from History")
 REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_and_interrupted_upload",
@@ -43,6 +51,7 @@ REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_en
 REQUIRED_OPERATION_CHECKS = ("wall_clock_limit", "certificate_renewal", "restart_recovery")
 REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup", "downgrade", "restore", "rollback")
 SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
+LINK_TOKEN = re.compile(r"#(?:invite|reset)=[A-Za-z0-9_-]{43}")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -166,8 +175,11 @@ def scan_for_secrets(paths: list[Path], secrets: list[str]) -> list[str]:
         content = file.read_bytes()
         if any(secret.encode() in content for secret in secrets if len(secret) >= 8):
             errors.append(f"{file} contains an account password.")
-        if SESSION_COOKIE.search(content.decode("latin-1")):
+        text = content.decode("latin-1")
+        if SESSION_COOKIE.search(text):
             errors.append(f"{file} contains a session cookie.")
+        if LINK_TOKEN.search(text):
+            errors.append(f"{file} contains an account invite or reset link token.")
     return errors
 
 
@@ -185,6 +197,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     report.add_argument("--recovery", type=Path)
     report.add_argument("--limits", type=Path)
     report.add_argument("--rehearsal", type=Path, help="the rehearsal's evidence directory")
+    report.add_argument("--lifecycle", action="store_true", help="require the account lifecycle browser tests")
     report.add_argument("--operations", type=Path, help="verify_host_operations.py evidence")
     report.add_argument("--backup", type=Path, help="backup_hosted.py status file")
     report.add_argument("--final", action="store_true")
@@ -201,6 +214,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         required = dict(REQUIRED_BROWSER_TESTS)
         if args.rehearsal:
             required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
+        if args.lifecycle:
+            required[LIFECYCLE_BROWSER_TESTS[0]] = LIFECYCLE_BROWSER_TESTS[1]
         missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup]
                    if path and not path.is_file()]
         if args.rehearsal and not args.rehearsal.is_dir():

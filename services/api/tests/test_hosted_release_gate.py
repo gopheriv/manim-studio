@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from scripts.check_hosted_release import (
+    LIFECYCLE_BROWSER_TESTS,
     REQUIRED_BROWSER_TESTS,
     REQUIRED_OPERATION_CHECKS,
     REQUIRED_RECOVERY_CHECKS,
@@ -128,7 +129,8 @@ def test_uploaded_files_with_credentials_or_session_cookies_fail(tmp_path, accou
 
 
 def test_required_titles_match_the_hosted_specs():
-    for file, titles in {**REQUIRED_BROWSER_TESTS, RESTORE_BROWSER_TEST[0]: (RESTORE_BROWSER_TEST[1],)}.items():
+    for file, titles in {**REQUIRED_BROWSER_TESTS, RESTORE_BROWSER_TEST[0]: (RESTORE_BROWSER_TEST[1],),
+                         LIFECYCLE_BROWSER_TESTS[0]: LIFECYCLE_BROWSER_TESTS[1]}.items():
         source = (REPO / "e2e" / file).read_text(encoding="utf-8").replace("\\'", "'")
         for title in titles:
             assert f"test('{title}'" in source, f"{file} no longer defines '{title}'"
@@ -156,3 +158,15 @@ def test_host_operations_and_backup_status_are_checked(tmp_path, accounts, capsy
     backup.write_text(json.dumps({"lastSuccessAt": "2026-12-04T03:30:00Z", "snapshot": "abc", "lastError": None}))
     operations.write_text(json.dumps({"checks": {name: {"status": "passed"} for name in REQUIRED_OPERATION_CHECKS}}))
     assert main(arguments, environ=environment(accounts)) == 0
+
+
+def test_lifecycle_tests_are_required_on_request_and_link_tokens_never_upload(tmp_path, accounts, capsys):
+    path = report(tmp_path)
+    assert main(["report", "--playwright", str(path), "--lifecycle"], environ=environment(accounts)) == 1
+    assert "hosted-lifecycle.spec.ts" in capsys.readouterr().out
+    leaked = tmp_path / "evidence.md"
+    leaked.write_text("opened https://staging.example/#invite=" + "a" * 43)
+    assert main(["report", "--playwright", str(path), "--scan", str(leaked)], environ=environment(accounts)) == 1
+    assert "invite or reset link token" in capsys.readouterr().out
+    leaked.write_text("opened https://staging.example/#invite=[redacted]")
+    assert main(["report", "--playwright", str(path), "--scan", str(leaked)], environ=environment(accounts)) == 0
