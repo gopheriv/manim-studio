@@ -139,6 +139,29 @@ def test_oversized_bodies_are_rejected_before_handlers_including_chunked_uploads
     assert client.post("/api/projects/p/assets", content=b"z" * 8192).json() == {"bytes": 8192}
 
 
+def test_uploads_have_their_own_size_cap_and_a_concurrency_limit() -> None:
+    controls = HostedControls(fixture_app(), max_request_bytes=2048, max_upload_bytes=1024 * 1024 + 8192,
+                              max_concurrent_uploads=2)
+    client = TestClient(controls)
+    assert client.post("/api/projects/p/assets", content=b"z" * 8192).json() == {"bytes": 8192}
+    too_big = client.post("/api/projects/p/assets", content=b"z" * (1024 * 1024 + 8193))
+    assert too_big.status_code == 413 and "upload limit" in too_big.json()["detail"]
+
+    def chunks():
+        for _ in range(1100):
+            yield b"y" * 1024
+
+    assert client.post("/api/projects/p/assets", content=chunks()).status_code == 413  # Chunked, no Content-Length.
+    assert controls.uploads_in_flight == 0
+    controls.uploads_in_flight = 2  # Two uploads still streaming.
+    busy = client.post("/api/projects/p/assets", content=b"z")
+    assert (busy.status_code, busy.headers["retry-after"]) == (429, "30")
+    assert client.get("/api/projects/p/assets").status_code != 429  # Listing assets is not an upload.
+    controls.uploads_in_flight = 1
+    assert client.post("/api/projects/p/assets", content=b"z").status_code == 200
+    assert controls.uploads_in_flight == 1
+
+
 def test_the_studio_api_applies_the_size_cap_with_telemetry_and_cors() -> None:
     client = TestClient(studio_app)
     with TestCase().assertLogs(logger, level="INFO") as captured:
