@@ -68,21 +68,35 @@ async function openAccount(page: Page) {
   return dialog;
 }
 
+/** Sign-in, redeem and signup share per-client limits at nginx and in the API. One runner is one client, so wait
+ *  out a 429 (Retry-After) rather than raise the limits under test. */
+async function waitOut429<T extends { status(): number; headers(): Record<string, string> }>(page: Page, send: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await send();
+    if (response.status() !== 429 || attempt === 5) return response;
+    await page.waitForTimeout(Number(response.headers()['retry-after'] ?? '30') * 1000 + 500);
+  }
+}
+
 async function setPassword(page: Page, value: string, button: string) {
-  await page.locator('input[name="password"]').fill(value);
-  await page.locator('input[name="repeatPassword"]').fill(value);
-  await page.getByRole('button', { name: button }).click();
+  await waitOut429(page, async () => {
+    await page.locator('input[name="password"]').fill(value);
+    await page.locator('input[name="repeatPassword"]').fill(value);
+    const redeemed = page.waitForResponse((response) => response.url().endsWith('/api/session/redeem'));
+    await page.getByRole('button', { name: button }).click();
+    return redeemed;
+  });
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 60_000 });
 }
 
 async function loginStatus(page: Page, secret: string) {
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await page.request.post('/api/session/login', { headers: { Origin: origin! },
-      data: { username, password: secret } });
-    if (response.status() !== 429 || attempt === 3) return response.status();
-    // The per-client login limit applies to the test runner too; wait it out rather than raise it.
-    await page.waitForTimeout(Number(response.headers()['retry-after'] ?? '30') * 1000 + 500);
-  }
+  return (await waitOut429(page, () => page.request.post('/api/session/login', { headers: { Origin: origin! },
+    data: { username, password: secret } }))).status();
+}
+
+async function redeemAgain(page: Page, token: string) {
+  return (await waitOut429(page, () => page.request.post('/api/session/redeem', { headers: { Origin: origin! },
+    data: { token, password: newPassword() } }))).status();
 }
 
 test.beforeAll(() => {
@@ -102,9 +116,7 @@ test('an operator invite enrolls a new account through a single-use link', async
   password = newPassword();
   await setPassword(page, password, 'Create my account');
   expect(page.url(), 'the token leaves the address bar').not.toContain(invite.token);
-  const reuse = await page.request.post('/api/session/redeem', { headers: { Origin: origin! },
-    data: { token: invite.token, password: newPassword() } });
-  expect(reuse.status(), 'an invite link works once').toBe(400);
+  expect(await redeemAgain(page, invite.token), 'an invite link works once').toBe(400);
   await signedIn(browser, info);
 });
 
@@ -119,9 +131,7 @@ test('a reset link sets a new password and signs out every session', async ({ br
   await setPassword(page, password, 'Set new password');
   expect((await earlier.request.get('/api/projects')).status(), 'the reset signs out other sessions').toBe(401);
   expect(await loginStatus(page, previous), 'the old password no longer works').toBe(401);
-  const reuse = await page.request.post('/api/session/redeem', { headers: { Origin: origin! },
-    data: { token: reset.token, password: newPassword() } });
-  expect(reuse.status(), 'a reset link works once').toBe(400);
+  expect(await redeemAgain(page, reset.token), 'a reset link works once').toBe(400);
 });
 
 test('changing the password keeps this session and signs out the other browsers', async ({ browser }, info) => {
