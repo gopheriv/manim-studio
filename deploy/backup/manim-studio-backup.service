@@ -13,7 +13,9 @@ ConditionPathExists=/etc/manim-studio/backup.env
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/manim-studio/backup.env
-ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/scripts/backup_hosted.py backup --env-file /etc/manim-studio/backup.env
+# Nightly maintenance window: close ingress, drain renders (up to 15 min), stop the API and worker, back up, restart.
+# A quiesced backup keeps the database and the artifact store consistent with each other.
+ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/scripts/backup_hosted.py backup --env-file /etc/manim-studio/backup.env --quiesce --drain-seconds 900
 Nice=10
 IOSchedulingClass=idle
 UMask=0077
@@ -21,4 +23,4 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 StateDirectory=manim-studio
-TimeoutStartSec=2h
+TimeoutStartSec=3h

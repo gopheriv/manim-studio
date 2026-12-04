@@ -25,6 +25,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
@@ -80,6 +81,51 @@ def running_writers(project: str) -> list[str]:
     return [name for name in names if any(name == f"{project}-{service}-1" for service in WRITERS)]
 
 
+def count_copy_rows(lines) -> dict[str, int]:
+    """Rows per table in a pg_restore --data-only script: one line per row between COPY and \\."""
+    counts: dict[str, int] = {}
+    table = None
+    for line in lines:
+        if table is None:
+            if line.startswith(b"COPY public."):
+                name = line[len(b"COPY public."):].split(b" ", 1)[0].decode()
+                table = name if name in TABLES else ""
+                if table:
+                    counts[table] = 0
+        elif line == b"\\.\n":
+            table = None
+        elif table:
+            counts[table] += 1
+    return counts
+
+
+def dump_row_counts(project: str, dump: Path) -> dict[str, int]:
+    """Count each table's rows in the dump itself, so the manifest describes exactly what was dumped."""
+    with dump.open("rb") as stream, subprocess.Popen(
+            ["docker", "exec", "-i", f"{project}-db-1", "pg_restore", "--data-only", "-f", "-"],
+            stdin=stream, stdout=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        counts = count_copy_rows(process.stdout)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, "pg_restore --data-only")
+    return counts
+
+
+def archive_inventory(archive: Path) -> dict[str, str]:
+    """SHA-256 of every file in the archive itself, so the inventory describes exactly what was archived."""
+    files = {}
+    with tarfile.open(archive, mode="r|") as members:
+        for member in members:
+            if member.isfile():
+                stream = members.extractfile(member)
+                assert stream is not None
+                digest = hashlib.sha256()
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+                files[member.name.removeprefix("./")] = digest.hexdigest()
+    return dict(sorted(files.items()))
+
+
 def create_backup(project: str, image: str, target: Path, *, require_stopped: bool) -> dict:
     """Write postgres.dump, artifacts.tar, artifacts.sha256.json and backup-manifest.json into an empty target."""
     if require_stopped:
@@ -98,13 +144,15 @@ def create_backup(project: str, image: str, target: Path, *, require_stopped: bo
         subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{project}_studio-data:/data:ro",
                         "--user", "0", "--entrypoint", "tar", image, "-C", "/data", "--numeric-owner", "-cf", "-", "."],
                        stdout=stream, check=True, timeout=3600)
-    files = inventory(project, image)
+    # Counts and inventory come from the dump and the archive, not the live system: a save while the backup runs
+    # can then never yield a backup whose own checks disagree with what a restore loads.
+    files = archive_inventory(target / "artifacts.tar")
     (target / "artifacts.sha256.json").write_text(json.dumps(files, indent=2) + "\n", encoding="utf-8")
     manifest = {
         "createdAt": now(), "composeProject": project, "consistency": "stopped" if require_stopped else "online",
         "image": run("docker", "image", "inspect", "--format", "{{.Id}}", image),
         "alembicRevision": psql(project, "SELECT version_num FROM alembic_version;"),
-        "tables": table_counts(project), "artifactFiles": len(files),
+        "tables": dump_row_counts(project, target / "postgres.dump"), "artifactFiles": len(files),
         "files": {name: {"sha256": sha256_file(target / name), "bytes": (target / name).stat().st_size}
                   for name in BACKUP_FILES},
         "excluded": {"redis": "the render queue; drain it before a planned restore",
@@ -211,6 +259,25 @@ def write_status(path: Path, update: dict) -> None:
     path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
 
 
+def quiesce(project: str, drain_seconds: int) -> list[str]:
+    """A maintenance window: close ingress, let queued and running renders finish, then stop the API and worker."""
+    stopped = []
+    web = f"{project}-web-1"
+    if web in running_writers(project):
+        run("docker", "stop", web, timeout=120)
+        stopped.append(web)
+    deadline = time.monotonic() + drain_seconds
+    while (active := int(psql(project, "SELECT count(*) FROM render_jobs WHERE status IN ('queued', 'running');"))):
+        if time.monotonic() > deadline:
+            run("docker", "start", *stopped, timeout=120)
+            raise RuntimeError(f"{active} renders were still queued or running after {drain_seconds} s; backup skipped.")
+        time.sleep(5)
+    writers = [name for name in running_writers(project) if name != web]
+    if writers:
+        run("docker", "stop", *writers, timeout=300)
+    return [*stopped, *writers]
+
+
 def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
     project = args.compose_project or settings.get("MANIM_STUDIO_BACKUP_PROJECT")
     image = args.image or settings.get("MANIM_STUDIO_BACKUP_IMAGE")
@@ -220,9 +287,7 @@ def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
     stopped: list[str] = []
     try:
         if args.quiesce:
-            stopped = running_writers(project)
-            if stopped:
-                run("docker", "stop", *stopped, timeout=300)
+            stopped = quiesce(project, args.drain_seconds)
         manifest = create_backup(project, image, staging, require_stopped=args.quiesce)
         stopped, restarted = [], stopped
         if restarted:
@@ -253,7 +318,10 @@ def main() -> None:
     backup = commands.choices["backup"]
     backup.add_argument("--compose-project")
     backup.add_argument("--image", help="the stack's Dockerfile.api image, used for archive tools")
-    backup.add_argument("--quiesce", action="store_true", help="stop the API, web and workers during the backup")
+    backup.add_argument("--quiesce", action="store_true",
+                        help="maintenance window: stop web, drain renders, stop the API and workers, back up, restart")
+    backup.add_argument("--drain-seconds", type=int, default=900,
+                        help="how long --quiesce waits for queued and running renders to finish")
     backup.add_argument("--staging", default="/var/backups/manim-studio")
     backup.add_argument("--status-file", default="/var/lib/manim-studio/backup-status.json")
     restore = commands.choices["restore"]
