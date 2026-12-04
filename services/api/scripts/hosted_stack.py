@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import signal
 import ssl
 import subprocess
@@ -119,26 +120,46 @@ def make_tls(stack: Stack, api_image: str) -> None:
         api_image, "-c", script)
 
 
+def broker_unit(stack: Stack) -> str:
+    return f"manim-studio-broker-{stack.project}"
+
+
+def systemd_available() -> bool:
+    return Path("/run/systemd/system").is_dir() and shutil.which("systemd-run") is not None
+
+
 def start_broker(stack: Stack, api_image_id: str) -> None:
+    """Run the broker like deploy/systemd/manim-studio-broker.service where systemd exists, else as a process."""
     sandbox = stack.state / "sandbox"
     sandbox.mkdir(exist_ok=True)
     os.chown(sandbox, 0, SANDBOX_GID)
     os.chmod(sandbox, 0o750)
     socket = sandbox / "sandbox.sock"
     socket.unlink(missing_ok=True)
-    log = open(stack.state / "broker.log", "ab")  # noqa: SIM115 - the broker owns it after the fork.
-    process = subprocess.Popen([sys.executable, str(stack.source / "services/api/app/sandbox_transport.py"), "serve",
-                                str(socket), api_image_id], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                               start_new_session=True)
-    write_private(stack.state / "broker.pid", f"{process.pid}\n", mode=0o644)
+    command = [sys.executable, str(stack.source / "services/api/app/sandbox_transport.py"), "serve", str(socket), api_image_id]
+    if systemd_available():
+        # Restart=always, as in production, so the restart drill can kill it and expect it back.
+        # A killed broker leaves its socket file behind, so each start clears it first (ExecStartPre in production).
+        run("systemd-run", f"--unit={broker_unit(stack)}", "--collect", "--property=Restart=always",
+            "--property=RestartSec=1", "/bin/sh", "-c", 'rm -f "$1" && shift && exec "$@"', "broker",
+            str(socket), *command)
+        stack.meta["broker"] = {"supervisor": "systemd", "unit": broker_unit(stack)}
+    else:
+        log = open(stack.state / "broker.log", "ab")  # noqa: SIM115 - the broker owns it after the fork.
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        write_private(stack.state / "broker.pid", f"{process.pid}\n", mode=0o644)
+        stack.meta["broker"] = {"supervisor": "process"}
+    stack.save()
     deadline = time.monotonic() + 20
     while not socket.exists():
-        if process.poll() is not None or time.monotonic() > deadline:
-            raise RuntimeError("The sandbox broker did not create its socket. See broker.log.")
+        if time.monotonic() > deadline:
+            raise RuntimeError("The sandbox broker did not create its socket.")
         time.sleep(0.2)
 
 
 def stop_broker(stack: Stack) -> None:
+    if stack.meta.get("broker", {}).get("supervisor") == "systemd":
+        subprocess.run(["systemctl", "stop", stack.meta["broker"]["unit"]], check=False, capture_output=True)
     pid_file = stack.state / "broker.pid"
     if pid_file.exists():
         try:
@@ -154,6 +175,8 @@ def write_compose_files(stack: Stack, postgres_password: str) -> None:
     api_image_id, web_image_id = meta["apiImageId"], meta["webImageId"]
     values = {
         "POSTGRES_PASSWORD": postgres_password,
+        # The restricted manim_app role used by the API and workers; migrate keeps the superuser.
+        "MANIM_STUDIO_DB_APP_PASSWORD": secrets.token_urlsafe(24),
         "MANIM_STUDIO_PUBLIC_ORIGIN": stack.origin,
         "MANIM_STUDIO_SANDBOX_DIR": str(stack.state / "sandbox"),
         "MANIM_STUDIO_TLS_DIR": str(stack.state / "tls"),
