@@ -158,21 +158,22 @@ def render_inside_container() -> int:
     return status if status >= 0 else 1
 
 
-def request_render(path: str, source: Path, media: Path, quality: str, timeout: int) -> int:
-    labels = media / "label-plan.json"
-    body = {"source": source.read_text(encoding="utf-8"), "quality": quality, "timeout": timeout,
-            "labels": labels.read_text(encoding="utf-8") if labels.is_file() else None}
-    raw = json.dumps(body).encode() + b"\n"
-    if len(raw) > MAX_REQUEST:
-        raise ValueError("Render request exceeds the sandbox input limit.")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection, tempfile.TemporaryFile() as output:
-        connection.settimeout(timeout + 20)
-        connection.connect(path)
-        connection.sendall(raw)
-        while chunk := connection.recv(64 * 1024):
-            output.write(chunk)
-            if output.tell() > MAX_OUTPUT + len(DONE) + 3:
-                raise ValueError("Render exceeded its output limit.")
+BUSY = 75  # EX_TEMPFAIL: every sandbox slot stayed taken; the caller should try again later.
+BUSY_WAIT_SECONDS = 120
+
+
+def _exchange(path: str, raw: bytes, timeout: int):
+    """Send one request; return the broker's reply as an open temporary file, or None if it had no free slot."""
+    output = tempfile.TemporaryFile()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(timeout + 20)
+            connection.connect(path)
+            connection.sendall(raw)
+            while chunk := connection.recv(64 * 1024):
+                output.write(chunk)
+                if output.tell() > MAX_OUTPUT + len(DONE) + 3:
+                    raise ValueError("Render exceeded its output limit.")
         size = output.tell()
         footer_size = len(DONE) + 3
         if size < footer_size:
@@ -181,9 +182,36 @@ def request_render(path: str, source: Path, media: Path, quality: str, timeout: 
         footer = output.read()
         if not footer.startswith(DONE) or not footer[-3:].isdigit():
             raise RuntimeError("The render sandbox sent an invalid exit status.")
-        status = int(footer[-3:])
-        if size == footer_size:
-            raise RuntimeError("The render sandbox is busy or unavailable. Try again shortly.")
+        if size == footer_size:  # The broker answers at once, with no output, when every slot is taken.
+            output.close()
+            return None
+        output.seek(0)
+        return output
+    except BaseException:
+        output.close()
+        raise
+
+
+def request_render(path: str, source: Path, media: Path, quality: str, timeout: int) -> int:
+    labels = media / "label-plan.json"
+    body = {"source": source.read_text(encoding="utf-8"), "quality": quality, "timeout": timeout,
+            "labels": labels.read_text(encoding="utf-8") if labels.is_file() else None}
+    raw = json.dumps(body).encode() + b"\n"
+    if len(raw) > MAX_REQUEST:
+        raise ValueError("Render request exceeds the sandbox input limit.")
+    # Another render or preview may hold every slot for a moment (for example while the broker cleans up after a
+    # worker that died); wait for one instead of failing the attempt.
+    deadline = time.monotonic() + min(BUSY_WAIT_SECONDS, timeout)
+    delay = 1.0
+    while (output := _exchange(path, raw, timeout)) is None:
+        if time.monotonic() + delay > deadline:
+            print("The render sandbox stayed busy; no slot became free.", flush=True)
+            return BUSY
+        time.sleep(delay)
+        delay = min(delay * 2, 8.0)
+    with output:
+        output.seek(-(len(DONE) + 3), os.SEEK_END)
+        status = int(output.read()[-3:])
         output.seek(0)
         received = set()
         with tarfile.open(fileobj=output, mode="r|") as archive:

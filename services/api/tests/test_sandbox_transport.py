@@ -1,0 +1,79 @@
+"""The worker's sandbox client waits for a free slot instead of failing a render on a busy broker."""
+import io
+import socket
+import socketserver
+import tarfile
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+if not hasattr(socket, "AF_UNIX"):
+    pytest.skip("The sandbox transport needs Unix sockets; Linux CI runs these tests.", allow_module_level=True)
+
+from app import sandbox_transport  # noqa: E402
+
+
+def finished_render() -> bytes:
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w|") as tar:
+        for name, data in (("render.log", b"rendered\n"), ("output.mp4", b"\x00\x00\x00\x18ftyp" + b"0" * 64)):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+    return archive.getvalue() + sandbox_transport.DONE + b"000"
+
+
+def broker(path, busy_replies: int):
+    calls = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.rfile.readline()
+            calls.append(1)
+            busy = len(calls) <= busy_replies
+            self.request.sendall(sandbox_transport.DONE + b"075" if busy else finished_render())
+
+    server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, calls
+
+
+@pytest.fixture
+def scene(tmp_path):
+    (tmp_path / "scene.py").write_text("from manim import *\n")
+    media = tmp_path / "media"
+    media.mkdir()
+    return tmp_path / "scene.py", media
+
+
+def test_a_busy_broker_is_waited_out_and_the_render_completes(tmp_path, scene, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(sandbox_transport, "time", SimpleNamespace(  # Only the client's clock; the broker thread keeps time.
+        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    server, calls = broker(tmp_path / "broker.sock", busy_replies=2)
+    try:
+        status = sandbox_transport.request_render(str(tmp_path / "broker.sock"), *scene, "preview", 30)
+    finally:
+        server.shutdown()
+    assert status == 0 and len(calls) == 3
+    assert (scene[1] / "output.mp4").is_file()
+
+
+def test_a_broker_that_stays_busy_returns_the_busy_code_not_a_manim_failure(tmp_path, scene, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(sandbox_transport, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    server, calls = broker(tmp_path / "broker.sock", busy_replies=1000)
+    try:
+        status = sandbox_transport.request_render(str(tmp_path / "broker.sock"), *scene, "preview", 30)
+    finally:
+        server.shutdown()
+    assert status == sandbox_transport.BUSY and 3 <= len(calls) < 20
+    assert not (scene[1] / "output.mp4").exists()
+
+
+def test_the_worker_knows_the_busy_code():
+    from app.rendering import SANDBOX_BUSY
+
+    assert SANDBOX_BUSY == sandbox_transport.BUSY

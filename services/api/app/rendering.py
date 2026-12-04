@@ -73,6 +73,8 @@ from .visual.contract import VisualReport, VisualStatus
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 _source_map_adapter = TypeAdapter(list[SourceMapEntry])
 _logger = logging.getLogger(__name__)
+# sandbox_transport.BUSY: the broker had no free slot. Not imported: that module needs Unix sockets.
+SANDBOX_BUSY = 75
 _DISPATCH_LOCK = hashlib.sha256(b"render-dispatch").hexdigest()
 _EXECUTION_LOCK = hashlib.sha256(b"render-execution").hexdigest()
 _NATIVE_LOCK = hashlib.sha256(b"render-native-process").hexdigest()
@@ -315,6 +317,8 @@ class RenderManager:
                         process.wait(timeout=0.25)
                     except subprocess.TimeoutExpired:
                         pass
+                if process.returncode == SANDBOX_BUSY:
+                    raise PreviewRenderFailed("The render service is busy. Try the preview again in a minute.", [])
                 if process.returncode != 0:
                     detail = log_path.read_text(encoding="utf-8", errors="replace")[-1200:]
                     raise PreviewRenderFailed(f"ManimCE exited with code {process.returncode}. {detail}",
@@ -830,6 +834,8 @@ class RenderManager:
                 if active.cancelled.is_set() or self._cancel_requested(job_id):
                     final_job = self._set_status(job_id, "cancelled", "Render cancelled.")
                     return
+                if return_code == SANDBOX_BUSY:  # Not a scene problem: no sandbox slot became free in time.
+                    raise RuntimeError("The render service stayed busy for two minutes. Render the scene again in a minute.")
                 if return_code != 0:
                     diagnostics = _runtime_diagnostics(job_dir, log_path)
                     raise RuntimeError(f"ManimCE exited with code {return_code}.")
