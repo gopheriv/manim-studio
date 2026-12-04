@@ -768,7 +768,8 @@ class RenderManager:
         media_dir = job_dir / f"media-{job.attempt}"
         output_path = job_dir / "output.mp4"
         try:
-            self._remove_earlier_attempts(job_dir, media_dir)
+            if hosted_mode():  # Local mode keeps every attempt's media for inspection.
+                self._remove_earlier_attempts(job_dir, media_dir)
             media_dir.mkdir()
             command = get_engine().render_command(job_dir / "scene.py", media_dir, quality)
             env = self._renderer_environment()
@@ -1158,19 +1159,6 @@ class RenderManager:
         if job_dir.is_dir() and not job_dir.is_symlink() and job_dir.resolve().parent == self.root.resolve():
             shutil.rmtree(job_dir, ignore_errors=True)
         return True
-
-    def delete_for_project(self, project_id: str) -> None:
-        """Remove a project's renders before the project itself is deleted, cancelling any still in progress."""
-        with session_scope() as session:
-            jobs = session.execute(select(RenderJobRecord.id, RenderJobRecord.status)
-                                   .where(RenderJobRecord.project_id == project_id)).all()
-        for job_id, status in jobs:
-            if status in {"queued", "running"}:
-                self.cancel(job_id)
-            try:
-                self.delete(job_id)
-            except RenderStillActive:
-                pass  # The cancelled render stops on its own; it never publishes an MP4, so it holds no quota.
 
 
 def job_response(job: RenderJob) -> RenderJobResponse:

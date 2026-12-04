@@ -849,7 +849,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const deleteCurrentProject = useCallback(async () => {
     const project = useStudio.getState().project;
     if (!project || busy) return;
-    if (!window.confirm(`Delete “${project.name}” from your library? Its scenes, render history and uploaded assets are removed. This cannot be undone.`)) return;
+    if (!window.confirm(`Delete “${project.name}” from your library? Its scenes and uploaded assets are removed. Its rendered MP4s stay under Storage in the History tab until you delete them. This cannot be undone.`)) return;
     setBusy('save');
     setMessage(null);
     try {

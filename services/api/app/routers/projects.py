@@ -73,11 +73,8 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
 @router.delete("/api/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_project(project_id: str) -> Response:
     canonical_id = parse_project_id(project_id)
-    if get_project(canonical_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
-    # Renders outlive their project row (project_id is set to NULL), so remove them first or their
-    # MP4s keep counting against the account's storage with no way to find or delete them.
-    api_support.render_manager.delete_for_project(canonical_id)
+    # Render history is durable: renders outlive the project (project_id becomes NULL) and stay listed,
+    # and deletable, under GET /api/account/storage, so their MP4s never hold quota out of reach.
 
     def remove_assets(project: ProjectDocument) -> None:
         for asset in project.assets:

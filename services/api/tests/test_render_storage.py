@@ -121,22 +121,23 @@ def test_active_renders_cannot_be_deleted_and_full_storage_refuses_new_renders(h
         assert "storage is full" in full.json()["detail"] and "Storage in the History tab" in full.json()["detail"]
 
 
-def test_deleting_a_project_removes_its_renders_and_their_storage(hosted):
+def test_renders_of_a_deleted_project_stay_listed_and_can_be_freed(hosted):
     alice_id, _ = hosted
     with TestClient(app, base_url=ORIGIN) as alice:
         sign_in(alice, "alice")
         project = create_project(alice, "Short-lived")
         kept = create_project(alice, "Kept")
-        removed_render = finished_render(alice_id, project["id"], size=7)
+        orphaned = finished_render(alice_id, project["id"], size=7)
         kept_render = finished_render(alice_id, kept["id"], size=2)
-        assert alice.get("/api/account/storage").json()["renderBytes"] == 9
 
         assert alice.delete(f"/api/projects/{project['id']}").status_code == 204
-        assert alice.get(f"/api/renders/{removed_render}").status_code == 404
-        assert not api_support.render_manager._job_dir(removed_render).exists()
+        # Render history is durable, so the MP4 still counts, but it is listed where it can be deleted.
+        listed = {item["id"]: item for item in alice.get("/api/account/storage").json()["renders"]}
+        assert set(listed) == {orphaned, kept_render}
+        assert (listed[orphaned]["projectId"], listed[orphaned]["projectName"]) == (None, None)
+        assert alice.delete(f"/api/renders/{orphaned}").status_code == 204
         usage = alice.get("/api/account/storage").json()
         assert (usage["renderBytes"], [item["id"] for item in usage["renders"]]) == (2, [kept_render])
-        assert alice.delete(f"/api/projects/{project['id']}").status_code == 404
 
 
 def test_a_retry_removes_output_left_by_an_attempt_whose_worker_was_killed(tmp_path):
