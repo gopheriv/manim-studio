@@ -25,7 +25,7 @@ from .telemetry import record
 DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # Asset uploads stream to storage and enforce MANIM_STUDIO_MAX_ASSET_BYTES themselves.
 _UPLOAD_ROUTE = re.compile(r"^/api/projects/[^/]+/assets/?$")
-_PUBLIC_ROUTES = frozenset({"/api/health"})
+_PUBLIC_ROUTES = frozenset({"/api/health", "/api/ready"})
 _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("login", re.compile(r"^/api/session/login/?$")),
     ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
