@@ -1,0 +1,221 @@
+"""Release gate for the invite-only hosted beta.
+
+    python3 services/api/scripts/check_hosted_release.py config [--final]
+    python3 services/api/scripts/check_hosted_release.py report --playwright hosted.json [restore.json] \\
+        [--recovery recovery.json] [--limits limits.json] [--rehearsal WORK/evidence] [--final] \\
+        [--scan FILE_OR_DIR ...] [--summary gate.json]
+
+`config` fails when the staging configuration a hosted run needs is missing or unsafe. `report` fails when any
+required hosted test is missing, skipped, failed or flaky, when required evidence is missing or failed, or when
+an uploaded file contains an account password or a session cookie. `--final` applies the rules for the final
+HTTPS address: a publicly trusted certificate, a non-loopback origin, and no accepted host gaps.
+Ordinary CI does not run this gate; it only runs the unit tests for it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+REQUIRED_BROWSER_TESTS = {
+    "hosted-beta.spec.ts": (
+        "rejects anonymous, cross-site and signup requests before sign-in",
+        "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "each account owns an asset, a template, an AI run and a scene revision",
+        "each account is denied the other account's records even with exact IDs",
+        "mutating requests need the session's own CSRF token and the public Origin",
+        "signing out revokes the session on the server and leaves the other account signed in",
+    ),
+}
+RESTORE_BROWSER_TEST = ("hosted-restore.spec.ts",
+                        "restored accounts reopen every restored project and download its verified MP4 from History")
+REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_and_interrupted_upload",
+                            "storage_quota_blocks_publication", "pool_interruption_retry", "worker_restart_retry",
+                            "clean_final_state")
+REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_enforced", "cpu_limit_enforced",
+                         "file_size_limit_enforced", "isolation", "probe_cleanup")
+REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup", "downgrade", "restore", "rollback")
+SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
+LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def check_config(environ: dict[str, str], *, final: bool) -> list[str]:
+    errors = []
+    url = environ.get("MANIM_STUDIO_E2E_HOSTED_URL", "")
+    parsed = urlsplit(url)
+    if not url:
+        errors.append("MANIM_STUDIO_E2E_HOSTED_URL is not set.")
+    elif parsed.scheme != "https" or not parsed.hostname or url != f"https://{parsed.netloc}":
+        errors.append("MANIM_STUDIO_E2E_HOSTED_URL must be one exact HTTPS origin without a path.")
+    elif final and parsed.hostname in LOOPBACK:
+        errors.append("The final release check must use the deployed HTTPS address, not loopback.")
+    if environ.get("MANIM_STUDIO_E2E_HOSTED_AI") not in {"enabled", "disabled"}:
+        errors.append("MANIM_STUDIO_E2E_HOSTED_AI must declare 'enabled' or 'disabled'.")
+    if final and environ.get("MANIM_STUDIO_E2E_LOCAL_CERT") == "1":
+        errors.append("The final address must present a trusted certificate; unset MANIM_STUDIO_E2E_LOCAL_CERT.")
+    if environ.get("MANIM_STUDIO_E2E_REQUIRE_HOSTED") != "1":
+        errors.append("Set MANIM_STUDIO_E2E_REQUIRE_HOSTED=1 so unconfigured hosted tests fail instead of skipping.")
+    accounts_path = environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS", "")
+    if not accounts_path:
+        errors.append("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS is not set.")
+        return errors
+    path = Path(accounts_path)
+    if not path.is_file():
+        return [*errors, "MANIM_STUDIO_E2E_HOSTED_ACCOUNTS does not name a file."]
+    if os.name == "posix" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        errors.append("The accounts file must not be readable by group or others (use mode 0600).")
+    try:
+        accounts = json.loads(path.read_text(encoding="utf-8-sig"))["accounts"]
+        a, b = accounts["a"], accounts["b"]
+        if not all(isinstance(item.get(field), str) and item[field] for item in (a, b) for field in ("username", "password")):
+            raise KeyError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [*errors, "The accounts file needs accounts a and b with a username and password each."]
+    if a["username"] == b["username"] or a["password"] == b["password"]:
+        errors.append("Accounts a and b need separate usernames and passwords.")
+    return errors
+
+
+def playwright_tests(report: dict) -> dict[tuple[str, str], dict]:
+    """Map (file name, title) to the final outcome and annotations of each test in a Playwright JSON report."""
+    found: dict[tuple[str, str], dict] = {}
+
+    def walk(suite: dict, file: str | None) -> None:
+        file = Path(suite.get("file") or file or "").name
+        for spec in suite.get("specs", []):
+            for test in spec.get("tests", []):
+                annotations = [*test.get("annotations", [])]
+                for result in test.get("results", []):
+                    annotations.extend(result.get("annotations", []))
+                found[(Path(spec.get("file") or file).name, spec["title"])] = {
+                    "status": test.get("status"), "annotations": annotations,
+                    "results": [result.get("status") for result in test.get("results", [])]}
+        for child in suite.get("suites", []):
+            walk(child, file)
+
+    for suite in report.get("suites", []):
+        walk(suite, None)
+    return found
+
+
+def check_browser(reports: list[dict], required: dict[str, tuple[str, ...]]) -> tuple[list[str], list[str]]:
+    tests = {key: value for report in reports for key, value in playwright_tests(report).items()}
+    errors, gaps = [], []
+    for file, titles in required.items():
+        for title in titles:
+            outcome = tests.get((file, title))
+            if outcome is None:
+                errors.append(f"{file}: '{title}' did not run.")
+            elif outcome["status"] == "skipped":
+                errors.append(f"{file}: '{title}' was skipped.")
+            elif outcome["status"] == "flaky":
+                errors.append(f"{file}: '{title}' only passed on retry ({outcome['results']}).")
+            elif outcome["status"] != "expected":
+                errors.append(f"{file}: '{title}' failed ({outcome['results']}).")
+            gaps.extend(f"{file}: {item.get('description', '')}" for item in (outcome or {}).get("annotations", [])
+                        if item.get("type") == "hosted-gap")
+    return errors, gaps
+
+
+def check_checks(name: str, evidence: dict, required: tuple[str, ...]) -> list[str]:
+    results = evidence.get("checks", {})
+    if isinstance(results, list):
+        results = {item.get("name"): item for item in results}
+    errors = []
+    for check in required:
+        status = (results.get(check) or {}).get("status")
+        if status is None:
+            errors.append(f"{name}: '{check}' did not run.")
+        elif status not in {"passed", "gap"}:
+            errors.append(f"{name}: '{check}' {status}.")
+    return errors
+
+
+def check_rehearsal(directory: Path) -> list[str]:
+    errors = [f"rehearsal: phase '{path.stem}' failed." for path in sorted(directory.glob("*.failed.json"))]
+    for phase in REQUIRED_REHEARSAL_PHASES:
+        if not (directory / f"{phase}.json").is_file():
+            errors.append(f"rehearsal: phase '{phase}' has no evidence.")
+    restore = directory / "restore.json"
+    if restore.is_file() and not json.loads(restore.read_text(encoding="utf-8")).get("verifiedMp4s"):
+        errors.append("rehearsal: the restore verified no MP4.")
+    return errors
+
+
+def scan_for_secrets(paths: list[Path], secrets: list[str]) -> list[str]:
+    errors = []
+    files = [item for path in paths for item in ([path] if path.is_file() else sorted(path.rglob("*"))) if item.is_file()]
+    for file in files:
+        content = file.read_bytes()
+        if any(secret.encode() in content for secret in secrets if len(secret) >= 8):
+            errors.append(f"{file} contains an account password.")
+        if SESSION_COOKIE.search(content.decode("latin-1")):
+            errors.append(f"{file} contains a session cookie.")
+    return errors
+
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    config = commands.add_parser("config")
+    config.add_argument("--final", action="store_true")
+    report = commands.add_parser("report")
+    report.add_argument("--playwright", type=Path, nargs="+", required=True, help="Playwright JSON reports")
+    report.add_argument("--recovery", type=Path)
+    report.add_argument("--limits", type=Path)
+    report.add_argument("--rehearsal", type=Path, help="the rehearsal's evidence directory")
+    report.add_argument("--final", action="store_true")
+    report.add_argument("--scan", type=Path, nargs="*", default=[], help="files or directories that will be uploaded")
+    report.add_argument("--secrets", type=Path, nargs="*", default=[],
+                        help="more accounts files whose passwords must not appear in uploaded files")
+    report.add_argument("--summary", type=Path)
+    args = parser.parse_args(argv)
+    environ = dict(os.environ if environ is None else environ)
+    gaps: list[str] = []
+    if args.command == "config":
+        errors = check_config(environ, final=args.final)
+    else:
+        required = dict(REQUIRED_BROWSER_TESTS)
+        if args.rehearsal:
+            required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
+        errors, gaps = check_browser([load(path) for path in args.playwright], required)
+        if args.recovery:
+            recovery = load(args.recovery)
+            errors += check_checks("recovery", recovery, REQUIRED_RECOVERY_CHECKS)
+            gaps += recovery.get("gaps", [])
+        if args.limits:
+            limits = load(args.limits)
+            errors += check_checks("render limits", limits, REQUIRED_LIMIT_CHECKS)
+            gaps += limits.get("gaps", [])
+        if args.rehearsal:
+            errors += check_rehearsal(args.rehearsal)
+        if args.final and gaps:
+            errors += [f"Open gap at the final address: {gap}" for gap in gaps]
+        secrets = []
+        account_files = [*args.secrets] + ([Path(environ["MANIM_STUDIO_E2E_HOSTED_ACCOUNTS"])]
+                                           if environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS") else [])
+        for path in account_files:
+            secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
+        errors += scan_for_secrets([*args.playwright, *args.scan], secrets)
+    for gap in gaps:
+        print(f"GAP  {gap}")
+    for error in errors:
+        print(f"FAIL {error}")
+    if args.command == "report" and args.summary:
+        args.summary.write_text(json.dumps({"passed": not errors, "errors": errors, "gaps": gaps}, indent=2) + "\n",
+                                encoding="utf-8")
+    print("Hosted release gate passed." if not errors else f"Hosted release gate failed with {len(errors)} problem(s).")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
