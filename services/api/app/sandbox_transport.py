@@ -182,9 +182,14 @@ def _exchange(path: str, raw: bytes, timeout: int):
         footer = output.read()
         if not footer.startswith(DONE) or not footer[-3:].isdigit():
             raise RuntimeError("The render sandbox sent an invalid exit status.")
-        if size == footer_size:  # The broker answers at once, with no output, when every slot is taken.
+        if size == footer_size:
             output.close()
-            return None
+            status = int(footer[-3:])
+            if status == BUSY:  # Every slot is taken: the broker answers at once with this status and no output.
+                return None
+            # Any other bare status means the broker could not start the render (for example `docker run` failed).
+            # That is not contention, so it fails now instead of being retried for two minutes.
+            raise RuntimeError(f"The render sandbox could not start the render (status {status}).")
         output.seek(0)
         return output
     except BaseException:
