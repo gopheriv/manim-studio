@@ -35,7 +35,10 @@ LONG_SCENE = deepcopy(SCENE)
 LONG_SCENE["scene"] = {"pixelWidth": 1920, "pixelHeight": 1080, "frameRate": 30, "quality": "production"}
 LONG_SCENE["timeline"][0]["duration"] = 8
 TERMINAL = {"succeeded", "failed", "cancelled"}
-RATE_LIMITED = b"Too many requests. Try again later."
+# Rate-limit refusals start with "Too many" ("Too many requests...", "Too many sign-in attempts...", "Too many render or
+# preview requests..."); quota refusals never do.
+RATE_LIMITED = b'"detail":"Too many '
+
 # Behind the HTTPS proxy every account shares the API's per-client limiter bucket, so a check can be
 # rate limited by its own earlier requests. Waits are counted and reported rather than hidden.
 RATE_LIMIT_WAITS: list[dict] = []
@@ -201,7 +204,12 @@ def terminal_job(account: StagingAccount, job_id: str, timeout: int = 420) -> di
     def finished():
         job = account.get(f"/api/renders/{job_id}")
         return job if job["status"] in TERMINAL else None
-    return wait_for(finished, f"Render {job_id} did not finish", timeout)
+    job = wait_for(finished, f"Render {job_id} did not finish", timeout)
+    if job["status"] == "failed":
+        # Keep the end of the render log with the evidence: the stack is gone by the time anyone reads it.
+        status, _, body = account.call(f"/api/renders/{job_id}/logs")
+        job["logTail"] = json.loads(body).get("logs", "")[-1500:] if status == 200 else f"logs unavailable ({status})"
+    return job
 
 
 # Attempt directories left by a killed attempt, as {directory: bytes}; reported in the evidence as a gap.
