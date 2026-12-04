@@ -62,6 +62,27 @@ Self-service signup is off. `MANIM_STUDIO_SELF_SIGNUP` defaults to false; keep i
 
 A new link replaces any unused link of the same kind. Signed-in people manage their own account under **Account** in the editor: change the password (other browsers are signed out), sign out everywhere, download all of their data as a ZIP (projects with scenes and revisions, uploads, renders with MP4s and logs, templates, and AI runs), and delete the account. Deletion removes files first, then rows, then the account and its sessions; if it's interrupted, running it again finishes the job.
 
+## Retention
+
+A daily sweep (`deploy/retention/`, `python -m app.retention`, `--dry-run` to preview) keeps what people can download and bounds the rest:
+
+| Data | Kept |
+| --- | --- |
+| Verified MP4s, manifests and their render history | Until the owner deletes them (they count against the 2 GiB quota) |
+| Uploaded assets | Until the owner deletes them or the project |
+| Failed or cancelled renders (logs and sources, no MP4) | 30 days (`MANIM_STUDIO_FAILED_RENDER_RETENTION_DAYS`) |
+| Finished AI proposal runs, including prompts | 90 days (`MANIM_STUDIO_AI_RUN_RETENTION_DAYS`) |
+| Used or expired invite and reset links | 30 days (`MANIM_STUDIO_LINK_RETENTION_DAYS`) |
+| Daily AI usage counters | 400 days (`MANIM_STUDIO_USAGE_RETENTION_DAYS`) |
+| Render retry keys | 7 days |
+| Expired sessions and render leases | Removed on the next sweep |
+| Data exports | 1 hour (also deleted as soon as they are sent) |
+| Interrupted uploads and render folders with no record | 1 day |
+| Preview caches | 8 per account; removed with the account |
+| Container logs | 10 MB x 5 files per service |
+
+Deleting an account removes all of its data at once. Backups keep their own retention (see Backup and restore).
+
 ## Migration and rollback
 
 Alembic revision `20261125_0006` adds accounts, sessions, usage and preview leases. It adds nullable owner columns without assigning existing projects or runs to a user. An administrator can deliberately assign the old trusted workspace to one account. The command imports legacy JSON first and reports the number of records assigned. Review the data and run it before inviting any users to a migrated workspace.
