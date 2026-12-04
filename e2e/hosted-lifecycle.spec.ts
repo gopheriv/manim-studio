@@ -1,7 +1,7 @@
 import { expect, test, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { accountsFile, csrfHeaders, hostedAccounts, origin, required, signIn } from './hosted-helpers';
+import { accountsFile, csrfHeaders, hostedAccounts, origin, required, signIn, waitOut429 } from './hosted-helpers';
 
 /*
  * The account lifecycle on a hosted deployment: operator invite, password reset, password change, sign out
@@ -68,18 +68,8 @@ async function openAccount(page: Page) {
   return dialog;
 }
 
-/** Sign-in, redeem and signup share per-client limits at nginx and in the API. One runner is one client, so wait
- *  out a 429 (Retry-After) rather than raise the limits under test. */
-async function waitOut429<T extends { status(): number; headers(): Record<string, string> }>(page: Page, send: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await send();
-    if (response.status() !== 429 || attempt === 5) return response;
-    await page.waitForTimeout(Number(response.headers()['retry-after'] ?? '30') * 1000 + 500);
-  }
-}
-
 async function setPassword(page: Page, value: string, button: string) {
-  await waitOut429(page, async () => {
+  await waitOut429(async () => {
     await page.locator('input[name="password"]').fill(value);
     await page.locator('input[name="repeatPassword"]').fill(value);
     const redeemed = page.waitForResponse((response) => response.url().endsWith('/api/session/redeem'));
@@ -90,12 +80,12 @@ async function setPassword(page: Page, value: string, button: string) {
 }
 
 async function loginStatus(page: Page, secret: string) {
-  return (await waitOut429(page, () => page.request.post('/api/session/login', { headers: { Origin: origin! },
+  return (await waitOut429(() => page.request.post('/api/session/login', { headers: { Origin: origin! },
     data: { username, password: secret } }))).status();
 }
 
 async function redeemAgain(page: Page, token: string) {
-  return (await waitOut429(page, () => page.request.post('/api/session/redeem', { headers: { Origin: origin! },
+  return (await waitOut429(() => page.request.post('/api/session/redeem', { headers: { Origin: origin! },
     data: { token, password: newPassword() } }))).status();
 }
 
