@@ -1,0 +1,14 @@
+[Unit]
+Description=Install the Tailscale HTTPS certificate for Manim Studio and reload nginx
+Wants=network-online.target
+After=network-online.target tailscaled.service docker.service
+ConditionPathExists=/etc/manim-studio/tls.env
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/manim-studio/tls.env
+ExecStart=/usr/local/sbin/manim-studio-tls
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=10min
