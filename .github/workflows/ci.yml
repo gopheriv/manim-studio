@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       hosted:
-        description: Hosted beta release checks to run. Any choice but none skips the regular jobs.
+        description: Hosted beta release checks or the image scan to run. Any choice but none skips the regular jobs.
         type: choice
-        options: [none, disposable, staging, both]
+        options: [none, disposable, staging, both, scan]
         default: none
 
 permissions:
@@ -148,6 +148,100 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py
+
+  # Vulnerability scan of the built images and the web bundle's DOMPurify. It runs on main, release tags and on
+  # request (hosted=scan), not on pull requests, to save runner minutes. Fixable critical findings fail it; the
+  # full high and critical report is kept as evidence.
+  image-scan:
+    name: Image vulnerability scan and web bundle check
+    if: ${{ github.event_name == 'push' || inputs.hosted == 'scan' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
+      TRIVY_VERSION: v0.77.0
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the API and web images
+        run: |
+          docker build -q -f Dockerfile.api -t manim-studio-render:scan .
+          docker build -q -f Dockerfile.web -t manim-studio-web:scan .
+          mkdir -p scan-evidence
+          docker image inspect --format '{{.Id}} {{index .RepoTags 0}}' manim-studio-render:scan manim-studio-web:scan \
+            | tee scan-evidence/images.txt
+      - name: The web bundle ships only the pinned DOMPurify
+        run: |
+          container=$(docker create manim-studio-web:scan)
+          docker cp "$container:/usr/share/nginx/html/assets" "$RUNNER_TEMP/web-assets"
+          docker rm "$container" >/dev/null
+          expected=$(node -p "require('./package.json').overrides.dompurify")
+          python3 .github/scripts/check_web_dompurify.py "$RUNNER_TEMP/web-assets" "$expected" | tee scan-evidence/dompurify.txt
+      - name: Report high and critical vulnerabilities in the API image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-render:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: table
+          output: scan-evidence/api-high-critical.txt
+          exit-code: '0'
+      - name: Report high and critical vulnerabilities in the web image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-web:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: table
+          output: scan-evidence/web-high-critical.txt
+          exit-code: '0'
+          skip-setup-trivy: true
+      - name: Fail on fixable critical vulnerabilities
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-render:scan
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+      - name: Fail on fixable critical vulnerabilities in the web image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-web:scan
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+      - name: Summarize the scan
+        if: always()
+        run: |
+          {
+            echo '### Image scan'
+            echo '```'
+            cat scan-evidence/images.txt scan-evidence/dompurify.txt 2>/dev/null || true
+            echo '```'
+            for report in scan-evidence/*-high-critical.txt; do
+              echo "#### $(basename "$report" .txt)"
+              echo '```'
+              grep -E '^(Total|[a-z0-9._/-]+ \()' "$report" || echo 'no findings'
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: image-scan-evidence
+          path: scan-evidence/
+          retention-days: 30
 
   # Hosted beta release checks run on release tags and on request (workflow_dispatch with `hosted`), never on
   # pull requests or the nightly schedule, so ordinary CI needs no hosted environment. A skipped hosted test or
