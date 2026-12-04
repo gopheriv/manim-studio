@@ -31,6 +31,8 @@ queue up to four.
   **Check layout** to find framing and overlap problems before you render.
 - **History** reopens earlier renders with their logs and MP4s. Delete old renders there to free storage.
 - **Sign out** ends your session on the server. Sessions also expire after 12 hours.
+- **Account** lets you change your password, download all of your data as a ZIP, sign out everywhere, or delete your
+  account and everything in it. A forgotten password is reset with a one-time link from the operator.
 
 ## If something goes wrong
 
