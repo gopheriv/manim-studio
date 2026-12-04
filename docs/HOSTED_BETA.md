@@ -99,6 +99,7 @@ To roll back, close ingress and stop API writes and render workers. Restore the 
 | --- | --- |
 | `MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS` | 1, including native still previews |
 | `MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS` | 4 |
+| `MANIM_STUDIO_ACCOUNT_PREVIEWS_PER_MINUTE` | 20 preview frames per account and minute (each makes the API decode a sandbox video) |
 | `MANIM_STUDIO_ACCOUNT_STORAGE_BYTES` | 2 GiB of uploaded assets and published MP4s |
 | `MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY` | 100 provider requests |
 | `MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY` | 1 USD per UTC day |
@@ -176,6 +177,11 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
    recovery.json --limits limits.json --rehearsal WORK/evidence --scan UPLOADS` fails on any missing, skipped, failed
    or flaky required test and on missing or failed evidence. It also fails if an uploaded file contains an account
    password or a session cookie. `--final` also fails on any reported gap.
+7. **Decoders.** The API and worker decode sandbox videos with FFmpeg and PyAV outside the sandbox (see
+   [the decision](qa/ffmpeg-outside-sandbox.md#decision-2026-12-04)). For every release, run
+   `uv lock --upgrade-package av` in `services/api`, rebuild, and dispatch `gh workflow run ci.yml --ref BRANCH -f
+   hosted=scan`. Compare the FFmpeg and PyAV findings with the previous release. A new critical or high decoder finding
+   blocks the release until the decision is revisited.
 
 CI runs these steps in the `hosted-disposable-stack` job on release tags and on request. Run it with
 `gh workflow run ci.yml --ref BRANCH -f hosted=disposable`, choosing `disposable`, `staging` or `both`. A hosted-only

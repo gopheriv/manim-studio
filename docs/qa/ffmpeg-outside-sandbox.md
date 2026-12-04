@@ -41,6 +41,18 @@ outbound network. That is cross-account data exposure, a step beyond the sandbox
 | C. A separate verify container | moderate | The broker starts a second network-less, read-only container per output just to probe and decode. Isolation is like B, with more startup cost. |
 | D. Narrow now, do B later | small | Upgrade PyAV with each release and re-scan. Rate-limit previews per account. Watch the scan for new decoder findings. |
 
-**Recommendation:** A together with D for the invite-only pilot, with the decision recorded in the release report.
-Make B a prerequisite for opening public signup, because a stranger could then try step 1 at scale. This is a
-judgment for the operator to confirm, not a decision taken here.
+## Decision (2026-12-04)
+
+The operator accepted **A together with D for the invite-only pilot, and requires B before public signup**, because
+a stranger could then try step 1 at scale.
+
+D is in place as follows:
+- **Previews are rate-limited per account.** `MANIM_STUDIO_ACCOUNT_PREVIEWS_PER_MINUTE` (default 20) bounds how many
+  preview videos one account can make the API decode. Requests over the limit get 429 with `Retry-After`. The
+  existing single active render slot per account, previews included, still applies.
+- **PyAV is upgraded and the images are re-scanned with every release.** See the release steps in
+  [HOSTED_BETA.md](../HOSTED_BETA.md#release-checks).
+- **The scan is watched for new decoder findings.** A new critical or high finding in Debian's FFmpeg libraries or in
+  PyAV reopens this decision before the release ships.
+
+Public signup (`MANIM_STUDIO_SELF_SIGNUP`) stays off until B is implemented and verified.

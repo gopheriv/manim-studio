@@ -39,6 +39,29 @@ def broker(path, busy_replies: int):
     return server, calls
 
 
+def test_a_silent_sandbox_failure_names_its_cause(tmp_path):
+    events = tmp_path / "memory.events"
+    events.write_text("low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n")
+    assert "out of memory" in sandbox_transport.exit_note(-9, 0, events)
+    events.write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+    assert sandbox_transport.exit_note(-11, 0, events) == "ManimCE was stopped by SIGSEGV."
+    assert sandbox_transport.exit_note(-25, 0, tmp_path / "missing") == "ManimCE was stopped by SIGXFSZ."
+    assert sandbox_transport.exit_note(0, 2, events) == "ManimCE finished but wrote 2 MP4 files instead of one."
+    assert sandbox_transport.exit_note(0, 1, events) is None
+    assert sandbox_transport.exit_note(1, 0, events) is None  # ManimCE explains its own errors.
+
+
+def test_the_render_log_states_the_sandbox_memory_peak(tmp_path):
+    mib = 1024 ** 2
+    (tmp_path / "memory.peak").write_text(f"{1900 * mib}\n")
+    (tmp_path / "memory.max").write_text(f"{2048 * mib}\n")
+    (tmp_path / "memory.stat").write_text(f"anon {5 * mib}\nfile {300 * mib}\nkernel {40 * mib}\nshmem {700 * mib}\n")
+    assert sandbox_transport.memory_note(tmp_path) == "Sandbox memory peak: 1900 MiB of 2048 MiB."
+    assert sandbox_transport.memory_note(tmp_path, detail=True) == (
+        "Sandbox memory peak: 1900 MiB of 2048 MiB. At exit: anon 5 MiB, shmem 700 MiB, file 300 MiB, kernel 40 MiB.")
+    assert sandbox_transport.memory_note(tmp_path / "missing") is None
+
+
 @pytest.fixture
 def scene(tmp_path):
     (tmp_path / "scene.py").write_text("from manim import *\n")

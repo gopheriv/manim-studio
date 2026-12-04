@@ -44,6 +44,17 @@ RATE_LIMITED = re.compile(rb'"detail":\s*"Too many ')  # The API's limiter write
 # rate limited by its own earlier requests. Waits are counted and reported rather than hidden.
 RATE_LIMIT_WAITS: list[dict] = []
 # Lists every MP4 and leftover attempt directory for one job in the shared data volume.
+# Every render's sandbox memory peak in this stack, from the line the sandbox appends to each render log.
+MEMORY_PEAKS = """
+import json
+from pathlib import Path
+peaks = {}
+for log in Path('/app/data/renders').glob('*/render.log'):
+    lines = [line.strip() for line in log.read_text(errors='replace').splitlines() if line.startswith('Sandbox memory')]
+    if lines:
+        peaks[log.parent.name] = lines
+print(json.dumps(peaks))
+"""
 JOB_FILES = """
 import json, sys
 from pathlib import Path
@@ -175,6 +186,39 @@ class Host:
                                 timeout=60)
         return [line[-300:] for line in (result.stdout + result.stderr).splitlines() if text in line][-limit:]
 
+    def events(self, since: float) -> list[str]:
+        """Container deaths, kills and OOM kills since a time, and the kernel's OOM lines, for failure evidence."""
+        result = subprocess.run(["docker", "events", "--since", f"{since:.0f}", "--until", f"{time.time():.0f}",
+                                 "--filter", "type=container", "--filter", "event=die", "--filter", "event=kill",
+                                 "--filter", "event=oom", "--format", "{{json .}}"],
+                                capture_output=True, text=True, timeout=60)
+        lines = []
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            attributes = event.get("Actor", {}).get("Attributes", {})
+            lines.append(f"{event.get('time')} {attributes.get('name')} {event.get('Action')} "
+                         f"exitCode={attributes.get('exitCode', '-')} signal={attributes.get('signal', '-')}")
+        return lines or [result.stderr.strip()[-300:] or "No container deaths."]
+
+    @staticmethod
+    def oom_reports(since: float) -> list[list[str]]:
+        """The kernel's OOM reports since a time, without call traces: the trigger, the cgroup's memory statistics,
+        the task table and the kill line."""
+        kernel = subprocess.run(["journalctl", "-k", "--since", f"@{since:.0f}", "--no-pager", "-q", "-o", "cat"],
+                                capture_output=True, text=True, timeout=60)
+        lines, reports = kernel.stdout.splitlines(), []
+        for index, line in enumerate(lines):
+            if "invoked oom-killer" not in line:
+                continue
+            report = []
+            for entry in lines[index:index + 200]:
+                if not entry[:1].isspace() and "+0x" not in entry:
+                    report.append(entry[:300])
+                if "Killed process" in entry:
+                    break
+            reports.append(report)
+        return reports or [[kernel.stderr.strip()[-300:] or "No kernel OOM report."]]
+
     def render_jobs(self, username: str) -> int:
         return int(self.sql("SELECT count(*) FROM render_jobs r JOIN accounts a ON a.id = r.owner_id "
                             "WHERE a.username = :'username';", username=username))
@@ -182,6 +226,14 @@ class Host:
     def render_slots(self, username: str) -> int:
         return int(self.sql("SELECT count(*) FROM account_render_slots s JOIN accounts a ON a.id = s.account_id "
                             "WHERE a.username = :'username';", username=username))
+
+
+class Diagnosed(AssertionError):
+    """A failed check whose structured evidence is kept whole beside its truncated message."""
+
+    def __init__(self, message: str, diagnostics: dict) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics
 
 
 class Evidence:
@@ -200,6 +252,8 @@ class Evidence:
             print(f"PASS {name}: {json.dumps(details)}", flush=True)
         except BaseException as error:
             entry["error"] = "".join(traceback.format_exception_only(error)).strip()[:8000]
+            if isinstance(error, Diagnosed):  # Kept whole: the error text above is truncated.
+                entry["diagnostics"] = error.diagnostics
             print(f"FAIL {name}: {entry['error']}", flush=True)
             raise
         finally:
@@ -439,6 +493,7 @@ def verify_pool_interruption(account: StagingAccount, host: Host, allow_swap_gap
 
 def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
     """A hard-killed worker container loses its sandbox; the restarted worker publishes attempt two once."""
+    since = time.time() - 1
     job, key, sandbox = start_long_render(account, host)
     wait_for(lambda: account.get(f"/api/renders/{job['id']}")["status"] == "running", "Render did not start", 60)
     killed_at = time.monotonic()
@@ -449,16 +504,20 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
     recovered = terminal_job(account, job["id"], timeout=600)
     recovery_seconds = round(time.monotonic() - killed_at, 1)
     if recovered["status"] != "succeeded" or recovered["attempt"] != 2:
+        diagnostics = {"job": {key: recovered.get(key) for key in ("status", "attempt", "message")},
+                       "logTail": (recovered.get("logTail") or "")[-1500:],
+                       "containerEvents": host.events(since), "kernelOomReports": host.oom_reports(since),
+                       "memoryPeaks": host.python(host.worker, MEMORY_PEAKS)}
         broker = subprocess.run(["journalctl", "-u", f"manim-studio-broker-{host.project}", "-n", "40", "--no-pager"],
                                 capture_output=True, text=True, timeout=60)
         socket_dir = subprocess.run(["docker", "exec", host.worker, "ls", "-ln", "/run/manim-studio"],
                                     capture_output=True, text=True, timeout=60)
-        raise AssertionError(json.dumps({"job": recovered, "files": host.python(host.worker, JOB_FILES, job["id"]),
-                                         "workerLog": host.mentions(host.worker, job["id"]),
-                                         "apiLog": host.mentions(host.api, job["id"]),
-                                         "brokerJournal": (broker.stdout or broker.stderr).splitlines()[-40:],
-                                         "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
-                                         "sandboxes": host.sandboxes(all_states=True)}, indent=1))
+        raise Diagnosed(json.dumps({"job": recovered, "files": host.python(host.worker, JOB_FILES, job["id"]),
+                                    "workerLog": host.mentions(host.worker, job["id"]),
+                                    "apiLog": host.mentions(host.api, job["id"]),
+                                    "brokerJournal": (broker.stdout or broker.stderr).splitlines()[-40:],
+                                    "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
+                                    "sandboxes": host.sandboxes(all_states=True)}, indent=1), diagnostics)
     published = verified_single_mp4(account, host, recovered)
     replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)
