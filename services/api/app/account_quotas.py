@@ -9,7 +9,7 @@ from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from .account_context import account_id
@@ -143,6 +143,34 @@ def _price(model: str, input_tokens: int, output_tokens: int) -> int:
     return int((rates[0] * input_tokens + rates[1] * output_tokens).to_integral_value(rounding=ROUND_CEILING))
 
 
+# Serialises shared-budget checks across API processes on PostgreSQL; any role may take an advisory lock.
+_SHARED_AI_BUDGET_LOCK = 7_241_036_215
+
+
+def shared_ai_budget() -> int | None:
+    """MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL: one daily ceiling across every account, on top of the per-account cap."""
+    value = os.environ.get("MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL", "").strip()
+    if not value:
+        return None
+    limit = int(value)
+    if limit <= 0:
+        raise ValueError("MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL must be positive.")
+    return limit
+
+
+def _check_shared_ai_budget(session: Session, day: date, estimated: int) -> None:
+    limit = shared_ai_budget()
+    if limit is None:
+        return
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _SHARED_AI_BUDGET_LOCK})
+    # On SQLite the account UPDATE in lock_account already holds the database's single write lock.
+    spent = session.scalar(select(func.coalesce(func.sum(DailyUsageRecord.reserved_microusd), 0))
+                           .where(DailyUsageRecord.day == day)) or 0
+    if spent + estimated > limit:
+        raise HTTPException(429, "Manim Studio's shared AI budget for today is used up. Try again after midnight UTC.")
+
+
 def reserve_ai_call(model: str, input_tokens: int, output_tokens: int) -> tuple[date, int] | None:
     owner = account_id.get()
     if owner is None:
@@ -159,6 +187,8 @@ def reserve_ai_call(model: str, input_tokens: int, output_tokens: int) -> tuple[
             raise HTTPException(429, "You have reached your daily AI request limit. Try again after midnight UTC.")
         if usage.reserved_microusd + estimated > _limit("AI_MICROUSD_PER_DAY", 1_000_000):
             raise HTTPException(429, "This call would exceed your daily AI budget. Use a smaller request or try tomorrow.")
+        session.flush()  # Count this account's row (new today or not) in the shared total.
+        _check_shared_ai_budget(session, day, estimated)
         usage.ai_calls += 1
         usage.reserved_microusd += estimated
     return day, estimated
