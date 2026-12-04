@@ -21,6 +21,9 @@ test('only animates mutable trackers and exports the measured path of a calculat
   await expect(edges(page)).toHaveCount(previous + 1);
 
   await example.selectOption({ label: 'Trackers · Trace a moving point' });
+  // The old copy stays on screen until the new one is created; act only on the fresh copy.
+  await expect(page.getByRole('status').filter({ hasText: 'Opening example' })).toBeHidden();
+  await expect(edges(page)).toHaveCount(previous);
   await calc.click();
   const expression = page.getByRole('textbox', { name: 'Formula', exact: true });
   await expect(expression).toHaveValue('2*a');

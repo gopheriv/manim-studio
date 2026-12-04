@@ -5,7 +5,7 @@ import importlib.metadata
 import importlib.util
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
@@ -16,7 +16,7 @@ from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
 from ..proposal_runs import read_proposal_run
 from ..render_identity import ArtifactManifest
-from ..rendering import RenderQueueUnavailable, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import (
     RenderJobResponse,
@@ -124,6 +124,17 @@ def cancel_render(job_id: str) -> RenderJobResponse:
     if job is None:
         raise HTTPException(status_code=404, detail="Render job not found")
     return job_response(job)
+
+
+@router.delete("/api/renders/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_render(job_id: str) -> Response:
+    try:
+        deleted = api_support.render_manager.delete(parse_render_id(job_id))
+    except RenderStillActive as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/api/renders/{job_id}/manifest", response_model=ArtifactManifest)

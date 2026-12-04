@@ -14,16 +14,17 @@ import { forgetProposalRun, readProposalRun, rememberProposalRun } from './propo
 import { renderStageLabel, sceneOutputKey, updateSceneOutputMap, type SceneOutput } from './sceneOutputs';
 import ApproximatePreview from './components/preview/ApproximatePreview';
 import VisualChecks from './components/preview/VisualChecks';
-import type { GraphProposalReview, PipelineRun, TwinReport, NodeExplanation, ProjectAsset, ProjectDocument, RenderJob, SavedGraphComponentSummary, SceneConfig, SceneDocument, SearchResult, StudioNode, ValidationIssue, VisualFinding } from './types';
+import type { GraphProposalReview, PipelineRun, TwinReport, NodeExplanation, ProjectAsset, ProjectDocument, RenderJob, SavedGraphComponentSummary, SceneConfig, SceneDocument, SearchResult, StoredRender, StudioNode, ValidationIssue, VisualFinding } from './types';
 import { validationFocusTarget } from './validationFocus';
 import { type PendingProjectAsset, type PortableProjectFile, projectFromApi, makeStarterGraph, apiGraph, captureSceneIdentity, sceneIdForDraft, proposalScene, fileSlug, IS_MAC, portableAssetFile } from './workspace/projectDocuments';
-import { useStudioQueryComponents, useStudioQueryProjects, useStudioQueryExamples, useStudioQuerySavedComponents, useStudioQueryHealth, useStudioQueriesRenders, useStudioQueryRenderHistory } from './workspace/queries';
+import { useStudioQueryComponents, useStudioQueryProjects, useStudioQueryExamples, useStudioQuerySavedComponents, useStudioQueryHealth, useStudioQueriesRenders, useStudioQueryRenderHistory, useStudioQueryAccountStorage } from './workspace/queries';
 import { PanelResizeHandle } from './components/layout/PanelResizeHandle';
 import { LibraryItem } from './components/library/LibraryItem';
 import { GraphCanvas } from './components/canvas/GraphCanvas';
 import { Inspector } from './components/inspector/Inspector';
 import { TimelineEditor } from './components/timeline/TimelineEditor';
-import { SceneRevisionHistory, RenderHistoryPanel } from './components/dock/HistoryPanels';
+import { SceneRevisionHistory, RenderHistoryPanel, StoragePanel, storedRenderLabel } from './components/dock/HistoryPanels';
+import { formatBytes } from './components/dock/AssetsPanel';
 import { CodePanel } from './components/dock/CodePanel';
 import { AssetsPanel } from './components/dock/AssetsPanel';
 import { SearchPanel } from './components/dock/SearchPanel';
@@ -62,6 +63,10 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const scene = useStudio((state) => state.scene);
   const currentProject = useStudio((state) => state.project);
   const renderHistoryQuery = useStudioQueryRenderHistory(currentProject?.id);
+  const storageQuery = useStudioQueryAccountStorage();
+  const refetchStorage = storageQuery.refetch;
+  const refetchRenderHistory = renderHistoryQuery.refetch;
+  const [deletingRenderId, setDeletingRenderId] = useState<string | null>(null);
   const dirty = useStudio((state) => state.dirty);
   const canUndo = useStudio((state) => state.historyPast.length > 0);
   const canRedo = useStudio((state) => state.historyFuture.length > 0);
@@ -348,6 +353,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         if (scope === currentOutputKey) setLogs(result.logs);
       }).catch(() => undefined);
       if (identity.projectId === currentProject?.id) void renderHistoryQuery.refetch();
+      if (data.status === 'succeeded') void refetchStorage();
       if (scope === currentOutputKey) {
         setBusy(null);
         // Show the finished video instead of an older still captured at the same playhead.
@@ -356,7 +362,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         if (data.status === 'failed') setMessage({ kind: 'error', text: data.message ?? 'Render failed.' });
       }
     });
-  }, [renderQueries, activeRenderEntries, updateSceneOutput, currentOutputKey, currentProject?.id, renderHistoryQuery.refetch]);
+  }, [renderQueries, activeRenderEntries, updateSceneOutput, currentOutputKey, currentProject?.id, renderHistoryQuery.refetch, refetchStorage]);
 
   useEffect(() => {
     const video = previewVideoRef.current;
@@ -546,12 +552,13 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         ? { project: { ...state.project, assets: nextAssets } }
         : {});
       setMessage({ kind: 'success', text: `Uploaded ${uploaded.name}.` });
+      void refetchStorage();
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Asset upload failed.' });
     } finally {
       setAssetUploading(false);
     }
-  }, [assets]);
+  }, [assets, refetchStorage]);
 
   const deleteAsset = useCallback(async (assetId: string) => {
     const projectId = useStudio.getState().project?.id;
@@ -564,10 +571,11 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         ? { project: { ...state.project, assets: nextAssets } }
         : {});
       setMessage({ kind: 'success', text: 'Asset removed from the project.' });
+      void refetchStorage();
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Asset deletion failed.' });
     }
-  }, [assets]);
+  }, [assets, refetchStorage]);
 
   const renameScene = useCallback(async () => {
     const project = useStudio.getState().project;
@@ -759,11 +767,15 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     } catch (error) {
       if (requestIdentity && sameSceneRevision(requestIdentity, currentIdentity)) {
         setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not start render.' });
+        if (error instanceof ApiError && error.status === 429 && /storage is full/i.test(error.message)) {
+          setDockTab('History');
+          void refetchStorage();
+        }
       }
     } finally {
       setBusy((current) => current === 'render' ? null : current);
     }
-  }, [currentIdentity, currentSceneId, projectScenes, updateSceneOutput]);
+  }, [currentIdentity, currentSceneId, projectScenes, refetchStorage, updateSceneOutput]);
 
   const cancelRender = useCallback(async () => {
     if (!job || !currentOutput?.renderIdentity) return;
@@ -788,6 +800,27 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     updateSceneOutput(identity, (previous) => ({ ...previous, job: selected, renderIdentity: identity }));
     setPlayheadTime(0);
   }, [currentIdentity.projectId, currentSceneId, updateSceneOutput]);
+
+  const deleteRender = useCallback(async (target: { id: string; label: string; sizeBytes?: number }) => {
+    if (!window.confirm(`Delete the render from ${target.label}? Its MP4, manifest and logs are removed. This cannot be undone.`)) return;
+    setDeletingRenderId(target.id);
+    try {
+      await api.deleteRender(target.id);
+      const shown = useStudio.getState();
+      const identity = captureSceneIdentity(shown, activeDraftKeyRef.current, currentSceneId);
+      if (job?.id === target.id && currentOutput?.renderIdentity) {
+        updateSceneOutput(currentOutput.renderIdentity, (previous) => previous.job?.id === target.id ? { ...previous, job: null } : previous);
+      } else if (job?.id === target.id) {
+        updateSceneOutput(identity, (previous) => previous.job?.id === target.id ? { ...previous, job: null } : previous);
+      }
+      await Promise.all([refetchRenderHistory(), refetchStorage()]);
+      setMessage({ kind: 'success', text: target.sizeBytes ? `Deleted the render and freed ${formatBytes(target.sizeBytes)}.` : 'Deleted the render.' });
+    } catch (error) {
+      setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not delete the render.' });
+    } finally {
+      setDeletingRenderId(null);
+    }
+  }, [currentOutput?.renderIdentity, currentSceneId, job?.id, refetchRenderHistory, refetchStorage, updateSceneOutput]);
 
   const showHistoricalLogs = useCallback((selected: RenderJob) => {
     selectHistoricalJob(selected);
@@ -816,7 +849,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const deleteCurrentProject = useCallback(async () => {
     const project = useStudio.getState().project;
     if (!project || busy) return;
-    if (!window.confirm(`Delete “${project.name}” from your library? Its scenes, render history and uploaded assets are removed. This cannot be undone.`)) return;
+    if (!window.confirm(`Delete “${project.name}” from your library? Its scenes and uploaded assets are removed. Its rendered MP4s stay under Storage in the History tab until you delete them. This cannot be undone.`)) return;
     setBusy('save');
     setMessage(null);
     try {
@@ -833,13 +866,14 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       setProjectName('Untitled Scene');
       newDraftsCache();
       await projectsQuery.refetch();
+      void refetchStorage();
       setMessage({ kind: 'success', text: `Deleted ${project.name}.` });
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not delete the project.' });
     } finally {
       setBusy(null);
     }
-  }, [busy, loadProject, newDraftsCache, projectsQuery]);
+  }, [busy, loadProject, newDraftsCache, projectsQuery, refetchStorage]);
 
   const clearSelection = useCallback(() => {
     const state = useStudio.getState();
@@ -1516,24 +1550,24 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           <div className={`engine-status ${healthQuery.data?.manimCE ? 'online' : 'offline'}`} title={healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE not detected'}>
             <span className="status-dot" />{healthQuery.data?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
           </div>
-          <button className="button button-quiet compact" onClick={newProject} title="New project" aria-label="New project"><FilePlus2 size={15} /><span className="top-action-label secondary">New</span></button>
-          <button className="button button-quiet compact" onClick={() => void createScene()} title="Create scene" aria-label="Create scene" disabled={busy === 'save'}><Plus size={15} /><span className="top-action-label secondary">Scene</span></button>
+          <button className="button button-quiet compact" onClick={newProject} title="New project" aria-label="New project" disabled={openingExample}><FilePlus2 size={15} /><span className="top-action-label secondary">New</span></button>
+          <button className="button button-quiet compact" onClick={() => void createScene()} title="Create scene" aria-label="Create scene" disabled={busy === 'save' || openingExample}><Plus size={15} /><span className="top-action-label secondary">Scene</span></button>
           <div className="open-control example-control"><Shapes size={14} /><select aria-label="Load example" value="" disabled={openingExample || !examplesQuery.data?.length} onChange={(event) => void openExample(event.target.value)}><option value="">{openingExample ? 'Opening' : 'Examples'}</option>{(examplesQuery.data ?? []).map((example) => <option key={example.id} value={example.id}>{example.name}</option>)}</select><ChevronDown size={12} /></div>
-          <div className="open-control"><FolderOpen size={15} /><select aria-label="Open project" value="" onChange={(event) => openProject(event.target.value)}><option value="">Open</option>{(projectsQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}{projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}</option>)}{recoverableDrafts.filter((item) => item.key !== activeDraftKeyRef.current && !(item.projectId && savedProjectIds.has(item.projectId))).map((item) => <option key={item.key} value={`draft:${encodeURIComponent(item.key)}`}>Recover: {item.projectName}</option>)}</select><ChevronDown size={12} /></div>
+          <div className="open-control"><FolderOpen size={15} /><select aria-label="Open project" value="" disabled={openingExample} onChange={(event) => openProject(event.target.value)}><option value="">Open</option>{(projectsQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}{projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}</option>)}{recoverableDrafts.filter((item) => item.key !== activeDraftKeyRef.current && !(item.projectId && savedProjectIds.has(item.projectId))).map((item) => <option key={item.key} value={`draft:${encodeURIComponent(item.key)}`}>Recover: {item.projectName}</option>)}</select><ChevronDown size={12} /></div>
           <button className="button button-quiet compact" onClick={exportProject} aria-label="Export project"><ArrowDownToLine size={15} /><span className="top-action-label secondary">Export</span></button>
           <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project"><ArrowUpFromLine size={15} /><span className="top-action-label secondary">Import</span></button>
           <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(event) => void importProject(event)} />
-          <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save'}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
+          <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save' || openingExample}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
           {sessionControl}
           <span className="top-separator" />
-          <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile'}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
-          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span></button>
+          <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile' || openingExample}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
+          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || openingExample || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span></button>
         </div>
       </header>
 
       {message && <div className={`toast toast-${message.kind}`}><span>{message.kind === 'success' ? <Check size={15} /> : <AlertCircle size={15} />}{message.text}</span><button onClick={() => setMessage(null)} aria-label="Dismiss"><X size={14} /></button></div>}
 
-      <main className="workspace-grid" style={{ '--library-panel-width': `${panelSizes.library}px`, '--inspector-panel-width': `${panelSizes.inspector}px` } as CSSProperties}>
+      <main className="workspace-grid" inert={openingExample} aria-busy={openingExample} style={{ '--library-panel-width': `${panelSizes.library}px`, '--inspector-panel-width': `${panelSizes.inspector}px` } as CSSProperties}>
         <aside className="library-panel panel">
           <div className="panel-heading"><div><span className="eyebrow">BUILD</span><h2>Components</h2></div><div className="library-heading-actions"><button className="icon-button" aria-label="Save graph as reusable component" title="Save selected nodes as a reusable graph, or save the whole scene when none are selected" disabled={!nodes.length} onClick={() => { setTemplateName(`${projectName} graph`); setTemplateDescription(`Reusable graph saved from ${projectName}.`); setTemplateTags(''); setSaveTemplateOpen(true); }}><Save size={15} /></button><button className="icon-button" aria-label="Component help" title="How to build a scene" aria-expanded={libraryHelpOpen} aria-controls="library-help" onClick={() => setLibraryHelpOpen((open) => !open)}><CircleHelp size={16} /></button></div></div>
           {libraryHelpOpen && <div id="library-help" className="library-help" role="note" aria-label="How to build a scene">
@@ -1637,17 +1671,20 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         </aside>
       </main>
 
-      <section className="dock-panel panel">
+      <section className="dock-panel panel" inert={openingExample} aria-busy={openingExample}>
         <div className="dock-tabs">
           <div className="dock-tab-list">{DOCK_TABS.map((tab) => <button key={tab} className={`dock-tab ${dockTab === tab ? 'active' : ''}`} onClick={() => setDockTab(tab)}>{tab === 'Timeline' ? <Clock3 size={14} /> : tab === 'History' ? <HistoryIcon size={14} /> : tab === 'Assets' ? <FilePlus2 size={14} /> : tab === 'Code' ? <Code2 size={14} /> : tab === 'AI Search' ? <Sparkles size={14} /> : <Terminal size={14} />}{tab}{tab === 'Code' && compiledCode && <span className="tab-state-dot" />}</button>)}</div>
-          <div className="dock-actions">{dockTab === 'Timeline' && <button className="icon-button" onClick={() => setTimeline([])} title="Clear timeline"><Trash2 size={14} /></button>}{dockTab === 'History' && <button className="text-button" onClick={() => void renderHistoryQuery.refetch()}><HistoryIcon size={13} /> Refresh history</button>}{dockTab === 'Assets' && <span className="retrieval-badge">PROJECT MEDIA</span>}{dockTab === 'Code' && <>{compiledCode && <>{compiledStale && <span className="stale-output-label">STALE CODE</span>}<button className="text-button" onClick={exportCode}><ArrowDownToLine size={13} /> Export Python</button></>}<button className="text-button" onClick={() => void compile()}><Code2 size={13} /> Refresh code</button></>}{dockTab === 'AI Search' && <span className="retrieval-badge">REGISTRY RETRIEVAL</span>}{dockTab === 'Logs' && job && <span className={`job-chip job-${job.status}`}>{job.status}</span>}</div>
+          <div className="dock-actions">{dockTab === 'Timeline' && <button className="icon-button" onClick={() => setTimeline([])} title="Clear timeline"><Trash2 size={14} /></button>}{dockTab === 'History' && <button className="text-button" onClick={() => { void renderHistoryQuery.refetch(); void refetchStorage(); }}><HistoryIcon size={13} /> Refresh history</button>}{dockTab === 'Assets' && <span className="retrieval-badge">PROJECT MEDIA</span>}{dockTab === 'Code' && <>{compiledCode && <>{compiledStale && <span className="stale-output-label">STALE CODE</span>}<button className="text-button" onClick={exportCode}><ArrowDownToLine size={13} /> Export Python</button></>}<button className="text-button" onClick={() => void compile()}><Code2 size={13} /> Refresh code</button></>}{dockTab === 'AI Search' && <span className="retrieval-badge">REGISTRY RETRIEVAL</span>}{dockTab === 'Logs' && job && <span className={`job-chip job-${job.status}`}>{job.status}</span>}</div>
         </div>
         <div className="dock-content">
           {dockTab === 'Timeline' && <TimelineEditor nodes={nodes} edges={edges} events={timeline} issue={focusedIssue?.code.startsWith('timeline.') ? focusedIssue : undefined} selectedNodeId={selectedNodeId} playheadTime={playheadTime} onPlayheadChange={setPlayheadTime} onChange={setTimeline} onSelect={setSelectedNodeId} onDelete={deleteTimelineEvent} />}
-          {dockTab === 'History' && <>
+          {dockTab === 'History' && <div className="history-tab">
+            <StoragePanel storage={storageQuery.data} loading={storageQuery.isLoading} failed={storageQuery.isError} deletingJobId={deletingRenderId}
+              onDelete={(item: StoredRender) => void deleteRender({ id: item.id, label: storedRenderLabel(item), sizeBytes: item.sizeBytes })} />
             {currentProject && <SceneRevisionHistory projectId={currentProject.id} sceneId={currentSceneId} updatedAt={currentProject.updatedAt} />}
-            <RenderHistoryPanel projectId={currentProject?.id ?? null} jobs={renderHistoryQuery.data ?? []} loading={renderHistoryQuery.isLoading} failed={renderHistoryQuery.isError} selectedJobId={job?.id ?? null} onSelect={selectHistoricalJob} onLogs={showHistoricalLogs} />
-          </>}
+            <RenderHistoryPanel projectId={currentProject?.id ?? null} jobs={renderHistoryQuery.data ?? []} loading={renderHistoryQuery.isLoading} failed={renderHistoryQuery.isError} selectedJobId={job?.id ?? null} deletingJobId={deletingRenderId} onSelect={selectHistoricalJob} onLogs={showHistoricalLogs}
+              onDelete={(item) => void deleteRender({ id: item.id, label: new Date(item.createdAt).toLocaleString(), sizeBytes: storageQuery.data?.renders.find((stored) => stored.id === item.id)?.sizeBytes })} />
+          </div>}
           {dockTab === 'Assets' && <AssetsPanel projectId={currentProject?.id ?? null} assets={assets} uploading={assetUploading} onUpload={(file) => void uploadAsset(file)} onDelete={(assetId) => void deleteAsset(assetId)} />}
           {dockTab === 'Code' && <CodePanel code={compiledCode} sourceLine={compiledStale ? undefined : currentOutput?.sourceMap?.find((entry) => entry.nodeId === selectedNodeId)?.startLine} issues={compileIssues} findings={mathFindings} repairEnabled={Boolean(healthQuery.data?.llmConfigured)} repairing={assistantRepairing} onCompile={() => void compile()} onRepair={() => void repairGraph()} onIssue={compiledStale ? undefined : focusValidationIssue} onMathField={focusMathField} />}
           {dockTab === 'AI Search' && <>
@@ -1668,6 +1705,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         </div>
       </section>
 
+      {openingExample && <div className="workspace-busy" role="status"><LoaderCircle className="spin" size={16} aria-hidden="true" /> Opening example…</div>}
       <footer className="app-footer"><span>MANIM STUDIO <b>0.1.0</b></span><span>{healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE offline'} <i /> {healthQuery.data?.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing'} <i /> {healthQuery.data?.latex ? 'LaTeX ready' : 'LaTeX missing'}</span><span>LOCAL WORKSPACE</span></footer>
       {saveTemplateOpen && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingTemplate) setSaveTemplateOpen(false); }}
         onKeyDown={(event) => { if (event.key === 'Escape' && !savingTemplate) { event.stopPropagation(); setSaveTemplateOpen(false); } }}>
