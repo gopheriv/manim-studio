@@ -298,6 +298,28 @@ jobs:
           sudo python3 verify_hosted_recovery.py https://localhost:8453 m2m-relcheck \
             --accounts "$RUNNER_TEMP/stack/accounts.json" --account quota --ca-file "$RUNNER_TEMP/stack/tls/site.crt" \
             --evidence "$GITHUB_WORKSPACE/hosted-evidence/recovery.json"
+      - name: Wall-clock limit, certificate renewal with a proxy reload, and a render after a Docker restart
+        continue-on-error: true
+        run: |
+          sudo python3 services/api/scripts/verify_host_operations.py --state "$RUNNER_TEMP/stack" \
+            --evidence hosted-evidence/operations.json
+      - name: Encrypted backup to restic and a verified restore of it
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends restic
+          sudo install -d -m 0700 "$RUNNER_TEMP/restic"
+          head -c 48 /dev/urandom | base64 | sudo tee "$RUNNER_TEMP/restic/password" >/dev/null
+          printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD_FILE=%s\n' "$RUNNER_TEMP/restic/repository" \
+            "$RUNNER_TEMP/restic/password" | sudo tee "$RUNNER_TEMP/restic/backup.env" >/dev/null
+          sudo chmod 0600 "$RUNNER_TEMP/restic/password" "$RUNNER_TEMP/restic/backup.env"
+          backup="sudo python3 services/api/scripts/backup_hosted.py"
+          $backup init --env-file "$RUNNER_TEMP/restic/backup.env"
+          $backup backup --env-file "$RUNNER_TEMP/restic/backup.env" --compose-project m2m-relcheck \
+            --image manim-studio-render:release-check --quiesce --staging "$RUNNER_TEMP/backup-staging" \
+            --status-file hosted-evidence/backup-status.json
+          $backup restore --env-file "$RUNNER_TEMP/restic/backup.env" --to "$RUNNER_TEMP/backup-check"
+          $backup check --env-file "$RUNNER_TEMP/restic/backup.env"
+          sudo test ! -e "$RUNNER_TEMP/backup-staging/"* || { echo "An unencrypted staging copy remained"; exit 1; }
       - name: Stop the hosted stack
         if: always()
         run: sudo python3 services/api/scripts/hosted_stack.py down --state "$RUNNER_TEMP/stack" --volumes
@@ -310,7 +332,8 @@ jobs:
         run: |
           sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" \
             --legacy-source "$RUNNER_TEMP/previous" --legacy-image manim-studio-render:previous \
-            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check
+            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check \
+            --restic-env "$RUNNER_TEMP/restic/backup.env"
       - name: Collect the rehearsal evidence
         if: always()
         run: |
@@ -335,6 +358,7 @@ jobs:
           python3 services/api/scripts/check_hosted_release.py report \
             --playwright hosted-evidence/playwright-hosted.json hosted-evidence/playwright-restore.json \
             --recovery hosted-evidence/recovery.json --limits hosted-evidence/render-limits.json \
+            --operations hosted-evidence/operations.json --backup hosted-evidence/backup-status.json \
             --rehearsal hosted-evidence/rehearsal --scan hosted-evidence test-results \
             --secrets "$RUNNER_TEMP/restored-accounts.json" --summary hosted-evidence/gate.json
           cat hosted-evidence/gate.json >> "$GITHUB_STEP_SUMMARY"

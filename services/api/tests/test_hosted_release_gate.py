@@ -6,6 +6,7 @@ import pytest
 
 from scripts.check_hosted_release import (
     REQUIRED_BROWSER_TESTS,
+    REQUIRED_OPERATION_CHECKS,
     REQUIRED_RECOVERY_CHECKS,
     RESTORE_BROWSER_TEST,
     check_config,
@@ -139,3 +140,19 @@ def test_missing_evidence_files_fail_with_a_clear_reason(tmp_path, accounts, cap
     assert main(arguments, environ=environment(accounts)) == 1
     output = capsys.readouterr().out
     assert "restore.json is missing" in output and "recovery.json is missing" in output and "evidence is missing" in output
+
+
+def test_host_operations_and_backup_status_are_checked(tmp_path, accounts, capsys):
+    operations = tmp_path / "operations.json"
+    operations.write_text(json.dumps({"checks": {name: {"status": "passed"} for name in REQUIRED_OPERATION_CHECKS[:-1]}
+                                      | {"restart_recovery": {"status": "failed"}}}))
+    backup = tmp_path / "backup-status.json"
+    backup.write_text(json.dumps({"lastSuccessAt": "2026-12-04T03:30:00Z", "snapshot": "abc",
+                                  "lastError": "RuntimeError('repository unreachable')"}))
+    arguments = ["report", "--playwright", str(report(tmp_path)), "--operations", str(operations), "--backup", str(backup)]
+    assert main(arguments, environ=environment(accounts)) == 1
+    output = capsys.readouterr().out
+    assert "'restart_recovery' failed" in output and "the last run failed" in output
+    backup.write_text(json.dumps({"lastSuccessAt": "2026-12-04T03:30:00Z", "snapshot": "abc", "lastError": None}))
+    operations.write_text(json.dumps({"checks": {name: {"status": "passed"} for name in REQUIRED_OPERATION_CHECKS}}))
+    assert main(arguments, environ=environment(accounts)) == 0

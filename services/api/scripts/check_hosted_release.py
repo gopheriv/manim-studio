@@ -39,6 +39,7 @@ REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_a
                             "clean_final_state")
 REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_enforced", "cpu_limit_enforced",
                          "file_size_limit_enforced", "isolation", "probe_cleanup")
+REQUIRED_OPERATION_CHECKS = ("wall_clock_limit", "certificate_renewal", "restart_recovery")
 REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup", "downgrade", "restore", "rollback")
 SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -136,6 +137,16 @@ def check_checks(name: str, evidence: dict, required: tuple[str, ...]) -> list[s
     return errors
 
 
+def check_backup_status(status: dict) -> list[str]:
+    """backup_hosted.py's status file: a stored snapshot and no error since."""
+    errors = []
+    if not status.get("lastSuccessAt") or not status.get("snapshot"):
+        errors.append("backup: no successful encrypted snapshot was recorded.")
+    if status.get("lastError"):
+        errors.append(f"backup: the last run failed: {status['lastError']}")
+    return errors
+
+
 def check_rehearsal(directory: Path) -> list[str]:
     errors = [f"rehearsal: phase '{path.stem}' failed." for path in sorted(directory.glob("*.failed.json"))]
     for phase in REQUIRED_REHEARSAL_PHASES:
@@ -173,6 +184,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     report.add_argument("--recovery", type=Path)
     report.add_argument("--limits", type=Path)
     report.add_argument("--rehearsal", type=Path, help="the rehearsal's evidence directory")
+    report.add_argument("--operations", type=Path, help="verify_host_operations.py evidence")
+    report.add_argument("--backup", type=Path, help="backup_hosted.py status file")
     report.add_argument("--final", action="store_true")
     report.add_argument("--scan", type=Path, nargs="*", default=[], help="files or directories that will be uploaded")
     report.add_argument("--secrets", type=Path, nargs="*", default=[],
@@ -187,7 +200,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         required = dict(REQUIRED_BROWSER_TESTS)
         if args.rehearsal:
             required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
-        missing = [path for path in [*args.playwright, args.recovery, args.limits] if path and not path.is_file()]
+        missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup]
+                   if path and not path.is_file()]
         if args.rehearsal and not args.rehearsal.is_dir():
             missing.append(args.rehearsal)
         errors = [f"{path} is missing; its checks did not complete." for path in missing]
@@ -201,6 +215,10 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
             limits = load(args.limits)
             errors += check_checks("render limits", limits, REQUIRED_LIMIT_CHECKS)
             gaps += limits.get("gaps", [])
+        if args.operations and args.operations.is_file():
+            errors += check_checks("host operations", load(args.operations), REQUIRED_OPERATION_CHECKS)
+        if args.backup and args.backup.is_file():
+            errors += check_backup_status(load(args.backup))
         if args.rehearsal and args.rehearsal.is_dir():
             errors += check_rehearsal(args.rehearsal)
         if args.final and gaps:
