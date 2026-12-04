@@ -29,7 +29,8 @@ MAX_OUTPUT = 256 * 1024 ** 2
 ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2}
 DONE = b"\nMANIM-STUDIO-EXIT:"
 QUALITY = {"preview": "-ql", "production": "-qh"}
-MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
+CGROUP = Path("/sys/fs/cgroup")
+MEMORY_EVENTS = CGROUP / "memory.events"
 
 
 def read_request(stream) -> tuple[bytes, dict]:
@@ -147,6 +148,26 @@ def exit_note(status: int, movies: int, memory_events: Path = MEMORY_EVENTS) -> 
     return None
 
 
+def memory_note(cgroup: Path = CGROUP, detail: bool = False) -> str | None:
+    """The sandbox's peak memory against its limit; after a failure, also what still holds memory at exit."""
+    mib = 1024 ** 2
+    try:
+        peak = int((cgroup / "memory.peak").read_text())
+        limit = (cgroup / "memory.max").read_text().strip()
+    except (OSError, ValueError):
+        return None
+    note = f"Sandbox memory peak: {peak // mib} MiB of {int(limit) // mib if limit.isdigit() else limit} MiB."
+    if detail:
+        try:
+            stat = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines() if line.count(" ") == 1)
+            held = ", ".join(f"{name} {int(stat[name]) // mib} MiB" for name in ("anon", "shmem", "file", "kernel")
+                             if stat.get(name, "").isdigit())
+            note += f" At exit: {held}."
+        except (OSError, ValueError):
+            pass
+    return note
+
+
 def render_inside_container() -> int:
     _, body = read_request(sys.stdin.buffer)
     work = Path("/work")
@@ -169,9 +190,11 @@ def render_inside_container() -> int:
             stream.write(b"\nManimCE exceeded the sandbox wall-clock limit.\n")
             status = 124
     movies = list(media.glob("videos/scene/*/GeneratedScene.mp4"))
-    if note := exit_note(status, len(movies)):
+    failed = status != 0 or len(movies) != 1
+    notes = [note for note in (exit_note(status, len(movies)), memory_note(detail=failed)) if note]
+    if notes:
         with log.open("ab") as stream:
-            stream.write(f"\n{note}\n".encode())
+            stream.write(("\n" + "\n".join(notes) + "\n").encode())
     if len(movies) != 1 and status == 0:
         status = 1
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
