@@ -131,3 +131,11 @@ def test_required_titles_match_the_hosted_specs():
         source = (REPO / "e2e" / file).read_text(encoding="utf-8").replace("\\'", "'")
         for title in titles:
             assert f"test('{title}'" in source, f"{file} no longer defines '{title}'"
+
+
+def test_missing_evidence_files_fail_with_a_clear_reason(tmp_path, accounts, capsys):
+    arguments = ["report", "--playwright", str(report(tmp_path)), str(tmp_path / "restore.json"),
+                 "--recovery", str(tmp_path / "recovery.json"), "--rehearsal", str(tmp_path / "evidence")]
+    assert main(arguments, environ=environment(accounts)) == 1
+    output = capsys.readouterr().out
+    assert "restore.json is missing" in output and "recovery.json is missing" in output and "evidence is missing" in output

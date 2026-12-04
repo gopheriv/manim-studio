@@ -115,8 +115,11 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
    or flaky required test and on missing or failed evidence. It also fails if an uploaded file contains an account
    password or a session cookie. `--final` also fails on any reported gap.
 
-CI runs these steps in the `hosted-disposable-stack` job on release tags, nightly and on request
-(`workflow_dispatch` with `hosted_release`). The `hosted-release-gate` job runs the browser suite at the staging address
+CI runs these steps in the `hosted-disposable-stack` job on release tags and on request. Run it with
+`gh workflow run ci.yml --ref BRANCH -f hosted=disposable`, choosing `disposable`, `staging` or `both`. A hosted-only
+dispatch skips the regular jobs, and the job is not scheduled nightly because it takes about an hour of runner time.
+Use it instead of a workstation when local memory is tight: a stack, two browsers and a 2 GiB render sandbox need
+more than 4 GiB of RAM. The `hosted-release-gate` job runs the browser suite at the staging address
 with `check_hosted_release.py config --final`. It needs the repository variables `MANIM_STUDIO_STAGING_URL` and
 `MANIM_STUDIO_STAGING_AI`, the `hosted-staging` environment secret `MANIM_STUDIO_STAGING_ACCOUNTS` (the accounts JSON),
 and `MANIM_STUDIO_STAGING_RUNNER` set to a runner inside the private network. It fails while any of these is missing.

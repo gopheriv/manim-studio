@@ -187,16 +187,21 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         required = dict(REQUIRED_BROWSER_TESTS)
         if args.rehearsal:
             required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
-        errors, gaps = check_browser([load(path) for path in args.playwright], required)
-        if args.recovery:
+        missing = [path for path in [*args.playwright, args.recovery, args.limits] if path and not path.is_file()]
+        if args.rehearsal and not args.rehearsal.is_dir():
+            missing.append(args.rehearsal)
+        errors = [f"{path} is missing; its checks did not complete." for path in missing]
+        found, gaps = check_browser([load(path) for path in args.playwright if path.is_file()], required)
+        errors += found
+        if args.recovery and args.recovery.is_file():
             recovery = load(args.recovery)
             errors += check_checks("recovery", recovery, REQUIRED_RECOVERY_CHECKS)
             gaps += recovery.get("gaps", [])
-        if args.limits:
+        if args.limits and args.limits.is_file():
             limits = load(args.limits)
             errors += check_checks("render limits", limits, REQUIRED_LIMIT_CHECKS)
             gaps += limits.get("gaps", [])
-        if args.rehearsal:
+        if args.rehearsal and args.rehearsal.is_dir():
             errors += check_rehearsal(args.rehearsal)
         if args.final and gaps:
             errors += [f"Open gap at the final address: {gap}" for gap in gaps]
@@ -204,8 +209,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         account_files = [*args.secrets] + ([Path(environ["MANIM_STUDIO_E2E_HOSTED_ACCOUNTS"])]
                                            if environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS") else [])
         for path in account_files:
-            secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
-        errors += scan_for_secrets([*args.playwright, *args.scan], secrets)
+            if path.is_file():
+                secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
+        errors += scan_for_secrets([path for path in [*args.playwright, *args.scan] if path.exists()], secrets)
     for gap in gaps:
         print(f"GAP  {gap}")
     for error in errors:

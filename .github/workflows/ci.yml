@@ -9,10 +9,11 @@ on:
     - cron: '0 3 * * *'  # nightly full browser suite
   workflow_dispatch:
     inputs:
-      hosted_release:
-        description: Run the hosted beta release checks (disposable Linux stack and the staging address)
-        type: boolean
-        default: false
+      hosted:
+        description: Hosted beta release checks to run. Any choice but none skips the regular jobs.
+        type: choice
+        options: [none, disposable, staging, both]
+        default: none
 
 permissions:
   contents: read
@@ -24,6 +25,7 @@ concurrency:
 jobs:
   lint:
     name: Lint and typecheck
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,6 +48,7 @@ jobs:
 
   test:
     name: Unit, backend and smoke browser tests
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -101,7 +104,7 @@ jobs:
 
   e2e-full:
     name: Full browser suite
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && (!inputs.hosted || inputs.hosted == 'none') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -138,6 +141,7 @@ jobs:
 
   compose-render-recovery:
     name: Compose images and render recovery
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -145,11 +149,12 @@ jobs:
       - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py
 
-  # Hosted beta release checks. They run on release tags, nightly and on request, never on pull requests,
-  # so ordinary CI needs no hosted environment. A skipped hosted test or missing configuration fails them.
+  # Hosted beta release checks run on release tags and on request (workflow_dispatch with `hosted`), never on
+  # pull requests or the nightly schedule, so ordinary CI needs no hosted environment. A skipped hosted test or
+  # missing configuration fails them. Each check step continues on failure so the gate reports every result.
   hosted-disposable-stack:
     name: Hosted beta on a disposable Linux stack
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'schedule' || inputs.hosted_release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'disposable' || inputs.hosted == 'both' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -179,6 +184,7 @@ jobs:
           sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/stack/accounts.json" "$RUNNER_TEMP/accounts.json"
           sudo install -m 0644 "$RUNNER_TEMP/stack/stack.json" hosted-evidence/stack.json
       - name: Two-account browser suite through the HTTPS ingress
+        continue-on-error: true
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-hosted.json
         run: |
@@ -186,11 +192,13 @@ jobs:
           python3 services/api/scripts/check_hosted_release.py config
           npx playwright test e2e/hosted-beta.spec.ts --reporter=list,json --retries=0
       - name: Render limits enforced by this Linux host
+        continue-on-error: true
         run: |
           sudo python3 services/api/scripts/verify_render_limits.py \
             "$(docker image inspect --format '{{.Id}}' manim-studio-render:release-check)" \
             --evidence hosted-evidence/render-limits.json
       - name: Quotas, interrupted uploads, render interruptions and sandbox cleanup
+        continue-on-error: true
         working-directory: services/api/scripts
         run: |
           sudo python3 verify_hosted_recovery.py https://localhost:8453 m2m-relcheck \
@@ -204,15 +212,22 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS_RELEASE"
           docker build -q -f "$RUNNER_TEMP/previous/Dockerfile.api" -t manim-studio-render:previous "$RUNNER_TEMP/previous"
       - name: Migration, legacy assignment, backup, restore and rollback rehearsal
+        continue-on-error: true
         run: |
           sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" \
             --legacy-source "$RUNNER_TEMP/previous" --legacy-image manim-studio-render:previous \
             --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check
-          sudo cp -r "$RUNNER_TEMP/rehearsal/evidence" hosted-evidence/rehearsal
+      - name: Collect the rehearsal evidence
+        if: always()
+        run: |
+          if sudo test -d "$RUNNER_TEMP/rehearsal/evidence"; then sudo cp -r "$RUNNER_TEMP/rehearsal/evidence" hosted-evidence/rehearsal; fi
           sudo chown -R "$(id -u):$(id -g)" hosted-evidence
-          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/rehearsal/restore-state/accounts.json" \
-            "$RUNNER_TEMP/restored-accounts.json"
+          if sudo test -f "$RUNNER_TEMP/rehearsal/restore-state/accounts.json"; then
+            sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/rehearsal/restore-state/accounts.json" \
+              "$RUNNER_TEMP/restored-accounts.json"
+          fi
       - name: Reopen the restored projects in the browser
+        continue-on-error: true
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-restore.json
           MANIM_STUDIO_E2E_RESTORE_EVIDENCE: hosted-evidence/rehearsal/restore.json
@@ -228,6 +243,7 @@ jobs:
             --recovery hosted-evidence/recovery.json --limits hosted-evidence/render-limits.json \
             --rehearsal hosted-evidence/rehearsal --scan hosted-evidence test-results \
             --secrets "$RUNNER_TEMP/restored-accounts.json" --summary hosted-evidence/gate.json
+          cat hosted-evidence/gate.json >> "$GITHUB_STEP_SUMMARY"
       - name: Remove rehearsal stacks and credentials
         if: always()
         run: |
@@ -243,7 +259,7 @@ jobs:
 
   hosted-release-gate:
     name: Hosted beta release gate at the staging address
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.hosted_release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'staging' || inputs.hosted == 'both' }}
     # The ingress is private: set MANIM_STUDIO_STAGING_RUNNER to a runner inside that network, for example
     # ["self-hosted", "linux", "manim-staging"]. The job fails while the staging variables or secret are missing.
     runs-on: ${{ fromJSON(vars.MANIM_STUDIO_STAGING_RUNNER || '"ubuntu-24.04"') }}
