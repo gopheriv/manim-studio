@@ -203,9 +203,12 @@ systemctl daemon-reload && systemctl enable --now manim-studio-backup.timer
 systemctl start manim-studio-backup.service && cat /var/lib/manim-studio/backup-status.json   # first backup
 ```
 
-Online backups are consistent for every MP4 the dump references, unless that MP4 was deleted during the backup. For a
-planned migration, add `--quiesce` to stop the API, web and workers for the duration, or close ingress and drain the
-queue first. Redis holds only the queue. Qdrant is a derived index; rebuild it with `POST /api/ai/reindex` if dense
+The timer runs a nightly maintenance window at 03:30 UTC (`--quiesce`). It stops web to close ingress, waits up to
+15 minutes for queued and running renders to finish, then stops the API and worker, backs up and restarts. The database
+and the artifact store are therefore captured together. If renders do not drain in time, it skips the backup and
+records the error, which the monitor reports. A backup's row counts and file inventory are read from its own dump and
+archive, so a backup always agrees with what a restore loads. Run `verify_restore_drill.py` around a restore to
+prove a project and its MP4 come back; see [staging acceptance](qa/staging-acceptance.md). Redis holds only the queue. Qdrant is a derived index; rebuild it with `POST /api/ai/reindex` if dense
 retrieval is used. Without the restic password the backups cannot be read, so keep a copy off the host.
 
 To restore into a clean stack (new volumes or a new host):
