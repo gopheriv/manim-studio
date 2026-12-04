@@ -918,6 +918,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     if (!example) return;
     setOpeningExample(true);
     setMessage(null);
+    let created: ProjectDocument | null = null;
     try {
       persistCurrentDraft();
       const now = new Date().toISOString();
@@ -933,7 +934,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
-      const created = await api.createProject(editableCopy);
+      created = await api.createProject(editableCopy);
       const opened = projectFromApi(created);
       const key = projectDraftKey(opened.id);
       activeDraftKeyRef.current = key;
@@ -955,7 +956,15 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       setRecoverableDrafts(listWorkspaceDrafts());
       setMessage({ kind: 'success', text: `Opened an editable copy of ${example.name}.` });
     } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not open the example.' });
+      console.error('Could not open the example', error);
+      const reason = error instanceof Error ? error.message : 'Could not open the example.';
+      if (created) {
+        // The copy exists on the server even though the editor could not switch to it; keep it reachable.
+        void projectsQuery.refetch();
+        setMessage({ kind: 'error', text: `Created an editable copy of ${example.name} but could not open it: ${reason} Open it from the Open menu.` });
+      } else {
+        setMessage({ kind: 'error', text: reason });
+      }
     } finally {
       setOpeningExample(false);
     }
