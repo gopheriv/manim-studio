@@ -721,3 +721,18 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .history-tab { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .history-tab > .render-history-list, .history-tab > .history-empty { flex: 1; min-height: 0; height: auto; }
 .history-tab > .revision-history { flex: 0 1 auto; max-height: 40%; overflow-y: auto; }
+
+/* Invite/reset pages and account settings for hosted accounts. */
+.session-note { max-width: 320px; margin: 0; color: #8292a2; font-size: 11px; line-height: 1.5; }
+.account-backdrop { position: fixed; z-index: 60; }
+.account-dialog { width: min(480px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; }
+.account-dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.account-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid #22303d; }
+.account-section h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; color: #d4dee6; font: 600 12px var(--display); }
+.account-section p { margin: 4px 0 0; color: #8292a2; font-size: 10px; line-height: 1.6; }
+.account-section .dialog-actions { margin-top: 10px; }
+.account-danger h3 { color: #f0a4a4; }
+.account-notice { margin: 10px 0 0; padding: 7px 9px; border-radius: 6px; font-size: 10px; }
+.account-notice-success { color: #b6e5d1; background: #16241f; border: 1px solid #315d4d; }
+.account-notice-error { color: #f2b8b0; background: #2a1719; border: 1px solid #6a3236; }
+.account-section a.button { text-decoration: none; }

@@ -1,7 +1,7 @@
 import type { AccountStorage, CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
-export type BrowserSession = { hosted: boolean; account: { id: string; username: string } | null; csrfToken: string | null };
+export type BrowserSession = { hosted: boolean; account: { id: string; username: string } | null; csrfToken: string | null; signupEnabled?: boolean };
 
 let browserSession: BrowserSession | null = null;
 
@@ -57,6 +57,21 @@ export const api = {
     method: 'POST', body: JSON.stringify({ username, password }),
   }),
   logout: () => request<void>('/api/session/logout', { method: 'POST' }),
+  /** Set a password from an operator's single-use invite or reset link, and sign in. */
+  redeemLink: (token: string, password: string) => request<BrowserSession>('/api/session/redeem', {
+    method: 'POST', body: JSON.stringify({ token, password }),
+  }),
+  signup: (username: string, password: string) => request<BrowserSession>('/api/session/signup', {
+    method: 'POST', body: JSON.stringify({ username, password }),
+  }),
+  logoutEverywhere: () => request<void>('/api/session/logout-everywhere', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) => request<void>('/api/account/password', {
+    method: 'POST', body: JSON.stringify({ currentPassword, newPassword }),
+  }),
+  deleteAccount: (password: string, confirmUsername: string) => request<void>('/api/account/delete', {
+    method: 'POST', body: JSON.stringify({ password, confirmUsername }),
+  }),
+  accountExportUrl: '/api/account/export',
   health: () => request<{ status: string; databaseReady: boolean; manimCE: string | null; ffmpeg: boolean; latex: boolean; components: number; llmConfigured: boolean; semanticRetrievalConfigured: boolean; llmModel?: string | null; llmModelPreferred?: string | null; llmModelVerified?: boolean | null; reasoningEffort?: string | null }>('/api/health'),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),

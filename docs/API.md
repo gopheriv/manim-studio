@@ -4,11 +4,12 @@ FastAPI publishes the OpenAPI document at `/openapi.json` and interactive docs a
 
 API responses include a server-generated `X-Request-ID` that can be used to find structured operational logs. For a render submission, find its `render_link` event by request ID, then follow the returned job ID in worker logs. [Logging fields and scope](adr/015-evaluation-and-observability.md)
 
-Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_MAX_REQUEST_BYTES`. When configured, routes other than `/api/health` return 401 without `Authorization: Bearer <MANIM_STUDIO_API_TOKEN>`. Render and model POST routes return 429 with `Retry-After` when the client exceeds `MANIM_STUDIO_RATE_LIMITS`. These errors use the standard `{"detail": "..."}` body. [Admission controls](adr/012-rendering-security.md#api-admission-controls)
+Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_MAX_REQUEST_BYTES`. When configured, routes other than `/api/health` and `/api/ready` return 401 without `Authorization: Bearer <MANIM_STUDIO_API_TOKEN>`. Render and model POST routes return 429 with `Retry-After` when the client exceeds `MANIM_STUDIO_RATE_LIMITS`. These errors use the standard `{"detail": "..."}` body. [Admission controls](adr/012-rendering-security.md#api-admission-controls)
 
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/api/health` | API, ManimCE, FFmpeg, LaTeX, registry, and optional AI/RAG configuration status |
+| GET | `/api/ready` | Readiness for healthchecks and monitors: 200 `{status: "ready"}` while PostgreSQL answers, otherwise 503 `{status: "degraded"}`. Public, like `/api/health` |
 | GET | `/api/components` | List blocks; optional `?category=` filter. Each block includes its editor `presentation` (icon, node-card summary, parameter labels, help, units, groups and widgets; see [NODE_SCHEMA.md](NODE_SCHEMA.md#presentation)) |
 | GET | `/api/components/{component_id}` | Read one stable registry definition |
 | GET | `/api/library/components` | List saved reusable graph components and searchable metadata |
@@ -35,6 +36,12 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 | GET / POST | `/api/projects/{id}/assets` | List asset metadata or upload an asset into configured storage |
 | GET / DELETE | `/api/projects/{id}/assets/{asset_id}` | Download or delete an uploaded project asset |
 | GET | `/api/projects/{id}/renders` | List persisted render history for a project |
+| POST | `/api/session/redeem` | Public. `{token, password}` from an operator's invite or reset link. Sets the password, signs out every other session and signs in; the link works once. HTTP 400 for an invalid, expired or used link |
+| POST | `/api/session/signup` | Self-service registration when `MANIM_STUDIO_SELF_SIGNUP` is true; otherwise answers like a missing route (401 signed out, 404 signed in) |
+| POST | `/api/session/logout-everywhere` | Signs the account out in every browser, including this one |
+| POST | `/api/account/password` | `{currentPassword, newPassword}`. Changes the password and signs out every other session; HTTP 403 if the current password is wrong |
+| GET | `/api/account/export` | Everything the account stores as one ZIP: projects, scenes, revisions, uploads, renders with MP4s and logs, templates and AI runs. HTTP 429 while two exports are already being prepared |
+| POST | `/api/account/delete` | `{password, confirmUsername}`. Permanently deletes the account with everything it owns, and its sessions; safe to retry. HTTP 409 while a cancelled render is still stopping |
 | GET | `/api/account/storage` | Storage used against the account quota (`usedBytes`, `assetBytes`, `renderBytes`, `limitBytes`, `null` outside hosted mode) and every stored MP4, including renders of deleted projects and unsaved drafts (`projectId: null`) |
 | POST | `/api/renders` | Validate, compile, and enqueue an asynchronous render |
 | GET | `/api/renders/{id}` | Read render state and artifact/log URLs |

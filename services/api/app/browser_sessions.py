@@ -24,10 +24,18 @@ COOKIE = "__Host-manim-studio"
 SESSION_AGE = timedelta(hours=12)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _LOGIN = "/api/session/login"
+_REDEEM = "/api/session/redeem"
+_SIGNUP = "/api/session/signup"
+# These create a session, so they cannot carry a CSRF token yet; the exact Origin check still applies.
+_NO_SESSION_YET = {_LOGIN, _REDEEM, _SIGNUP}
 # Health and readiness probes never look up a session: readiness must answer while the database is down.
 _PROBES = {("GET", "/api/health"), ("GET", "/api/ready")}
-_PUBLIC = {*_PROBES, ("GET", "/api/session"), ("POST", _LOGIN)}
+_PUBLIC = {*_PROBES, ("GET", "/api/session"), ("POST", _LOGIN), ("POST", _REDEEM)}
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+
+
+def _signup_enabled() -> bool:
+    return os.environ.get("MANIM_STUDIO_SELF_SIGNUP", "false").strip().lower() in {"1", "true", "yes"}
 
 
 def public_origin() -> str:
@@ -126,9 +134,9 @@ class BrowserSessions:
                 token: str | None) -> JSONResponse | None:
         if method not in SAFE_METHODS and headers.get("origin") != public_origin():
             return JSONResponse({"detail": "Open Manim Studio at its configured address and retry."}, status_code=403)
-        if (method, path) not in _PUBLIC and account is None:
+        if account is None and (method, path) not in _PUBLIC and not (path == _SIGNUP and _signup_enabled()):
             return JSONResponse({"detail": "Sign in to Manim Studio."}, status_code=401)
-        if method not in SAFE_METHODS and path != _LOGIN:
+        if method not in SAFE_METHODS and path not in _NO_SESSION_YET:
             submitted = headers.get("x-csrf-token", "")
             if not token or not re.fullmatch(r"[0-9a-f]{64}", submitted) or not hmac.compare_digest(csrf_token(token), submitted):
                 return JSONResponse({"detail": "Your session changed. Reload Manim Studio and retry."}, status_code=403)
