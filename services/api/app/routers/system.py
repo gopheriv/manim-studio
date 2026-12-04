@@ -7,6 +7,7 @@ import os
 import shutil
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from .. import model_gateway
@@ -40,6 +41,20 @@ def health() -> dict[str, object]:
         "llmConfigured": llm_is_configured(),
         **model_status(),
     }
+
+
+@router.get("/api/ready", response_model=None)
+def ready() -> JSONResponse:
+    """Readiness for the Compose healthcheck, proxies and monitors: 503 until the database answers.
+
+    /api/health stays 200 with details so the editor can show what is degraded.
+    """
+    try:
+        database_ready = database_is_ready()
+    except SQLAlchemyError:
+        database_ready = False
+    return JSONResponse({"status": "ready" if database_ready else "degraded", "databaseReady": database_ready},
+                        status_code=200 if database_ready else 503, headers={"cache-control": "no-store"})
 
 
 def model_status() -> dict[str, object]:

@@ -1,0 +1,24 @@
+# Health and capacity checks for a hosted Manim Studio stack; alerts the operator (see monitor.env.example).
+# Install on the Docker host:
+#   install -m 0644 deploy/monitor/manim-studio-monitor.service deploy/monitor/manim-studio-monitor.timer /etc/systemd/system/
+#   install -m 0600 deploy/monitor/monitor.env.example /etc/manim-studio/monitor.env   # then fill it in
+#   systemctl daemon-reload && systemctl enable --now manim-studio-monitor.timer
+#   systemctl start manim-studio-monitor.service && journalctl -u manim-studio-monitor -n 20   # first run
+# The unit fails (exit 1) while any alert is active, so `systemctl --failed` shows it too.
+[Unit]
+Description=Manim Studio health and capacity checks
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/manim-studio/monitor.env
+# Root reads the database through `docker compose exec db psql` and the backup status file.
+ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/scripts/monitor_hosted.py
+StateDirectory=manim-studio-monitor
+TimeoutStartSec=180
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
