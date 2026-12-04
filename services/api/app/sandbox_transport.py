@@ -11,6 +11,7 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import socketserver
 import subprocess
@@ -28,6 +29,7 @@ MAX_OUTPUT = 256 * 1024 ** 2
 ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2}
 DONE = b"\nMANIM-STUDIO-EXIT:"
 QUALITY = {"preview": "-ql", "production": "-qh"}
+MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
 
 
 def read_request(stream) -> tuple[bytes, dict]:
@@ -123,6 +125,28 @@ class BrokerHandler(socketserver.StreamRequestHandler):
         raise TimeoutError("Container render exceeded its wall-clock limit.")
 
 
+def exit_note(status: int, movies: int, memory_events: Path = MEMORY_EVENTS) -> str | None:
+    """Name the cause of a failed render that ManimCE did not explain itself: a kill by the sandbox's memory limit,
+    another signal, or a run that ended without exactly one MP4."""
+    if status == 0 and movies == 1:
+        return None
+    try:
+        found = re.search(rb"^oom_kill (\d+)$", memory_events.read_bytes(), re.MULTILINE)
+    except OSError:
+        found = None
+    if found and int(found.group(1)) > 0:
+        return "The render ran out of memory: it reached the sandbox's 2 GiB limit and was stopped."
+    if status < 0:
+        try:
+            name = signal.Signals(-status).name
+        except ValueError:
+            name = f"signal {-status}"
+        return f"ManimCE was stopped by {name}."
+    if status == 0:
+        return f"ManimCE finished but wrote {movies} MP4 files instead of one."
+    return None
+
+
 def render_inside_container() -> int:
     _, body = read_request(sys.stdin.buffer)
     work = Path("/work")
@@ -145,6 +169,9 @@ def render_inside_container() -> int:
             stream.write(b"\nManimCE exceeded the sandbox wall-clock limit.\n")
             status = 124
     movies = list(media.glob("videos/scene/*/GeneratedScene.mp4"))
+    if note := exit_note(status, len(movies)):
+        with log.open("ab") as stream:
+            stream.write(f"\n{note}\n".encode())
     if len(movies) != 1 and status == 0:
         status = 1
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:

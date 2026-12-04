@@ -175,6 +175,24 @@ class Host:
                                 timeout=60)
         return [line[-300:] for line in (result.stdout + result.stderr).splitlines() if text in line][-limit:]
 
+    def events(self, since: float) -> list[str]:
+        """Container deaths, kills and OOM kills since a time, and the kernel's OOM lines, for failure evidence."""
+        result = subprocess.run(["docker", "events", "--since", f"{since:.0f}", "--until", f"{time.time():.0f}",
+                                 "--filter", "type=container", "--filter", "event=die", "--filter", "event=kill",
+                                 "--filter", "event=oom", "--format", "{{json .}}"],
+                                capture_output=True, text=True, timeout=60)
+        lines = []
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            attributes = event.get("Actor", {}).get("Attributes", {})
+            lines.append(f"{event.get('time')} {attributes.get('name')} {event.get('Action')} "
+                         f"exitCode={attributes.get('exitCode', '-')} signal={attributes.get('signal', '-')}")
+        kernel = subprocess.run(["journalctl", "-k", "--since", f"@{since:.0f}", "--no-pager", "-q"],
+                                capture_output=True, text=True, timeout=60)
+        lines += [line[-300:] for line in kernel.stdout.splitlines()
+                  if re.search(r"oom|killed process|out of memory", line, re.IGNORECASE)][-20:]
+        return lines or [result.stderr.strip()[-300:] or "No container deaths or kernel OOM lines."]
+
     def render_jobs(self, username: str) -> int:
         return int(self.sql("SELECT count(*) FROM render_jobs r JOIN accounts a ON a.id = r.owner_id "
                             "WHERE a.username = :'username';", username=username))
@@ -439,6 +457,7 @@ def verify_pool_interruption(account: StagingAccount, host: Host, allow_swap_gap
 
 def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
     """A hard-killed worker container loses its sandbox; the restarted worker publishes attempt two once."""
+    since = time.time() - 1
     job, key, sandbox = start_long_render(account, host)
     wait_for(lambda: account.get(f"/api/renders/{job['id']}")["status"] == "running", "Render did not start", 60)
     killed_at = time.monotonic()
@@ -458,7 +477,8 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
                                          "apiLog": host.mentions(host.api, job["id"]),
                                          "brokerJournal": (broker.stdout or broker.stderr).splitlines()[-40:],
                                          "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
-                                         "sandboxes": host.sandboxes(all_states=True)}, indent=1))
+                                         "sandboxes": host.sandboxes(all_states=True),
+                                         "containerEvents": host.events(since)}, indent=1))
     published = verified_single_mp4(account, host, recovered)
     replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)

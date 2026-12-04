@@ -39,6 +39,18 @@ def broker(path, busy_replies: int):
     return server, calls
 
 
+def test_a_silent_sandbox_failure_names_its_cause(tmp_path):
+    events = tmp_path / "memory.events"
+    events.write_text("low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n")
+    assert "out of memory" in sandbox_transport.exit_note(-9, 0, events)
+    events.write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+    assert sandbox_transport.exit_note(-11, 0, events) == "ManimCE was stopped by SIGSEGV."
+    assert sandbox_transport.exit_note(-25, 0, tmp_path / "missing") == "ManimCE was stopped by SIGXFSZ."
+    assert sandbox_transport.exit_note(0, 2, events) == "ManimCE finished but wrote 2 MP4 files instead of one."
+    assert sandbox_transport.exit_note(0, 1, events) is None
+    assert sandbox_transport.exit_note(1, 0, events) is None  # ManimCE explains its own errors.
+
+
 @pytest.fixture
 def scene(tmp_path):
     (tmp_path / "scene.py").write_text("from manim import *\n")
