@@ -90,15 +90,45 @@ def preview_slot(timeout: int) -> Iterator[None]:
         release_render_slot(lease_id)
 
 
-def ensure_storage_space(session: Session, owner: str, additional_bytes: int) -> None:
-    lock_account(session, owner)
-    assets = session.scalars(select(ProjectRecord.document).where(ProjectRecord.owner_id == owner))
-    assets_size = sum(asset.get("sizeBytes", 0) for project in assets for asset in project.get("assets", []))
-    renders = session.scalars(select(RenderJobRecord.request_data["manifest"]["verification"]["sizeBytes"].as_integer()).where(
+def storage_limit() -> int:
+    return _limit("STORAGE_BYTES", 2 * 1024 ** 3)
+
+
+RENDER_ARTIFACT_BYTES = RenderJobRecord.request_data["manifest"]["verification"]["sizeBytes"].as_integer()
+
+
+def storage_usage(session: Session, owner: str | None) -> tuple[int, int]:
+    """Return (uploaded asset bytes, published render bytes) that count against the owner's quota."""
+    projects = session.scalars(select(ProjectRecord.document).where(ProjectRecord.owner_id == owner))
+    asset_bytes = sum(asset.get("sizeBytes", 0) for project in projects for asset in project.get("assets", []))
+    renders = session.scalars(select(RENDER_ARTIFACT_BYTES).where(
         RenderJobRecord.owner_id == owner, RenderJobRecord.artifact_path.is_not(None),
     ))
-    if assets_size + sum(size or 0 for size in renders) + additional_bytes > _limit("STORAGE_BYTES", 2 * 1024 ** 3):
-        raise HTTPException(429, "Your account storage is full. Remove stored assets or ask the operator for more space.")
+    return asset_bytes, sum(size or 0 for size in renders)
+
+
+def _gigabytes(size_bytes: int) -> str:
+    return f"{size_bytes / 1024 ** 3:.2f} GB" if size_bytes >= 1024 ** 3 else f"{max(size_bytes, 0) / 1024 ** 2:.1f} MB"
+
+
+STORAGE_FULL_ACTION = "Delete old renders or uploaded files under Storage in the History tab, then try again."
+
+
+def ensure_storage_space(session: Session, owner: str, additional_bytes: int) -> None:
+    lock_account(session, owner)
+    used = sum(storage_usage(session, owner))
+    limit = storage_limit()
+    if used + additional_bytes > limit:
+        raise HTTPException(429, f"Your storage is full: {_gigabytes(used)} of {_gigabytes(limit)} used. {STORAGE_FULL_ACTION}")
+
+
+def ensure_render_storage(session: Session, owner: str) -> None:
+    """Refuse a render up front when no space is left, instead of failing after the whole render ran."""
+    used = sum(storage_usage(session, owner))
+    limit = storage_limit()
+    if used >= limit:
+        raise HTTPException(429, f"Your storage is full: {_gigabytes(used)} of {_gigabytes(limit)} used, so a new MP4 "
+                                 f"cannot be saved. {STORAGE_FULL_ACTION}")
 
 
 def _price(model: str, input_tokens: int, output_tokens: int) -> int:

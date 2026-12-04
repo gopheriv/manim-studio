@@ -27,7 +27,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .account_context import account_id, hosted_mode
-from .account_quotas import admit_queued_render, ensure_storage_space, lock_account, preview_slot, release_render_slot, reserve_render_slot
+from .account_quotas import (
+    admit_queued_render,
+    ensure_render_storage,
+    ensure_storage_space,
+    lock_account,
+    preview_slot,
+    release_render_slot,
+    reserve_render_slot,
+)
 from .artifact_storage import ArtifactStore, create_artifact_store
 from .compiler import _var
 from .db import session_scope
@@ -160,6 +168,10 @@ class _ActiveJob:
 
 class RenderQueueUnavailable(RuntimeError):
     pass
+
+
+class RenderStillActive(RuntimeError):
+    """A queued or running render cannot be deleted until it is cancelled and has stopped."""
 
 
 class RenderSubmissionConflict(ValueError):
@@ -454,6 +466,7 @@ class RenderManager:
                         if replayed is not None:
                             return replayed
                     admit_queued_render(session, owner)
+                    ensure_render_storage(session, owner)
                 if pipeline_run_id is not None:
                     active_pipeline_render_owner(session, pipeline_run_id)
                 session.add(RenderJobRecord(
@@ -755,6 +768,7 @@ class RenderManager:
         media_dir = job_dir / f"media-{job.attempt}"
         output_path = job_dir / "output.mp4"
         try:
+            self._remove_earlier_attempts(job_dir, media_dir)
             media_dir.mkdir()
             command = get_engine().render_command(job_dir / "scene.py", media_dir, quality)
             env = self._renderer_environment()
@@ -876,7 +890,9 @@ class RenderManager:
             except OSError:
                 _logger.warning("Could not append the failure to render %s logs", job_id)
             status: JobStatus = "cancelled" if active.cancelled.is_set() else "failed"
-            final_job = self._set_status(job_id, status, str(error), diagnostics=diagnostics)
+            # A quota refusal at publication reads as the API would phrase it, not "429: ...".
+            message = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, str) else str(error)
+            final_job = self._set_status(job_id, status, message, diagnostics=diagnostics)
         finally:
             if active.process is not None:
                 self._stop_supervised_render(active.process)
@@ -890,6 +906,14 @@ class RenderManager:
             record_telemetry("render_finished", job_id=job_id, attempt=job.attempt,
                              outcome="interrupted" if outcome == "running" else outcome,
                              duration_ms=elapsed_ms(started), native_duration_ms=native_duration_ms, error_type=error_type)
+
+    @staticmethod
+    def _remove_earlier_attempts(job_dir: Path, current: Path) -> None:
+        """A worker killed mid-render never cleans its media-N directory, which can hold a full-size MP4
+        outside any quota; the retry removes what earlier attempts left behind."""
+        for earlier in job_dir.glob("media-*"):
+            if earlier != current and re.fullmatch(r"media-\d+", earlier.name) and earlier.is_dir() and not earlier.is_symlink():
+                shutil.rmtree(earlier, ignore_errors=True)
 
     def _sandbox_command(self, source: Path, media: Path, quality: str, *, timeout: float | None = None) -> list[str]:
         socket_path = os.environ.get("MANIM_STUDIO_SANDBOX_SOCKET", "")
@@ -1105,6 +1129,48 @@ class RenderManager:
                 # The worker also polls the durable cancel_requested flag.
                 pass
         return response
+
+    def delete(self, job_id: str) -> bool:
+        """Delete a finished render and everything it stored; False when the caller cannot see it.
+
+        The record goes first, so the account's quota is released even if removing a stored file fails;
+        a leftover file is logged and no longer counted.
+        """
+        with self.lock:
+            with session_scope() as session:
+                record = session.get(RenderJobRecord, job_id)
+                if record is None:
+                    return False
+                if record.status in {"queued", "running"} or job_id in self.active:
+                    raise RenderStillActive("Cancel this render and wait for it to stop before deleting it.")
+                locations = [location for location in (record.artifact_path, record.logs_path) if location]
+                if record.artifact_path and record.artifact_path.endswith("/output.mp4"):
+                    locations.append(f"{record.artifact_path.removesuffix('/output.mp4')}/manifest.json")
+                session.delete(record)
+        for location in dict.fromkeys(locations):
+            if self.artifact_store.local_path(location) is not None:
+                continue  # Local files live in the job directory removed below.
+            try:
+                self.artifact_store.delete(location)
+            except Exception:
+                _logger.warning("Could not delete a stored file of deleted render %s", job_id)
+        job_dir = self._job_dir(job_id)
+        if job_dir.is_dir() and not job_dir.is_symlink() and job_dir.resolve().parent == self.root.resolve():
+            shutil.rmtree(job_dir, ignore_errors=True)
+        return True
+
+    def delete_for_project(self, project_id: str) -> None:
+        """Remove a project's renders before the project itself is deleted, cancelling any still in progress."""
+        with session_scope() as session:
+            jobs = session.execute(select(RenderJobRecord.id, RenderJobRecord.status)
+                                   .where(RenderJobRecord.project_id == project_id)).all()
+        for job_id, status in jobs:
+            if status in {"queued", "running"}:
+                self.cancel(job_id)
+            try:
+                self.delete(job_id)
+            except RenderStillActive:
+                pass  # The cancelled render stops on its own; it never publishes an MP4, so it holds no quota.
 
 
 def job_response(job: RenderJob) -> RenderJobResponse:
