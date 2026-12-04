@@ -13,7 +13,9 @@ verification and recovery evidence: the release-checks agent; its raw evidence i
    yet, so the release gate's final-address run (`check_hosted_release.py config --final` plus the hosted specs against the
    real origin) has not run. Every check below ran on disposable Linux stacks in GitHub Actions instead.
 2. **`worker_restart_retry`** (open defect, fix in review): after a hard worker-container kill, the retried render
-   failed instead of waiting for a free sandbox slot. Fixed in `9ada357`; it must pass on the final candidate.
+   failed. The busy-slot cause was fixed in `9ada357` (D-18). The remaining cause was the sandbox's 2 GiB memory limit
+   (D-20): ManimCE 0.21 queued every 1080p frame for its encoder. The fix bounds that queue. It must pass on the final
+   candidate.
 
 When both are cleared, invite 5–10 creators with live AI disabled and public signup off. Opening public signup needs the
 additional evidence in [Before public signup](#before-public-signup).
@@ -67,6 +69,7 @@ Each item: evidence → fix → verification. Commits are on `main` unless marke
 | D-17 | No ceiling on AI spend across accounts | `MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL` under a PostgreSQL advisory lock (`6e276ac`) | Concurrent reservations on PostgreSQL as `manim_app` never overshoot |
 | D-18 | A busy sandbox broker failed renders as "ManimCE exited with code 1" (reproduced 2/2 in `worker_restart_retry`) | Client waits for a free slot up to 2 min, else a clear busy message (`9ada357`, *release PR*) | Transport tests on Linux CI; hosted `worker_restart_retry` on the final candidate PENDING |
 | D-19 | Web image regression (Alpine nginx swapped in) broke the Compose build | Keep nginx.org's build (`d9e57c2`) | Compose CI green |
+| D-20 | The retried 1080p render after a worker restart was OOM-killed at the sandbox's 2 GiB limit with no MP4 (confirmed by the cgroup's `oom_kill` on 47382030188; 47365415680, 47366250461 and 47375797112 failed the same way before the sandbox named the cause). ManimCE 0.21's serial encoder queues frames without a limit, so a scene that Cairo draws faster than libx264 encodes holds most of its 8 MB frames at once (240 frames at 1080p30 = 2 GiB). | The render wrapper bounds the queue to 64 MB of frames (8 at 1080p), so the renderer waits for the encoder. The sandbox reports its memory peak per phase (rendering, encoding, collecting), the worker logs it as `render_memory`, and the recovery checks require each retry to peak below 1.5 GiB. | Local, 2 CPUs: unbounded 2.43 GiB peak, bounded 1.05 GiB, same MP4. `test_render_memory.py`, `test_sandbox_transport.py`. Hosted `render_memory_profile` and `worker_restart_retry` on the fix PENDING |
 
 ### Dependency advisories
 

@@ -7,6 +7,7 @@ mount path, an image name, a credential, or a container option from the caller.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -26,7 +27,8 @@ from uuid import uuid4
 
 MAX_REQUEST = 8 * 1024 ** 2
 MAX_OUTPUT = 256 * 1024 ** 2
-ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2}
+ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2,
+                "render-memory.json": 64 * 1024}
 DONE = b"\nMANIM-STUDIO-EXIT:"
 QUALITY = {"preview": "-ql", "production": "-qh"}
 MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
@@ -125,16 +127,76 @@ class BrokerHandler(socketserver.StreamRequestHandler):
         raise TimeoutError("Container render exceeded its wall-clock limit.")
 
 
+def oom_kills(memory_events: Path = MEMORY_EVENTS) -> int | None:
+    try:
+        found = re.search(rb"^oom_kill (\d+)$", memory_events.read_bytes(), re.MULTILINE)
+    except OSError:
+        return None
+    return int(found.group(1)) if found else None
+
+
+class MemoryProfile:
+    """Sample the sandbox cgroup's memory during a render and keep the peak of each phase.
+
+    rendering: ManimCE draws the frames and encodes them as it goes. encoding: from SceneFileWriter.finish, which
+    the wrapper marks, the encoder flushes and the partial movies become one MP4. collecting: the sandbox streams
+    the MP4 and log to the broker. memory.current counts the files in the sandbox's tmpfs too; memory.peak also
+    catches spikes between samples.
+    """
+
+    def __init__(self, marker: Path, cgroup: Path = MEMORY_EVENTS.parent, interval: float = 0.02) -> None:
+        self.marker, self.cgroup, self.interval = marker, cgroup, interval
+        self.phase = "rendering"
+        self.peaks: dict[str, int] = {}
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._sample_until_done, daemon=True)
+
+    def _read(self, name: str) -> int | None:
+        try:
+            return int((self.cgroup / name).read_text().split()[0])
+        except (OSError, ValueError, IndexError):  # Missing on old kernels; memory.max can read "max".
+            return None
+
+    def sample(self) -> None:
+        with self.lock:
+            if self.phase == "rendering" and self.marker.exists():
+                self.phase = "encoding"
+            current = self._read("memory.current")
+            if current is not None:
+                self.peaks[self.phase] = max(self.peaks.get(self.phase, 0), current)
+
+    def _sample_until_done(self) -> None:
+        while not self.done.wait(self.interval):
+            self.sample()
+
+    def start(self) -> None:
+        self.sample()
+        self.thread.start()
+
+    def collecting(self) -> None:
+        self.sample()
+        with self.lock:
+            self.phase = "collecting"
+        self.sample()
+
+    def finish(self) -> dict:
+        self.done.set()
+        self.thread.join()
+        self.sample()
+        peak = self._read("memory.peak")
+        return {"limitBytes": self._read("memory.max"),
+                "peakBytes": peak if peak is not None else max(self.peaks.values(), default=None),
+                "phases": self.peaks, "oomKills": oom_kills(self.cgroup / "memory.events"),
+                "sampleMs": round(self.interval * 1000)}
+
+
 def exit_note(status: int, movies: int, memory_events: Path = MEMORY_EVENTS) -> str | None:
     """Name the cause of a failed render that ManimCE did not explain itself: a kill by the sandbox's memory limit,
     another signal, or a run that ended without exactly one MP4."""
     if status == 0 and movies == 1:
         return None
-    try:
-        found = re.search(rb"^oom_kill (\d+)$", memory_events.read_bytes(), re.MULTILINE)
-    except OSError:
-        found = None
-    if found and int(found.group(1)) > 0:
+    if oom_kills(memory_events):
         return "The render ran out of memory: it reached the sandbox's 2 GiB limit and was stopped."
     if status < 0:
         try:
@@ -161,6 +223,8 @@ def render_inside_container() -> int:
     command = [sys.executable, str(Path(__file__).with_name("native_label_capture.py")), str(media / "encoding.started"),
                str(labels) if labels.exists() else "", QUALITY[body["quality"]], "--silent", "--renderer", "cairo",
                "--format", "mp4", "--media_dir", str(media), "--disable_caching", str(source), "GeneratedScene"]
+    profile = MemoryProfile(media / "encoding.started")
+    profile.start()
     with log.open("wb") as stream:
         try:
             status = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
@@ -174,6 +238,7 @@ def render_inside_container() -> int:
             stream.write(f"\n{note}\n".encode())
     if len(movies) != 1 and status == 0:
         status = 1
+    profile.collecting()
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
         files = {"render.log": log, "native-labels.json": media / "native-labels.json"}
         if status == 0:
@@ -182,6 +247,10 @@ def render_inside_container() -> int:
             if not path.is_file() or path.is_symlink() or path.stat().st_size > ENTRY_LIMITS[name]:
                 continue
             archive.add(path, arcname=name, recursive=False)
+        report = json.dumps(profile.finish()).encode()
+        entry = tarfile.TarInfo("render-memory.json")
+        entry.size = len(report)
+        archive.addfile(entry, io.BytesIO(report))
     return status if status >= 0 else 1
 
 

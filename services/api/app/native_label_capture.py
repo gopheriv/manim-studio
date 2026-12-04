@@ -14,6 +14,27 @@ from manim.renderer.cairo_renderer import CairoRenderer
 LABEL_TYPES = (DecimalNumber, MarkupText, MathTex, Paragraph, Text)
 MAX_LABELS = 64
 MAX_LAYOUT_POINTS = 16_384
+# Bytes of rendered frames that may wait for the encoder. ManimCE 0.21 queues frames for its serial encoder without a
+# limit, so a scene that draws faster than libx264 encodes holds most of its frames in memory at once: 240 frames of
+# 1080p RGBA are 2 GiB, the render sandbox's whole memory limit. With a bound the renderer waits for the encoder.
+FRAME_QUEUE_BYTES = 64 * 1024 ** 2
+
+
+def bound_frame_queue() -> None:
+    """Give ManimCE 0.21's serial partial-movie encoder a bounded frame queue (about 8 frames at 1080p)."""
+    from manim import config
+    from manim.scene import scene_file_writer
+
+    job = scene_file_writer._PartialMovieEncodeJob
+    start = job.__init__
+
+    def bounded(self, *args, frame_queue_size: int, **kwargs) -> None:
+        if frame_queue_size == 0:  # Queue's "unbounded"; parallel encoding passes its own bound.
+            frame_bytes = max(1, config.pixel_width * config.pixel_height * 4)
+            frame_queue_size = max(2, FRAME_QUEUE_BYTES // frame_bytes)
+        start(self, *args, frame_queue_size=frame_queue_size, **kwargs)
+
+    job.__init__ = bounded
 
 
 def label_roots(mobject):
@@ -195,6 +216,7 @@ def render() -> None:
         manim_cli(args=manim_args, prog_name="manim")
         return
 
+    bound_frame_queue()
     from manim.scene.scene_file_writer import SceneFileWriter
 
     finish = SceneFileWriter.finish

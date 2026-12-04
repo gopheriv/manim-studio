@@ -148,7 +148,9 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
 3. **Host render limits.** `python3 services/api/scripts/verify_render_limits.py IMAGE_ID --evidence limits.json`
    runs probes with the broker's exact container flags. It checks that memory, processes, CPU, file size, network and
    the read-only root are enforced, not just configured. It fails on a host without swap accounting, where Docker
-   drops `--memory-swap`. Use `--allow-swap-gap` only on a disposable development host.
+   drops `--memory-swap`. Use `--allow-swap-gap` only on a disposable development host. `render_memory_profile`
+   renders the recovery checks' 1080p scene through the sandbox. It fails if the render peaks above 1.5 GiB of the
+   2 GiB limit. It also records, ungated, the peak of ManimCE's own unbounded encoder queue on the same host.
 4. **Quotas and interruptions.**
 
    ```bash
@@ -158,7 +160,10 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
 
    It needs a fresh account. It checks concurrent queue and storage quotas, an interrupted upload, a render refused
    for storage, and the active-render slot. It kills a Celery pool process and then the whole worker container mid-
-   render. Each retry must publish exactly one verified MP4 and release its slot, with no sandbox container left.
+   render. Each retry must publish exactly one verified MP4 and release its slot, with no sandbox container left. Each
+   retry must also peak below 1.5 GiB in the sandbox. The evidence records the peak for rendering, encoding and
+   collecting, from the worker's `render_memory` log event. Every hosted render logs that event, so operators can see
+   how close a render came to the limit.
 5. **Migration, backup and restore rehearsal.**
 
    ```bash
