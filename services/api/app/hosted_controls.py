@@ -27,7 +27,7 @@ DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _UPLOAD_ROUTE = re.compile(r"^/api/projects/[^/]+/assets/?$")
 _PUBLIC_ROUTES = frozenset({"/api/health", "/api/ready"})
 _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("login", re.compile(r"^/api/session/login/?$")),
+    ("login", re.compile(r"^/api/session/(login|redeem|signup)/?$")),
     ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
     ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|pipeline-runs|model|explain-node|suggest-animation|reindex"
                       r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair))/?$")),

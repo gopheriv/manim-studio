@@ -1,4 +1,13 @@
-"""Operator-only CLI. There is no public signup route."""
+"""Operator-only account CLI. Self-service signup is off unless MANIM_STUDIO_SELF_SIGNUP is set.
+
+  invite <username>           create an account and print a single-use link (7 days) where the person sets a password
+  reset <username>            print a single-use password-reset link (24 hours); using it signs out every session
+  revoke-sessions <username>  sign the account out of every browser
+  disable / enable <username> block or restore sign-in; disabling also signs out every session
+  delete <username>           permanently delete the account and everything it owns
+  create <username>           set a password directly (prompted); prefer invite
+  assign-legacy <username>    give the pre-account workspace to one account
+"""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +19,16 @@ from uuid import uuid4
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
+from .account_lifecycle import (
+    INVITE,
+    RESET,
+    account_by_username,
+    delete_account,
+    invite,
+    issue_reset,
+    link_for,
+    revoke_sessions,
+)
 from .browser_sessions import normalize_username, password_hash
 from .db import session_scope
 from .models import (
@@ -21,6 +40,7 @@ from .models import (
     RenderJobRecord,
     SavedComponentRecord,
 )
+from .rendering import RenderStillActive
 from .storage import import_legacy_projects
 
 
@@ -65,12 +85,32 @@ def assign_legacy(username: str) -> dict[str, int]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("create", "disable", "assign-legacy"))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("action", choices=("invite", "reset", "revoke-sessions", "disable", "enable", "delete", "create",
+                                           "assign-legacy"))
     parser.add_argument("username")
     args = parser.parse_args()
     try:
-        if args.action == "create":
+        if args.action == "invite":
+            _, token = invite(args.username)
+            print(f"Invite created for {args.username}. Send this link privately; it works once within 7 days:")
+            print(link_for(token, INVITE))
+        elif args.action == "reset":
+            token = issue_reset(args.username)
+            print(f"Reset link for {args.username}. Send it privately; it works once within 24 hours and signs out every session:")
+            print(link_for(token, RESET))
+        elif args.action == "revoke-sessions":
+            print(f"Signed out {revoke_sessions(account_by_username(args.username).id)} session(s).")
+        elif args.action == "enable":
+            with session_scope() as session:
+                _find_account(session, args.username).disabled = False
+            print("Account enabled.")
+        elif args.action == "delete":
+            if input(f"Type {args.username} to permanently delete the account and all of its data: ") != args.username:
+                raise ValueError("Deletion cancelled.")
+            delete_account(account_by_username(args.username).id)
+            print("Account and its data deleted.")
+        elif args.action == "create":
             password = getpass("Password: ")
             if password != getpass("Repeat password: "):
                 raise ValueError("Passwords do not match.")
@@ -88,7 +128,7 @@ def main() -> None:
             print(assign_legacy(args.username))
     except IntegrityError:
         parser.exit(1, "Could not create the account. The username may already be in use.\n")
-    except ValueError as error:
+    except (ValueError, RenderStillActive) as error:
         parser.exit(1, f"{error}\n")
 
 
