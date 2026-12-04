@@ -82,6 +82,8 @@ spec must reopen them. Record `secondsToAllVerified` as the measured recovery ti
 
 ## 6. Decisions to record before inviting creators
 
-- The FFmpeg-outside-the-sandbox residual risk: [ffmpeg-outside-sandbox.md](ffmpeg-outside-sandbox.md).
+- The FFmpeg-outside-the-sandbox residual risk was decided on 2026-12-04: accept it for the invite-only pilot with
+  the narrowing in option D, and decode inside the sandbox (option B) before public signup. See
+  [ffmpeg-outside-sandbox.md](ffmpeg-outside-sandbox.md#decision-2026-12-04).
 - Pilot limits after measuring export and preview together (`export-preview.json`).
 - Live AI stays disabled, and `MANIM_STUDIO_SELF_SIGNUP` stays off.

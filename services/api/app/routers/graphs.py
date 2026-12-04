@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Response
 
 from .. import api_support
+from ..account_quotas import admit_preview
 from ..api_support import animation_engine, parse_project_id, parse_scene_id
 from ..compiler import compile_ir
 from ..db import session_scope
@@ -114,6 +115,7 @@ def compile_canonical_scene(ir: AnimationSceneIR) -> CompileResult:
 
 @router.post("/api/graphs/preview-frame", response_model=None)
 def preview_frame(request: PreviewFrameRequest) -> Response:
+    admit_preview()
     preview_scene = request.scene.model_copy(update={"quality": "preview"})
     compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
     if not compiled.valid or compiled.code is None:

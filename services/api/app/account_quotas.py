@@ -1,7 +1,11 @@
 """Durable quota decisions serialized by account, shared by API and render workers."""
 from __future__ import annotations
 
+import math
 import os
+import threading
+import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -70,6 +74,34 @@ def reserve_render_slot(session: Session, owner: str, lease_id: str, timeout: in
 def release_render_slot(lease_id: str) -> None:
     with session_scope() as session:
         session.execute(delete(RenderSlotRecord).where(RenderSlotRecord.id == lease_id))
+
+
+_preview_lock = threading.Lock()
+_preview_times: dict[str, deque[float]] = {}
+
+
+def admit_preview(clock=time.monotonic) -> None:
+    """At most MANIM_STUDIO_ACCOUNT_PREVIEWS_PER_MINUTE preview frames per account (hosted mode).
+
+    Each preview makes the API decode video the sandbox produced, outside the sandbox. Bounding the rate per account
+    limits how many decode attempts one account can force (see docs/qa/ffmpeg-outside-sandbox.md). The window is per
+    API process, which is the single API instance that Compose runs."""
+    owner = account_id.get()
+    if owner is None:
+        return
+    limit, now = _limit("PREVIEWS_PER_MINUTE", 20), clock()
+    with _preview_lock:
+        recent = _preview_times.setdefault(owner, deque())
+        while recent and now - recent[0] >= 60:
+            recent.popleft()
+        if len(recent) >= limit:
+            retry = max(1, math.ceil(60 - (now - recent[0])))
+            raise HTTPException(429, "Too many preview requests for this account. Wait a minute, then try again.",
+                                headers={"Retry-After": str(retry)})
+        recent.append(now)
+        if len(_preview_times) > 10_000:  # Forget idle accounts so the window stays bounded.
+            for key in [key for key, times in _preview_times.items() if not times or now - times[-1] >= 60]:
+                del _preview_times[key]
 
 
 @contextmanager

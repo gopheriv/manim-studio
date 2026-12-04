@@ -21,4 +21,7 @@ def fresh_rate_limits():
             layer.uploads_in_flight = 0
             break
         layer = getattr(layer, "app", None)
+    from app import account_quotas
+
+    account_quotas._preview_times.clear()
     yield
