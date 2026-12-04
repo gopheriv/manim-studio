@@ -29,7 +29,8 @@ export default defineConfig({
     channel: 'chromium',
     baseURL: hostedUrl ?? webUrl,
     ignoreHTTPSErrors: process.env.MANIM_STUDIO_E2E_LOCAL_CERT === '1',
-    trace: 'retain-on-failure',
+    // Hosted traces would record sign-in request bodies and session cookies, so they are never kept.
+    trace: hostedUrl ? 'off' : 'retain-on-failure',
   },
   webServer: hostedUrl ? undefined : [
     ...(visionFixture ? [{ command: `node e2e/fixtures/vision-provider.mjs ${visionPort}`, url: `${visionUrl}/health`, timeout: 10_000 }] : []),

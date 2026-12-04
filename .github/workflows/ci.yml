@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '0 3 * * *'  # nightly full browser suite
   workflow_dispatch:
+    inputs:
+      hosted_release:
+        description: Run the hosted beta release checks (disposable Linux stack and the staging address)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -139,3 +144,156 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py
+
+  # Hosted beta release checks. They run on release tags, nightly and on request, never on pull requests,
+  # so ordinary CI needs no hosted environment. A skipped hosted test or missing configuration fails them.
+  hosted-disposable-stack:
+    name: Hosted beta on a disposable Linux stack
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'schedule' || inputs.hosted_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      MANIM_STUDIO_E2E_HOSTED_URL: https://localhost:8453
+      MANIM_STUDIO_E2E_HOSTED_AI: enabled
+      MANIM_STUDIO_E2E_LOCAL_CERT: '1'
+      MANIM_STUDIO_E2E_REQUIRE_HOSTED: '1'
+      PREVIOUS_RELEASE: ${{ vars.MANIM_STUDIO_PREVIOUS_RELEASE || 'c9d3f089e1ce97355c5e26392c3ffdb34a523fff' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Node dependencies, Chromium and FFmpeg
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          mkdir -p hosted-evidence
+      - name: Build the release images and start the hosted stack with a synthetic AI provider
+        run: |
+          sudo python3 services/api/scripts/hosted_stack.py up --state "$RUNNER_TEMP/stack" --tag release-check \
+            --ai fixture --storage-bytes 67108864
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/stack/accounts.json" "$RUNNER_TEMP/accounts.json"
+          sudo install -m 0644 "$RUNNER_TEMP/stack/stack.json" hosted-evidence/stack.json
+      - name: Two-account browser suite through the HTTPS ingress
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-hosted.json
+        run: |
+          export MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/accounts.json"
+          python3 services/api/scripts/check_hosted_release.py config
+          npx playwright test e2e/hosted-beta.spec.ts --reporter=list,json --retries=0
+      - name: Render limits enforced by this Linux host
+        run: |
+          sudo python3 services/api/scripts/verify_render_limits.py \
+            "$(docker image inspect --format '{{.Id}}' manim-studio-render:release-check)" \
+            --evidence hosted-evidence/render-limits.json
+      - name: Quotas, interrupted uploads, render interruptions and sandbox cleanup
+        working-directory: services/api/scripts
+        run: |
+          sudo python3 verify_hosted_recovery.py https://localhost:8453 m2m-relcheck \
+            --accounts "$RUNNER_TEMP/stack/accounts.json" --account quota --ca-file "$RUNNER_TEMP/stack/tls/site.crt" \
+            --evidence "$GITHUB_WORKSPACE/hosted-evidence/recovery.json"
+      - name: Stop the hosted stack
+        if: always()
+        run: sudo python3 services/api/scripts/hosted_stack.py down --state "$RUNNER_TEMP/stack" --volumes
+      - name: Build the previous release for the migration rehearsal
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS_RELEASE"
+          docker build -q -f "$RUNNER_TEMP/previous/Dockerfile.api" -t manim-studio-render:previous "$RUNNER_TEMP/previous"
+      - name: Migration, legacy assignment, backup, restore and rollback rehearsal
+        run: |
+          sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" \
+            --legacy-source "$RUNNER_TEMP/previous" --legacy-image manim-studio-render:previous \
+            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check
+          sudo cp -r "$RUNNER_TEMP/rehearsal/evidence" hosted-evidence/rehearsal
+          sudo chown -R "$(id -u):$(id -g)" hosted-evidence
+          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/rehearsal/restore-state/accounts.json" \
+            "$RUNNER_TEMP/restored-accounts.json"
+      - name: Reopen the restored projects in the browser
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-restore.json
+          MANIM_STUDIO_E2E_RESTORE_EVIDENCE: hosted-evidence/rehearsal/restore.json
+        run: |
+          export MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/restored-accounts.json"
+          npx playwright test e2e/hosted-restore.spec.ts --reporter=list,json --retries=0
+      - name: Release gate for the disposable stack
+        if: always()
+        run: |
+          export MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/accounts.json"
+          python3 services/api/scripts/check_hosted_release.py report \
+            --playwright hosted-evidence/playwright-hosted.json hosted-evidence/playwright-restore.json \
+            --recovery hosted-evidence/recovery.json --limits hosted-evidence/render-limits.json \
+            --rehearsal hosted-evidence/rehearsal --scan hosted-evidence test-results \
+            --secrets "$RUNNER_TEMP/restored-accounts.json" --summary hosted-evidence/gate.json
+      - name: Remove rehearsal stacks and credentials
+        if: always()
+        run: |
+          sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" --cleanup || true
+          rm -f "$RUNNER_TEMP/accounts.json" "$RUNNER_TEMP/restored-accounts.json"
+      # Evidence only: hosted runs keep no Playwright traces, and the gate scans these files for credentials.
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: hosted-disposable-evidence
+          path: hosted-evidence/
+          retention-days: 30
+
+  hosted-release-gate:
+    name: Hosted beta release gate at the staging address
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.hosted_release
+    # The ingress is private: set MANIM_STUDIO_STAGING_RUNNER to a runner inside that network, for example
+    # ["self-hosted", "linux", "manim-staging"]. The job fails while the staging variables or secret are missing.
+    runs-on: ${{ fromJSON(vars.MANIM_STUDIO_STAGING_RUNNER || '"ubuntu-24.04"') }}
+    environment: hosted-staging
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Node dependencies, Chromium and FFmpeg
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          command -v ffmpeg || sudo apt-get install -y --no-install-recommends ffmpeg
+          mkdir -p hosted-evidence
+      - name: Require the staging configuration
+        env:
+          STAGING_ACCOUNTS: ${{ secrets.MANIM_STUDIO_STAGING_ACCOUNTS }}
+          STAGING_URL: ${{ vars.MANIM_STUDIO_STAGING_URL }}
+          STAGING_AI: ${{ vars.MANIM_STUDIO_STAGING_AI }}
+        run: |
+          umask 077
+          printf '%s' "$STAGING_ACCOUNTS" > "$RUNNER_TEMP/accounts.json"
+          {
+            echo "MANIM_STUDIO_E2E_HOSTED_URL=$STAGING_URL"
+            echo "MANIM_STUDIO_E2E_HOSTED_AI=$STAGING_AI"
+            echo "MANIM_STUDIO_E2E_HOSTED_ACCOUNTS=$RUNNER_TEMP/accounts.json"
+            echo "MANIM_STUDIO_E2E_REQUIRE_HOSTED=1"
+          } >> "$GITHUB_ENV"
+          MANIM_STUDIO_E2E_HOSTED_URL="$STAGING_URL" MANIM_STUDIO_E2E_HOSTED_AI="$STAGING_AI" \
+            MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/accounts.json" MANIM_STUDIO_E2E_REQUIRE_HOSTED=1 \
+            python3 services/api/scripts/check_hosted_release.py config --final
+      - name: Two-account browser suite at the staging address
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-staging.json
+        run: npx playwright test e2e/hosted-beta.spec.ts --reporter=list,json --retries=0
+      - name: Release gate for the staging address
+        if: always()
+        run: |
+          python3 services/api/scripts/check_hosted_release.py report --final \
+            --playwright hosted-evidence/playwright-staging.json --scan hosted-evidence test-results \
+            --summary hosted-evidence/gate.json
+      - name: Remove the staging credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/accounts.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: hosted-staging-evidence
+          path: hosted-evidence/
+          retention-days: 30

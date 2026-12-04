@@ -1,0 +1,438 @@
+{
+  "playwright-run2": {
+    "startTime": "2026-12-04T11:59:16.346Z",
+    "expected": 6,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.6,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 43.5,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 5.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 3.0,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 3.1,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-run3": {
+    "startTime": "2026-12-04T12:00:37.049Z",
+    "expected": 6,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.4,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 38.1,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 3.0,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 2.8,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 2.7,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-final-0f29512": {
+    "startTime": "2026-12-04T12:14:32.688Z",
+    "expected": 1,
+    "unexpected": 1,
+    "flaky": 0,
+    "skipped": 4,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 4.6,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "unexpected",
+        "results": [
+          "failed"
+        ],
+        "seconds": 22.5,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "skipped",
+        "results": [
+          "skipped"
+        ],
+        "seconds": 0.0,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "skipped",
+        "results": [
+          "skipped"
+        ],
+        "seconds": 0.0,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "skipped",
+        "results": [
+          "skipped"
+        ],
+        "seconds": 0.0,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "skipped",
+        "results": [
+          "skipped"
+        ],
+        "seconds": 0.0,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-final-0f29512-b": {
+    "startTime": "2026-12-04T12:16:37.463Z",
+    "expected": 6,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 1.4,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 99.2,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 4.5,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 4.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.4,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 4.1,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-ai-disabled": {
+    "startTime": "2026-12-04T12:11:22.398Z",
+    "expected": 6,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.5,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 39.7,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 8.6,
+        "gaps": [
+          "AI disabled: no scene revision was committed.",
+          "AI disabled: no scene revision was committed."
+        ]
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 3.1,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 2.7,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-restore": {
+    "startTime": "2026-12-04T12:08:28.819Z",
+    "expected": 1,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-restore.spec.ts",
+        "title": "restored accounts reopen every restored project and download its verified MP4 from History",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 10.4,
+        "gaps": []
+      }
+    ]
+  },
+  "playwright-acd573c": {
+    "startTime": "2026-12-04T12:28:12.290Z",
+    "expected": 6,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0,
+    "tests": [
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "rejects anonymous, cross-site and signup requests before sign-in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.6,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "both accounts sign in, create, save, reopen, preview, render and download their own work",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 79.2,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account owns an asset, a template, an AI run and a scene revision",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 3.7,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "each account is denied the other account's records even with exact IDs",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 2.6,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "mutating requests need the session's own CSRF token and the public Origin",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 0.3,
+        "gaps": []
+      },
+      {
+        "file": "hosted-beta.spec.ts",
+        "title": "signing out revokes the session on the server and leaves the other account signed in",
+        "outcome": "expected",
+        "results": [
+          "passed"
+        ],
+        "seconds": 2.9,
+        "gaps": []
+      }
+    ]
+  }
+}

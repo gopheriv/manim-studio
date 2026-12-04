@@ -1,0 +1,130 @@
+{
+  "origin": "https://localhost:8453",
+  "composeProject": "m2m-relcheck",
+  "account": "quota",
+  "apiImage": "sha256:499dd9c5f74b2c568916cfdd85fc0735fdcc71faaa4ae527b45109d44ce2c534",
+  "startedAt": "2026-12-04T12:18:50Z",
+  "finishedAt": "2026-12-04T12:21:38Z",
+  "rateLimitWaits": [],
+  "gaps": [
+    "Killed attempts left 2 scratch directories (1176 bytes) in the data volume: ['/app/data/renders/99ff6d67-b567-4afc-992e-9822b25c151a/media-1', '/app/data/renders/f66cb74b-65c2-43f7-9c79-91960681d483/media-1']"
+  ],
+  "checks": [
+    {
+      "name": "preflight",
+      "status": "passed",
+      "details": {
+        "ACCOUNT_QUEUED_RENDERS": 4,
+        "ACCOUNT_ACTIVE_RENDERS": 1,
+        "ACCOUNT_STORAGE_BYTES": 67108864,
+        "MAX_ASSET_BYTES": 104857600
+      },
+      "seconds": 2.5
+    },
+    {
+      "name": "queued_render_quota",
+      "status": "passed",
+      "details": {
+        "accepted": 4,
+        "rejected": 2,
+        "replayReturnedOriginal": true
+      },
+      "seconds": 8.8
+    },
+    {
+      "name": "storage_quota_and_interrupted_upload",
+      "status": "passed",
+      "details": {
+        "limitBytes": 67108864,
+        "concurrentUploadBytes": 40265318,
+        "concurrentStatuses": [
+          201,
+          429
+        ],
+        "interruptedAfterBytes": 10485760,
+        "reclaimedUploadBytes": 60397977
+      },
+      "seconds": 8.3
+    },
+    {
+      "name": "storage_quota_blocks_publication",
+      "status": "passed",
+      "details": {
+        "refusedJob": "14dfec72-cc98-4b77-abc1-975d4efcee16",
+        "refusedAt": "publication",
+        "refusal": "429: Your account storage is full. Remove stored assets or ask the operator for more space.",
+        "retry": {
+          "jobId": "9857af3c-124b-4dbb-bd03-25b0e55d9cce",
+          "attempt": 1,
+          "sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e",
+          "bytes": 2262,
+          "leftoverAttemptBytes": 0
+        }
+      },
+      "seconds": 34.5
+    },
+    {
+      "name": "pool_interruption_retry",
+      "status": "passed",
+      "details": {
+        "isolation": {
+          "user": "10001:10001",
+          "readOnlyRoot": true,
+          "network": "none",
+          "capDrop": [
+            "ALL"
+          ],
+          "privileged": false,
+          "binds": null,
+          "tmpfs": [
+            "/tmp",
+            "/work"
+          ],
+          "pids": 96,
+          "memory": 2147483648,
+          "memorySwap": -1,
+          "nanoCpus": 2000000000,
+          "noNewPrivileges": true,
+          "swapGap": "memory-swap limit dropped by a host without swap accounting"
+        },
+        "previewWhileBusy": 429,
+        "previewAfter": 200,
+        "recoverySeconds": 39.3,
+        "jobId": "f66cb74b-65c2-43f7-9c79-91960681d483",
+        "attempt": 2,
+        "sha256": "a0c7f7b16d567b128a458aab30ce7effe012d4dce2e32b73ce0d2c8ef4f1bd29",
+        "bytes": 54192,
+        "leftoverAttemptBytes": 588
+      },
+      "seconds": 55.5
+    },
+    {
+      "name": "worker_restart_retry",
+      "status": "passed",
+      "details": {
+        "orphanSandboxRemovedSeconds": 1.0,
+        "recoverySeconds": 46.4,
+        "jobId": "99ff6d67-b567-4afc-992e-9822b25c151a",
+        "attempt": 2,
+        "sha256": "a0c7f7b16d567b128a458aab30ce7effe012d4dce2e32b73ce0d2c8ef4f1bd29",
+        "bytes": 54192,
+        "leftoverAttemptBytes": 588
+      },
+      "seconds": 51.4
+    },
+    {
+      "name": "clean_final_state",
+      "status": "passed",
+      "details": {
+        "jobs": {
+          "succeeded": 3,
+          "failed": 1,
+          "cancelled": 4
+        },
+        "leftoverAttemptDirectories": 2,
+        "leftoverAttemptBytes": 1176
+      },
+      "seconds": 6.8
+    }
+  ]
+}

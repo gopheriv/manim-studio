@@ -43,12 +43,113 @@ To roll back, close ingress and stop API writes and render workers. Restore the 
 | `MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY` | 100 provider requests |
 | `MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY` | 1 USD per UTC day |
 
-Pilot installations can leave AI disabled by omitting the API key. To enable it, set the OpenAI key server-side, pin a model in `MANIM_STUDIO_ACCOUNT_BILLING_MODEL`, and set `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to that model’s rates. Model fallbacks with different billing names will be rejected. The API counts token-count requests and reserves the maximum generation charge before calling the provider. It adjusts the charge if actual usage is reported. An uncertain provider outcome keeps the reserved charge for that UTC day. Use an ingress-level login rate limit when deploying multiple API processes. The supplied process-level limit also works for the single API instance in Compose.
+Pilot installations can leave AI disabled by omitting the API key. To enable it, set the OpenAI key server-side, pin a model in `MANIM_STUDIO_ACCOUNT_BILLING_MODEL`, and set `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to that model’s rates. Model fallbacks with different billing names will be rejected. The API counts token-count requests and reserves the maximum generation charge before calling the provider. It adjusts the charge if actual usage is reported. An uncertain provider outcome keeps the reserved charge for that UTC day. The process-level rate limits key on the client address the API sees. In release 0f29512 that is the bundled nginx proxy, so every account shares one login and one render budget (observed 2026-12-04). PR #11 forwards the client address from nginx. Keep per-client login and render limits at the authenticated ingress as well.
 
 Hosted search uses the shared, public catalog and documentation. Saved templates remain in the account’s library. Keep database, logs, preview caches and render metadata under an operator-defined retention and backup policy. The byte quota covers published MP4s and uploaded assets. Sandbox scratch space has separate fixed limits and is deleted with the container.
 
 ## Release checks
 
-- Run the repository CI suite on the deployment commit. Run the hosted test against a disposable HTTPS stack with separate browser sessions for `alice` and `bob`. Set `MANIM_STUDIO_E2E_HOSTED_URL` and `MANIM_STUDIO_E2E_HOSTED_PASSWORD`, then run `npx playwright test e2e/hosted-beta.spec.ts`. Use `MANIM_STUDIO_E2E_LOCAL_CERT=1` only for an isolated test using a self-signed certificate.
-- Verify PostgreSQL migration on existing data, assignment to the intended account and backup restoration. On the disposable Linux stack, run `python3 services/api/scripts/verify_hosted_recovery.py https://localhost:8443 PROJECT < STAGING_PASSWORD_FILE` to check concurrent PostgreSQL quotas, render retries, Celery interruption and sandbox cleanup. Add `--local-self-signed-cert` only for an isolated loopback test. Confirm the production Docker host supports the configured cgroup limits.
-- With hosted AI enabled, verify the deployed provider’s real usage responses and model pricing. Record usage and elapsed time for successful and failed lessons. Keep the accounts invite-only until the release evidence is complete.
+The release checks run on a disposable Linux stack and at the final HTTPS address. They use synthetic projects,
+disposable accounts with separate generated passwords, and a fresh PostgreSQL database. Account files are JSON
+outside the repository with mode 0600:
+`{"accounts": {"a": {"username": "...", "password": "..."}, "b": {...}, "quota": {...}}}`. No check prints
+credentials. Hosted Playwright runs keep no traces, because a trace would record the sign-in request.
+
+1. **Disposable stack.** On a Linux Docker host, as root:
+
+   ```bash
+   python3 services/api/scripts/hosted_stack.py up --state /srv/m2m/relcheck --ai fixture --storage-bytes 67108864
+   ```
+
+   This builds the release images (or reuses `--api-image`/`--web-image`). It starts the broker on the same image ID
+   and writes a loopback TLS certificate. It starts the hosted overlay on `https://localhost:8453` and confirms that
+   only that loopback TLS port is published. It then creates accounts `a`, `b` and `quota` with the operator CLI.
+   `--ai fixture` serves `e2e/fixtures/proposal-provider.mjs` on the private network as a synthetic provider. It is
+   not a real model, but it makes AI runs and scene revisions real records. The 64 MiB quota keeps the storage checks
+   fast. Remove the stack with `down --state DIR --volumes`.
+2. **Two-account browser suite** through the HTTPS ingress:
+
+   ```bash
+   MANIM_STUDIO_E2E_HOSTED_URL=https://localhost:8453 MANIM_STUDIO_E2E_HOSTED_ACCOUNTS=/path/accounts.json \
+   MANIM_STUDIO_E2E_HOSTED_AI=enabled MANIM_STUDIO_E2E_REQUIRE_HOSTED=1 MANIM_STUDIO_E2E_LOCAL_CERT=1 \
+     npx playwright test e2e/hosted-beta.spec.ts
+   ```
+
+   Both accounts sign in, create, save, reopen, preview, render and download their own MP4, which is checked against
+   its manifest. Each account gets an asset, a template, an AI run and, with AI enabled, a scene revision. Each is then
+   denied the other's projects, scenes, revisions, assets, templates, AI runs, logs, manifests and MP4s, by exact ID,
+   for reads and writes. It cannot borrow the other's asset by copying its record. The suite also checks CSRF and
+   Origin enforcement, the absence of a signup route, and server-side sign-out. Use `MANIM_STUDIO_E2E_LOCAL_CERT=1`
+   only on loopback. Set `MANIM_STUDIO_E2E_HOSTED_AI=disabled` where no provider is configured. The AI-run checks still
+   run, and the missing revision is reported as a gap.
+3. **Host render limits.** `python3 services/api/scripts/verify_render_limits.py IMAGE_ID --evidence limits.json`
+   runs probes with the broker's exact container flags. It checks that memory, processes, CPU, file size, network and
+   the read-only root are enforced, not just configured. It fails on a host without swap accounting, where Docker
+   drops `--memory-swap`. Use `--allow-swap-gap` only on a disposable development host.
+4. **Quotas and interruptions.**
+
+   ```bash
+   cd services/api/scripts && python3 verify_hosted_recovery.py https://localhost:8453 m2m-relcheck \
+     --accounts /srv/m2m/relcheck/accounts.json --account quota --ca-file /srv/m2m/relcheck/tls/site.crt --evidence recovery.json
+   ```
+
+   It needs a fresh account. It checks concurrent queue and storage quotas, an interrupted upload, a render refused
+   for storage, and the active-render slot. It kills a Celery pool process and then the whole worker container mid-
+   render. Each retry must publish exactly one verified MP4 and release its slot, with no sandbox container left.
+5. **Migration, backup and restore rehearsal.**
+
+   ```bash
+   python3 services/api/scripts/rehearse_hosted_restore.py --work /srv/m2m/rehearsal \
+     --legacy-source PREVIOUS_CHECKOUT --legacy-image PREVIOUS_API_IMAGE --api-image API_IMAGE --web-image WEB_IMAGE
+   ```
+
+   It seeds the previous release, takes a pre-migration backup, and upgrades the same volumes to `20261125_0006`. It
+   checks that no account sees unassigned data, assigns the legacy workspace to account `a` and checks the counts.
+   It backs up PostgreSQL and the artifact volume together, then checks the schema downgrade on that disposable copy.
+   It restores into a clean stack, verifies every MP4 against its manifest and the backup inventory, and rehearses the
+   rollback to the previous release. Then reopen the restored projects in the browser with
+   `MANIM_STUDIO_E2E_RESTORE_EVIDENCE=/srv/m2m/rehearsal/evidence/restore.json npx playwright test e2e/hosted-restore.spec.ts`.
+   Remove everything with `--cleanup`.
+6. **Gate.** `python3 services/api/scripts/check_hosted_release.py report --playwright REPORT.json ... --recovery
+   recovery.json --limits limits.json --rehearsal WORK/evidence --scan UPLOADS` fails on any missing, skipped, failed
+   or flaky required test and on missing or failed evidence. It also fails if an uploaded file contains an account
+   password or a session cookie. `--final` also fails on any reported gap.
+
+CI runs these steps in the `hosted-disposable-stack` job on release tags, nightly and on request
+(`workflow_dispatch` with `hosted_release`). The `hosted-release-gate` job runs the browser suite at the staging address
+with `check_hosted_release.py config --final`. It needs the repository variables `MANIM_STUDIO_STAGING_URL` and
+`MANIM_STUDIO_STAGING_AI`, the `hosted-staging` environment secret `MANIM_STUDIO_STAGING_ACCOUNTS` (the accounts JSON),
+and `MANIM_STUDIO_STAGING_RUNNER` set to a runner inside the private network. It fails while any of these is missing.
+Pull requests run neither job; they run the gate's unit tests with the backend suite.
+
+### Backup and restore
+
+Back up the database and the artifact store together, with writers stopped:
+
+1. Close ingress, let queued and running renders finish (`SELECT count(*) FROM render_jobs WHERE status IN
+   ('queued','running')` returns 0), then `docker compose ... stop web api render-worker`.
+2. `docker compose ... exec -T db pg_dump -U manim -d manim_studio --format=custom --no-owner > postgres.dump`.
+3. Archive the `studio-data` volume as root with numeric owners, for example
+   `docker run --rm -v PROJECT_studio-data:/data:ro --user 0 --entrypoint tar API_IMAGE -C /data --numeric-owner -cf - . > artifacts.tar`.
+   Record SHA-256 sums for both files and a per-file inventory. Redis holds only the drained queue. Qdrant is a derived
+   index; rebuild it with `POST /api/ai/reindex` if dense retrieval is used.
+
+To restore, create the new stack's containers without starting them (`docker compose ... create`), then start only `db`.
+Check the backup checksums and `pg_restore -U manim -d manim_studio --no-owner --exit-on-error < postgres.dump`. Extract
+`artifacts.tar` into the empty `studio-data` volume with `tar --numeric-owner -xpf -`. Compare the inventory and row
+counts with the backup, then start the stack. The existing accounts and passwords come back with the database. On the
+disposable stack (2026-12-04, 29 artifact files) the backup took 4.8 s. The restore loaded the database and artifacts
+18 s after starting a clean stack, and served the first verified MP4 download at 57 s. Production data and storage
+will differ, so measure it again on the production host.
+
+### Still to run at the final HTTPS address
+
+The disposable stack cannot stand in for these:
+
+- the browser suite and `config --final` at the deployed address, with a publicly trusted certificate;
+- `verify_render_limits.py` on the production Docker host, with no swap gap;
+- `verify_hosted_recovery.py` and a backup and restore with the production artifact store (S3 if used) and recovery time;
+- with hosted AI enabled: the provider's real usage responses, pricing, and elapsed time for successful and failed
+  lessons.
+
+Keep the accounts invite-only until this evidence is complete.

@@ -1,0 +1,45 @@
+{
+  "composeProject": "m2m-rehearsal-restored",
+  "origin": "https://localhost:8453",
+  "apiImageId": "sha256:499dd9c5f74b2c568916cfdd85fc0735fdcc71faaa4ae527b45109d44ce2c534",
+  "webImageId": "sha256:9751e616461655ab1106a66cad493b135bcb4ba7e9381180e07d7540891d839c",
+  "tables": {
+    "accounts": 2,
+    "projects": 4,
+    "project_revisions": 0,
+    "render_jobs": 2,
+    "proposal_runs": 0,
+    "saved_components": 1
+  },
+  "artifactFiles": 29,
+  "alembicRevision": "20261125_0006",
+  "verifiedMp4s": [
+    {
+      "account": "a",
+      "render": "c0544919-ed55-4ad7-b86f-1b5ff225a530",
+      "project": "b67745f1-8b7c-46bf-9aa7-4743045b1f69",
+      "sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e",
+      "durationSeconds": 0.5
+    },
+    {
+      "account": "b",
+      "render": "e64102a7-8b2a-409d-9ba6-3980a94ae355",
+      "project": "e7f45a0e-1d1f-4de5-992c-087b8f785cdd",
+      "sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e",
+      "durationSeconds": 0.5
+    }
+  ],
+  "secondsToDataLoaded": 18.2,
+  "secondsToFirstVerifiedMp4": 57.0,
+  "secondsToAllVerified": 58.0,
+  "projects": {
+    "a": [
+      "24021e27-afce-43e3-ac7b-46ed2fa4122a",
+      "7e6d2985-f467-4198-9552-3413a099219d",
+      "b67745f1-8b7c-46bf-9aa7-4743045b1f69"
+    ],
+    "b": [
+      "e7f45a0e-1d1f-4de5-992c-087b8f785cdd"
+    ]
+  }
+}

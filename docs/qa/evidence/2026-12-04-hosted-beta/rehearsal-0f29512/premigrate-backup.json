@@ -1,0 +1,34 @@
+{
+  "path": "/srv/m2m/rehearsal/backups/pre-migration",
+  "createdAt": "2026-12-04T12:04:01Z",
+  "composeProject": "m2m-rehearsal",
+  "image": "sha256:19b44bca90463af7f132cd5e4442d451ded47595eb777421f62a7f5254231647",
+  "alembicRevision": "20261112_0005",
+  "tables": {
+    "projects": 2,
+    "project_revisions": 0,
+    "render_jobs": 1,
+    "proposal_runs": 0,
+    "saved_components": 1
+  },
+  "artifactFiles": 18,
+  "files": {
+    "postgres.dump": {
+      "sha256": "9d923dce2b9a9e7240dfe70e3dfccc0e506213f2ffd6bc4af9810673a1192266",
+      "bytes": 16705
+    },
+    "artifacts.tar": {
+      "sha256": "7431a7b0e9794fcf00398e85bcc25b179cf47c48b49885421214c80b2bbe61a1",
+      "bytes": 61440
+    },
+    "artifacts.sha256.json": {
+      "sha256": "bdc3de47bf6a2958183d94a4092d257bacb1611127514115247425c4801409cc",
+      "bytes": 2798
+    }
+  },
+  "excluded": {
+    "redis": "render queue drained before the backup",
+    "qdrant": "derived retrieval index; rebuild with POST /api/ai/reindex"
+  },
+  "seconds": 9.5
+}

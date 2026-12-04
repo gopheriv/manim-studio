@@ -1,0 +1,19 @@
+{
+  "from": "20261125_0006",
+  "to": "20261112_0005",
+  "rowsBefore": {
+    "accounts": 2,
+    "projects": 4,
+    "project_revisions": 0,
+    "render_jobs": 2,
+    "proposal_runs": 0,
+    "saved_components": 1
+  },
+  "rowsAfter": {
+    "projects": 4,
+    "project_revisions": 0,
+    "render_jobs": 2,
+    "proposal_runs": 0,
+    "saved_components": 1
+  }
+}
