@@ -106,7 +106,13 @@ def read_render(job_id: str) -> RenderJobResponse:
     job = api_support.render_manager.get(parse_render_id(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Render job not found")
-    return job_response(job)
+    response = job_response(job)
+    if job.status == "queued" and not job.message:  # Keep specific states such as a queue reconnect.
+        ahead = api_support.render_manager.queued_ahead(job.id)
+        if ahead is not None:
+            response = response.model_copy(update={"message": "Next in line for the render worker." if ahead == 0 else
+                                                   f"Waiting for the render worker: {ahead} render{'s' if ahead != 1 else ''} ahead of yours."})
+    return response
 
 
 @router.get("/api/renders/{job_id}/logs")

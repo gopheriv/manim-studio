@@ -73,7 +73,7 @@ def test_rate_limits_are_per_class_and_client_and_reopen_after_the_window() -> N
     assert [client.post("/api/renders").status_code for _ in range(2)] == [200, 200]
     limited = client.post("/api/renders")
     assert limited.status_code == 429
-    assert limited.json() == {"detail": "Too many requests. Try again later."}
+    assert limited.json() == {"detail": "Too many render or preview requests. Wait a minute, then try again."}
     assert limited.headers["retry-after"] == "60"
     # Other classes, cheap routes, and other clients keep working.
     assert client.post("/api/ai/proposals").status_code == 200

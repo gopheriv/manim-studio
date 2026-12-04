@@ -1107,6 +1107,23 @@ class RenderManager:
             return location if path.is_file() else None
         return location
 
+    def queued_ahead(self, job_id: str) -> int | None:
+        """How many renders, from any account, are queued or running ahead of this queued one (a count only).
+
+        The caller must already have checked that the job belongs to the person asking.
+        """
+        token = account_id.set(None)  # Count every account's work; only the number leaves this method.
+        try:
+            with session_scope() as session:
+                created = session.scalar(select(RenderJobRecord.created_at).where(
+                    RenderJobRecord.id == job_id, RenderJobRecord.status == "queued"))
+                if created is None:
+                    return None
+                return session.scalar(select(func.count()).select_from(RenderJobRecord).where(
+                    RenderJobRecord.status.in_(("queued", "running")), RenderJobRecord.created_at < created)) or 0
+        finally:
+            account_id.reset(token)
+
     def cancel(self, job_id: str) -> RenderJob | None:
         task_id: str | None = None
         with self.lock:

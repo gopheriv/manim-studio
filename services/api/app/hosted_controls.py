@@ -37,6 +37,13 @@ _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_LIMITED = {
+    "login": "Too many sign-in attempts. Wait a minute, then try again.",
+    "render": "Too many render or preview requests. Wait a minute, then try again.",
+    "ai": "Too many AI requests. Wait a minute, then try again.",
+}
+
+
 @dataclass(frozen=True)
 class RateLimit:
     requests: int
@@ -137,7 +144,7 @@ class HostedControls:
             client = (scope.get("client") or ("unknown", 0))[0]
             if (retry_after := self.limiter.admit(name, client)) is not None:
                 record("admission_rejected", reason="rate_limited", route_class=name)
-                await _reply(send, 429, "Too many requests. Try again later.",
+                await _reply(send, 429, _LIMITED.get(name, "Too many requests. Wait a minute, then try again."),
                              {"retry-after": str(math.ceil(retry_after))})
                 return
         upload = method == "POST" and bool(_UPLOAD_ROUTE.match(path))

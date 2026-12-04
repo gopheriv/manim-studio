@@ -72,3 +72,28 @@ def test_a_waiting_account_does_not_hold_back_someone_who_has_not_been_served_si
     alice_second = job(alice, "queued", start + timedelta(minutes=3))
     assert worker._begin_attempt(alice_second).status == "running"
     assert status(bob_first) == "queued"
+
+
+def test_a_queued_render_says_how_many_are_ahead_without_revealing_whose(accounts, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import api_support
+    from app.main import app
+
+    alice, bob = accounts
+    manager = RenderManager(queue_mode="local")
+    monkeypatch.setattr(manager, "_submit_local", lambda _job_id: None)
+    monkeypatch.setattr(api_support, "render_manager", manager)
+    origin = "https://studio.example.test"
+    # The app's recovery loop treats a pretend "running" render as interrupted, so queue both of Bob's.
+    with TestClient(app, base_url=origin, headers={"Origin": origin}) as client:
+        start = datetime.now(UTC) - timedelta(minutes=5)
+        job(bob, "queued", start)
+        job(bob, "queued", start + timedelta(seconds=1))
+        mine = job(alice, "queued", start + timedelta(seconds=2))
+        login = client.post("/api/session/login", json={"username": "alice", "password": "alice password 123"})
+        client.headers["X-CSRF-Token"] = login.json()["csrfToken"]
+        response = client.get(f"/api/renders/{mine}").json()
+    assert response["status"] == "queued"
+    assert response["message"] == "Waiting for the render worker: 2 renders ahead of yours."
+    assert "bob" not in str(response)
