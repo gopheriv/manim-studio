@@ -16,7 +16,7 @@ provider. If AI is enabled later, this notice will be updated first ([what would
 | Uploaded assets | Your work | Artifact store | Until deleted; counts toward your quota |
 | Rendered MP4s, manifests and render logs | Your exports | Artifact store and PostgreSQL | Until you delete the render; MP4s count toward your quota |
 | Daily usage counters | Quotas | PostgreSQL | Per UTC day |
-| Request logs (time, route, status, duration, request ID, client address) | Security and operations | Server logs | [operator to fill in: rotation period] |
+| Request logs (time, route, status, duration, request ID, client address) | Security and operations | Container logs on the server | At most about 50 MB per service (five 10 MB files); the oldest entries are overwritten first, so the period depends on traffic |
 | Encrypted backups of all of the above | Recovery | Off-host restic repository | 7 daily, 4 weekly and 6 monthly snapshots |
 
 Request telemetry records routes and timings, not project content or passwords. Session cookies are `Secure`,
