@@ -19,7 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Dispatched hosted, scan and repeat runs get their own group so they do not cancel each other while pending.
+  group: ci-${{ github.ref }}-${{ inputs.hosted || 'regular' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
