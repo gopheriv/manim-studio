@@ -31,6 +31,21 @@ SCENE = {
     "scene": {"pixelWidth": 320, "pixelHeight": 180, "frameRate": 12},
 }
 
+# Run inside the API container: the app must connect as manim_app, which cannot change the schema.
+DB_ROLE_PROBE = """
+from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
+from app.db import engine_for_url
+with engine_for_url().connect() as connection:
+    user, superuser = connection.execute(text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).one()
+    try:
+        connection.execute(text("CREATE TABLE privilege_probe (id int)"))
+        refused = False
+    except ProgrammingError as error:
+        refused = "permission denied" in str(error)
+print(user, superuser, refused)
+"""
+
 # Run inside the isolated worker container before submitting the second job.
 INTERRUPT_WORKER = """
 import os
@@ -169,6 +184,11 @@ def main() -> None:
             base = f"http://{host_port}"
             health = wait_for(lambda: request(base + "/api/health"), "Web proxy did not reach the API", 90)
             assert health["databaseReady"] and health["manimCE"] and health["ffmpeg"], health
+            ready = request(base + "/api/ready")
+            assert ready == {"status": "ready", "databaseReady": True}, ready
+            role = compose("exec", "-T", "api", "python", "-c", DB_ROLE_PROBE, capture=True).splitlines()[-1]
+            assert role == "manim_app False True", f"The API must run as the restricted manim_app role: {role}"
+            print("The API runs as manim_app, which can use rows but not change the schema.", flush=True)
 
             compose("stop", "redis")
             queued = request(base + "/api/renders", key="compose-redis-restart")

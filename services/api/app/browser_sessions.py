@@ -24,7 +24,9 @@ COOKIE = "__Host-manim-studio"
 SESSION_AGE = timedelta(hours=12)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _LOGIN = "/api/session/login"
-_PUBLIC = {("GET", "/api/health"), ("GET", "/api/session"), ("POST", _LOGIN)}
+# Health and readiness probes never look up a session: readiness must answer while the database is down.
+_PROBES = {("GET", "/api/health"), ("GET", "/api/ready")}
+_PUBLIC = {*_PROBES, ("GET", "/api/session"), ("POST", _LOGIN)}
 _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
 
@@ -99,7 +101,7 @@ class BrowserSessions:
         method = scope["method"]
         request = Request(scope)
         token = request.cookies.get(COOKIE)
-        account = None if (method, path) == ("GET", "/api/health") else await run_in_threadpool(session_account, token)
+        account = None if (method, path) in _PROBES else await run_in_threadpool(session_account, token)
 
         async def private_send(message: Message) -> None:
             if message["type"] == "http.response.start":
