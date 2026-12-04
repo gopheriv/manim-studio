@@ -337,6 +337,13 @@ jobs:
         run: |
           export MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/accounts.json"
           npx playwright test e2e/hosted-lifecycle.spec.ts --reporter=list,json --retries=0
+      - name: An export and previews at the same time
+        continue-on-error: true
+        run: |
+          sudo install -m 0644 "$RUNNER_TEMP/stack/tls/site.crt" "$RUNNER_TEMP/site.crt"
+          python3 services/api/scripts/measure_export_preview.py https://localhost:8453 \
+            --accounts "$RUNNER_TEMP/accounts.json" --ca-file "$RUNNER_TEMP/site.crt" \
+            --evidence hosted-evidence/export-preview.json
       - name: Render limits enforced by this Linux host
         continue-on-error: true
         run: |
@@ -499,6 +506,11 @@ jobs:
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-lifecycle.json
         run: npx playwright test e2e/hosted-lifecycle.spec.ts --reporter=list,json --retries=0
+      - name: An export and previews at the same time
+        continue-on-error: true
+        run: |
+          python3 services/api/scripts/measure_export_preview.py "$MANIM_STUDIO_E2E_HOSTED_URL" \
+            --accounts "$RUNNER_TEMP/accounts.json" --evidence hosted-evidence/export-preview.json
       - name: Render limits enforced by the staging host
         continue-on-error: true
         run: |
