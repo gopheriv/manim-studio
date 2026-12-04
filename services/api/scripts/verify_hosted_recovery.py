@@ -168,6 +168,12 @@ class Host:
                                "ON_ERROR_STOP=1", *options], input=query, text=True, capture_output=True,
                               check=True, timeout=40).stdout.strip()
 
+    def mentions(self, container: str, text: str, limit: int = 25) -> list[str]:
+        """Recent log lines of one container that mention a job, for failure evidence."""
+        result = subprocess.run(["docker", "logs", "--since", "15m", container], capture_output=True, text=True,
+                                timeout=60)
+        return [line[-300:] for line in (result.stdout + result.stderr).splitlines() if text in line][-limit:]
+
     def render_slots(self, username: str) -> int:
         return int(self.sql("SELECT count(*) FROM account_render_slots s JOIN accounts a ON a.id = s.account_id "
                             "WHERE a.username = :'username';", username=username))
@@ -188,7 +194,7 @@ class Evidence:
             entry.update(status="passed", details=details)
             print(f"PASS {name}: {json.dumps(details)}", flush=True)
         except BaseException as error:
-            entry["error"] = "".join(traceback.format_exception_only(error)).strip()[:2000]
+            entry["error"] = "".join(traceback.format_exception_only(error)).strip()[:8000]
             print(f"FAIL {name}: {entry['error']}", flush=True)
             raise
         finally:
@@ -422,7 +428,10 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
     docker("start", host.worker)
     recovered = terminal_job(account, job["id"], timeout=600)
     recovery_seconds = round(time.monotonic() - killed_at, 1)
-    assert recovered["status"] == "succeeded" and recovered["attempt"] == 2, recovered
+    if recovered["status"] != "succeeded" or recovered["attempt"] != 2:
+        raise AssertionError(json.dumps({"job": recovered, "files": host.python(host.worker, JOB_FILES, job["id"]),
+                                         "workerLog": host.mentions(host.worker, job["id"]),
+                                         "apiLog": host.mentions(host.api, job["id"])}, indent=1))
     published = verified_single_mp4(account, host, recovered)
     replay = account.call("/api/renders", LONG_SCENE, key=key)
     assert replay[0] == 202 and json.loads(replay[2])["id"] == job["id"], "Replay created a second job"
