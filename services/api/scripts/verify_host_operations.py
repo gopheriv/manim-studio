@@ -57,7 +57,7 @@ def wall_clock_limit(stack: Stack) -> dict:
     assert status == 124, f"Expected the sandbox's timeout status 124, got {status}"
     assert elapsed < 30, f"The 5 s render took {elapsed} s to stop"
     wait_for(lambda: not sandboxes(), "The timed-out sandbox container remained", 20)
-    return {"deadlineSeconds": 5, "status": status, "stoppedAfterSeconds": elapsed}
+    return {"deadlineSeconds": 5, "exitStatus": status, "stoppedAfterSeconds": elapsed}
 
 
 def served_fingerprint(origin: str) -> str:
