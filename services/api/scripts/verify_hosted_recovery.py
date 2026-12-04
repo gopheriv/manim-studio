@@ -429,9 +429,16 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
     recovered = terminal_job(account, job["id"], timeout=600)
     recovery_seconds = round(time.monotonic() - killed_at, 1)
     if recovered["status"] != "succeeded" or recovered["attempt"] != 2:
+        broker = subprocess.run(["journalctl", "-u", f"manim-studio-broker-{host.project}", "-n", "40", "--no-pager"],
+                                capture_output=True, text=True, timeout=60)
+        socket_dir = subprocess.run(["docker", "exec", host.worker, "ls", "-ln", "/run/manim-studio"],
+                                    capture_output=True, text=True, timeout=60)
         raise AssertionError(json.dumps({"job": recovered, "files": host.python(host.worker, JOB_FILES, job["id"]),
                                          "workerLog": host.mentions(host.worker, job["id"]),
-                                         "apiLog": host.mentions(host.api, job["id"])}, indent=1))
+                                         "apiLog": host.mentions(host.api, job["id"]),
+                                         "brokerJournal": (broker.stdout or broker.stderr).splitlines()[-40:],
+                                         "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
+                                         "sandboxes": host.sandboxes(all_states=True)}, indent=1))
     published = verified_single_mp4(account, host, recovered)
     replay = account.call("/api/renders", LONG_SCENE, key=key)
     assert replay[0] == 202 and json.loads(replay[2])["id"] == job["id"], "Replay created a second job"
