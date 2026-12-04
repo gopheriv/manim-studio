@@ -22,12 +22,13 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .account_context import account_id, hosted_mode
 from .account_quotas import (
+    RenderAccountBusy,
     admit_queued_render,
     ensure_render_storage,
     ensure_storage_space,
@@ -729,6 +730,9 @@ class RenderManager:
                 message = _CANDIDATE_BUDGET_MESSAGE
                 metadata["diagnostics"] = [_candidate_budget_issue().model_dump(mode="json", by_alias=True)]
             failed = exhausted or budget_expired
+            if (record.owner_id is not None and not failed and self.queue_mode == "worker"
+                    and _another_account_is_waiting(session, record)):
+                raise RenderAccountBusy  # The worker task retries in a few seconds; the waiting account goes first.
             if record.owner_id is not None and not failed:
                 try:
                     reserve_render_slot(session, record.owner_id, job_id, self.timeout_seconds)
@@ -1159,6 +1163,22 @@ class RenderManager:
         if job_dir.is_dir() and not job_dir.is_symlink() and job_dir.resolve().parent == self.root.resolve():
             shutil.rmtree(job_dir, ignore_errors=True)
         return True
+
+
+def _another_account_is_waiting(session: Session, record: RenderJobRecord) -> bool:
+    """Take turns: yield when another account has a render waiting and this account was served since it was queued.
+
+    Without this, one account's queue (up to MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS) runs back to back while
+    everyone else waits behind it. Runs in the worker, which sees every account.
+    """
+    oldest_waiting = session.scalar(select(func.min(RenderJobRecord.created_at)).where(
+        RenderJobRecord.status == "queued", RenderJobRecord.owner_id.is_not(None),
+        RenderJobRecord.owner_id != record.owner_id))
+    if oldest_waiting is None:
+        return False
+    return session.scalar(select(func.count()).select_from(RenderJobRecord).where(
+        RenderJobRecord.owner_id == record.owner_id, RenderJobRecord.id != record.id,
+        RenderJobRecord.status != "queued", RenderJobRecord.updated_at >= oldest_waiting)) > 0
 
 
 def job_response(job: RenderJob) -> RenderJobResponse:
