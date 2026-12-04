@@ -243,6 +243,8 @@ test('each account is denied the other account\'s records even with exact IDs', 
     expect(projects.some((item: { id: string }) => item.id === project.id), 'project list').toBe(false);
     const templates = await (await request.get('/api/library/components')).json();
     expect(templates.some((item: { id: string }) => owner.template!.endsWith(item.id)), 'template list').toBe(false);
+    const storage = await (await request.get('/api/account/storage')).json();
+    expect(storage.renders.some((item: { id: string }) => owner.render.endsWith(item.id)), 'storage list').toBe(false);
 
     const reads = [projectUrl, `${projectUrl}/scenes`, sceneUrl, `${sceneUrl}/revisions`, `${projectUrl}/assets`, owner.asset!.url,
       `${projectUrl}/renders`, owner.render, `${owner.render}/logs`, `${owner.render}/manifest`, owner.artifact,
@@ -264,6 +266,7 @@ test('each account is denied the other account\'s records even with exact IDs', 
       [`DELETE ${owner.asset!.url}`, () => request.delete(owner.asset!.url, { headers })],
       [`DELETE ${owner.template}`, () => request.delete(owner.template!, { headers })],
       [`POST ${owner.render}/cancel`, () => request.post(`${owner.render}/cancel`, { headers })],
+      [`DELETE ${owner.render}`, () => request.delete(owner.render, { headers })],
       [`POST ${owner.render}/vision-review`, () => request.post(`${owner.render}/vision-review`, { headers, data: {} })],
       [`POST ${owner.run}/stop`, () => request.post(`${owner.run}/stop`, { headers, data: { status: 'cancelled' } })],
       [`POST ${owner.run}/reject`, () => request.post(`${owner.run}/reject`, { headers })],
@@ -302,6 +305,9 @@ test('each account is denied the other account\'s records even with exact IDs', 
     expect(Buffer.from(await (await mine.get(owner.asset!.url)).body()).equals(owner.asset!.bytes)).toBe(true);
     expect((await mine.get(owner.template!)).status()).toBe(200);
     expect(sha256(Buffer.from(await (await mine.get(owner.artifact)).body()))).toBe(owner.sha256);
+    const ownStorage = await (await mine.get('/api/account/storage')).json();
+    expect(ownStorage.renders.some((item: { id: string }) => owner.render.endsWith(item.id)), 'owner storage lists its MP4')
+      .toBe(true);
     const revisions = await (await mine.get(`${sceneUrl}/revisions`)).json();
     expect(revisions.map((item: { id: string }) => item.id)).toEqual(owner.revision ? [owner.revision] : []);
   }
