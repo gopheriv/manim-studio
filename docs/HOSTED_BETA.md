@@ -43,6 +43,8 @@ Hosted mode uses invite-only accounts. The operator creates each account with th
    systemctl start manim-studio-monitor.service && journalctl -u manim-studio-monitor -n 20
    ```
 
+   nginx limits sign-in, invite/reset redemption and signup to 10 attempts a minute per client address (burst 5), answering 429 with `Retry-After`. The API's in-process limit stays as a second layer. If another proxy or load balancer is ever placed in front of nginx, configure `real_ip` first, or every user shares one budget.
+
    Container logs rotate at 10 MB with 5 files kept per service, so request logs with client addresses are bounded on disk.
 
 ## Accounts

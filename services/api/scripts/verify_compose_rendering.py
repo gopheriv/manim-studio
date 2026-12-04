@@ -110,6 +110,23 @@ def wait_for(check, description: str, timeout: int):
     raise TimeoutError(description) from last_error
 
 
+def sign_in_burst(base: str) -> dict:
+    """POST sign-in faster than the ingress allows (10/min, burst 5) and return the first rejection."""
+    from urllib.error import HTTPError
+
+    for _ in range(12):
+        attempt = Request(base + "/api/session/login", data=b'{"username":"probe","password":"probe"}',
+                          headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urlopen(attempt, timeout=20):
+                pass
+        except HTTPError as error:
+            if error.code == 429:
+                return {"status": 429, "retry_after": error.headers.get("Retry-After"),
+                        "detail": json.loads(error.read() or b"{}").get("detail", "")}
+    return {"status": "never limited"}
+
+
 def request(url: str, *, key: str | None = None, binary: bool = False):
     if key is not None:
         url = Request(url, data=json.dumps(SCENE).encode(),
@@ -189,6 +206,9 @@ def main() -> None:
             role = compose("exec", "-T", "api", "python", "-c", DB_ROLE_PROBE, capture=True).splitlines()[-1]
             assert role == "manim_app False True", f"The API must run as the restricted manim_app role: {role}"
             print("The API runs as manim_app, which can use rows but not change the schema.", flush=True)
+            limited = sign_in_burst(base)
+            assert limited["status"] == 429 and limited["retry_after"] == "6" and "sign-in attempts" in limited["detail"], limited
+            print("nginx limits sign-in attempts per client at the ingress.", flush=True)
 
             compose("stop", "redis")
             queued = request(base + "/api/renders", key="compose-redis-restart")
