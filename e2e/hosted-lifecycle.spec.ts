@@ -156,6 +156,8 @@ test('changing the password keeps this session and signs out the other browsers'
 test('sign out everywhere ends every session of the account', async ({ browser }, info) => {
   const [page, other] = [await signedIn(browser, info), await signedIn(browser, info)];
   const dialog = await openAccount(page);
+  // The editor asks for confirmation; Playwright would otherwise dismiss the browser dialog.
+  page.once('dialog', (confirmation) => void confirmation.accept());
   await dialog.getByRole('button', { name: 'Sign out everywhere' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in to Manim Studio' })).toBeVisible({ timeout: 30_000 });
   expect((await other.request.get('/api/projects')).status()).toBe(401);

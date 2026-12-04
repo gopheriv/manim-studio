@@ -167,6 +167,12 @@ class Rehearsal:
         credentials = json.loads((stack.state / "accounts.json").read_text(encoding="utf-8"))["accounts"][key]
         return StagingAccount(stack.origin, credentials["username"], credentials["password"], stack.ssl_context())
 
+    def release_head(self) -> str:
+        """The newest Alembic revision shipped in the release image."""
+        output = run("docker", "run", "--rm", "--network", "none", "--entrypoint", "python", self.args.api_image,
+                     "-m", "alembic", "heads")
+        return output.split()[0]
+
     def phase_premigrate(self) -> dict:
         return self.record("premigrate-backup", self.backup(self.project, self.args.legacy_image, "pre-migration"))
 
@@ -179,7 +185,11 @@ class Rehearsal:
                               web_image=self.args.web_image, postgres_password=password)
         launch(stack, ["a", "b"])
         revision = psql(self.project, "SELECT version_num FROM alembic_version;")
-        assert revision == MIGRATION, revision
+        head = self.release_head()
+        assert revision == head, f"Upgrade stopped at {revision}, not the release head {head}"
+        # The ownership schema from 20261125_0006 is in place whatever later migrations add.
+        assert psql(self.project, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'projects' "
+                                  "AND column_name = 'owner_id';") == "1", f"{MIGRATION} is not applied"
         owners = psql(self.project, "SELECT count(*) FROM projects WHERE owner_id IS NOT NULL;")
         assert owners == "0", "Migration assigned owners without an operator decision"
         a, b = self.account(stack, "a"), self.account(stack, "b")
@@ -262,6 +272,7 @@ class Rehearsal:
         """Exercise the schema downgrade on the disposable migrated copy after its backup."""
         stack = Stack(self.work / "upgrade-state")
         before = table_counts(self.project)
+        start = psql(self.project, "SELECT version_num FROM alembic_version;")
         stack.compose("run", "--rm", "--no-deps", "migrate", "python", "-m", "alembic", "downgrade", PREVIOUS_REVISION,
                       capture=False, timeout=300)
         revision = psql(self.project, "SELECT version_num FROM alembic_version;")
@@ -272,7 +283,8 @@ class Rehearsal:
         assert all(after[table] == before[table] for table in after), (before, after)
         stack.compose("down", "--remove-orphans", capture=False, check=False)
         stop_broker(stack)
-        return self.record("downgrade", {"from": MIGRATION, "to": revision, "rowsBefore": before, "rowsAfter": after})
+        return self.record("downgrade", {"from": start, "to": revision, "through": MIGRATION, "rowsBefore": before,
+                                         "rowsAfter": after})
 
     def phase_restore(self) -> dict:
         backup = Path(self.load("backup")["restorePath"])
