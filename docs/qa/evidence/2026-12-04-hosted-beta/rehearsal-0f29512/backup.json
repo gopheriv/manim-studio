@@ -1,0 +1,45 @@
+{
+  "path": "/srv/m2m/rehearsal/backups/hosted",
+  "createdAt": "2026-12-04T12:05:42Z",
+  "composeProject": "m2m-rehearsal",
+  "image": "sha256:499dd9c5f74b2c568916cfdd85fc0735fdcc71faaa4ae527b45109d44ce2c534",
+  "alembicRevision": "20261125_0006",
+  "tables": {
+    "accounts": 2,
+    "projects": 4,
+    "project_revisions": 0,
+    "render_jobs": 2,
+    "proposal_runs": 0,
+    "saved_components": 1
+  },
+  "artifactFiles": 29,
+  "files": {
+    "postgres.dump": {
+      "sha256": "5d63989411672ed1fb50c76d9c29c496f9dbdb1991e07ed59fa71c98f9e99a4f",
+      "bytes": 28441
+    },
+    "artifacts.tar": {
+      "sha256": "d2f1c3cb7ada8e7589cea063a43faebaef32f97bb84030c5ea06a3c428b7d26d",
+      "bytes": 81920
+    },
+    "artifacts.sha256.json": {
+      "sha256": "9f2c5208947636a1dffbb396ee2b9d1e0d302ce652295b0304c461488c113071",
+      "bytes": 4431
+    }
+  },
+  "excluded": {
+    "redis": "render queue drained before the backup",
+    "qdrant": "derived retrieval index; rebuild with POST /api/ai/reindex"
+  },
+  "seconds": 4.8,
+  "snapshot": {
+    "a": {
+      "projects": 3,
+      "renders": 1
+    },
+    "b": {
+      "projects": 1,
+      "renders": 1
+    }
+  }
+}

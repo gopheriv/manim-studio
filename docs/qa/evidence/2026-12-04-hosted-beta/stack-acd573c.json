@@ -1,0 +1,38 @@
+{
+  "project": "m2m-relcheck",
+  "origin": "https://localhost:8453",
+  "port": 8453,
+  "source": "/srv/m2m/work",
+  "ai": "fixture",
+  "storageBytes": 67108864,
+  "queuedRenders": 4,
+  "apiImage": "manim-studio-render:relcheck-acd573c",
+  "apiImageId": "sha256:f916de3f0b3f73390fb3e556aa2b3ff6fdecd9c20323f7fdc2594960e118d8d2",
+  "webImage": "manim-studio-web:relcheck-acd573c",
+  "webImageId": "sha256:6dfe3a190b390f7614d8b3bb917cdac338efca1761f4ea4acdb49929f0dcf9eb",
+  "host": {
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "os": "Alpine Linux v3.22",
+    "dockerServer": "28.3.3",
+    "compose": "5.8.0",
+    "cgroupVersion": "2",
+    "cgroupDriver": "cgroupfs",
+    "cpus": 8,
+    "memoryBytes": 3991113728,
+    "warnings": [
+      "WARNING: No swap limit support"
+    ]
+  },
+  "aiFixtureImage": "node@sha256:8ea2348b068a9544dae7317b4f3aafcdc032df1647bb7d768a05a5cad1a7683f",
+  "published": {
+    "web": [
+      "127.0.0.1:8453->8443"
+    ]
+  },
+  "startSeconds": 56.9,
+  "health": {
+    "databaseReady": true,
+    "manimCE": "0.21.0",
+    "ffmpeg": true
+  }
+}

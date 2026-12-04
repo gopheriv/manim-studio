@@ -1,0 +1,65 @@
+{
+  "image": "sha256:499dd9c5f74b2c568916cfdd85fc0735fdcc71faaa4ae527b45109d44ce2c534",
+  "kernel": "6.6.87.2-microsoft-standard-WSL2",
+  "cgroupVersion": "2",
+  "cgroupDriver": "cgroupfs",
+  "dockerWarnings": [
+    "WARNING: No swap limit support"
+  ],
+  "checks": {
+    "cgroup_files": {
+      "status": "passed",
+      "memory.max": "2147483648",
+      "memory.swap.max": "max",
+      "pids.max": "96",
+      "cpu.max": "200000 100000"
+    },
+    "memory_limit_enforced": {
+      "status": "gap",
+      "exitCode": 0,
+      "oomKilled": false,
+      "lastAllocatedMiB": 2560,
+      "seconds": 22.9,
+      "unboundedState": {
+        "memoryCurrent": "2147274752",
+        "swapCurrent": "551419904",
+        "events": "low 0\nhigh 0\nmax 2534\noom 0\noom_kill 0\noom_group_kill 0"
+      }
+    },
+    "pids_limit_enforced": {
+      "status": "passed",
+      "children": 95,
+      "error": "Resource temporarily unavailable"
+    },
+    "cpu_limit_enforced": {
+      "status": "passed",
+      "cpus": 2.01,
+      "busyProcesses": 4
+    },
+    "file_size_limit_enforced": {
+      "status": "passed",
+      "written": 251658240,
+      "error": "File too large"
+    },
+    "isolation": {
+      "status": "passed",
+      "network": "Network is unreachable",
+      "interfaces": [
+        "lo"
+      ],
+      "rootfs": "Read-only file system",
+      "uid": 10001,
+      "capEff": "0000000000000000",
+      "noNewPrivs": "1"
+    },
+    "probe_cleanup": {
+      "status": "passed",
+      "leftovers": []
+    }
+  },
+  "gaps": [
+    "memory.swap.max is 'max': memory plus swap is not bounded on this host.",
+    "A 2.5 GiB allocation completed by swapping: {\"exitCode\": 0, \"oomKilled\": false, \"lastAllocatedMiB\": 2560, \"seconds\": 22.9, \"unboundedState\": {\"memoryCurrent\": \"2147274752\", \"swapCurrent\": \"551419904\", \"events\": \"low 0\\nhigh 0\\nmax 2534\\noom 0\\noom_kill 0\\noom_group_kill 0\"}}"
+  ],
+  "status": "passed-with-gaps"
+}

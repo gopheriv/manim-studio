@@ -1,0 +1,14 @@
+{
+  "tables": {
+    "projects": 2,
+    "project_revisions": 0,
+    "render_jobs": 1,
+    "proposal_runs": 0,
+    "saved_components": 1
+  },
+  "artifactFiles": 18,
+  "alembicRevision": "20261112_0005",
+  "projectsListed": 3,
+  "legacyMp4Sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e",
+  "seconds": 36.7
+}

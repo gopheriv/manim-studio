@@ -1,0 +1,20 @@
+{
+  "legacyImage": "manim-studio-render:legacy-c9d3f08",
+  "legacyImageId": "sha256:19b44bca90463af7f132cd5e4442d451ded47595eb777421f62a7f5254231647",
+  "projects": [
+    "b67745f1-8b7c-46bf-9aa7-4743045b1f69",
+    "7e6d2985-f467-4198-9552-3413a099219d"
+  ],
+  "jsonProject": "24021e27-afce-43e3-ac7b-46ed2fa4122a",
+  "asset": {
+    "project": "b67745f1-8b7c-46bf-9aa7-4743045b1f69",
+    "id": "67812434-9dae-4bb3-9aac-d25046c8fe68",
+    "sha256": "4251d1ef25af2edf08d24064cb586d6c4781fa17c72b98533ea2ab3886167ca2"
+  },
+  "template": "187c7e97-d7c6-4cf6-9b65-7e1735667b22",
+  "render": {
+    "id": "c0544919-ed55-4ad7-b86f-1b5ff225a530",
+    "project": "b67745f1-8b7c-46bf-9aa7-4743045b1f69",
+    "sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e"
+  }
+}

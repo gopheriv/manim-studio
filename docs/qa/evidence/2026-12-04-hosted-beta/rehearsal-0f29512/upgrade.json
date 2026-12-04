@@ -1,0 +1,22 @@
+{
+  "alembicRevision": "20261125_0006",
+  "apiImageId": "sha256:499dd9c5f74b2c568916cfdd85fc0735fdcc71faaa4ae527b45109d44ce2c534",
+  "webImageId": "sha256:9751e616461655ab1106a66cad493b135bcb4ba7e9381180e07d7540891d839c",
+  "assignedToA": {
+    "project_revisions": 0,
+    "render_jobs": 1,
+    "projects": 3,
+    "saved_components": 1,
+    "proposal_runs": 0
+  },
+  "secondAssignmentToB": {
+    "project_revisions": 0,
+    "render_jobs": 0,
+    "projects": 0,
+    "saved_components": 0,
+    "proposal_runs": 0
+  },
+  "legacyMp4Sha256": "59fe81f585760ff75b09d2439b2288549cae1c50e6a470d41e106af1343d8f7e",
+  "visibleToA": 3,
+  "visibleToB": 0
+}

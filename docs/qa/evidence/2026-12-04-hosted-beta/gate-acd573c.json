@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "errors": [],
+  "gaps": [
+    "Killed attempts left 2 scratch directories (1176 bytes) in the data volume: ['/app/data/renders/6eeaf46c-0873-434d-ac7b-ef9997851abb/media-1', '/app/data/renders/869ccf92-8946-45be-a68e-0bd8bd51d6f2/media-1']",
+    "memory.swap.max is 'max': memory plus swap is not bounded on this host.",
+    "A 2.5 GiB allocation completed by swapping: {\"exitCode\": 0, \"oomKilled\": false, \"lastAllocatedMiB\": 2560, \"seconds\": 34.2, \"unboundedState\": {\"memoryCurrent\": \"2147467264\", \"swapCurrent\": \"551440384\", \"events\": \"low 0\\nhigh 0\\nmax 2525\\noom 0\\noom_kill 0\\noom_group_kill 0\"}}"
+  ]
+}
