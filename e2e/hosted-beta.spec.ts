@@ -282,6 +282,23 @@ test('each account is denied the other account\'s records even with exact IDs', 
     ];
     for (const [label, send] of writes) await expectDenied(await send(), label, secret);
 
+    // Nested references: IDs inside a request body that name the other account's records.
+    const patch = { schema_version: 'm2m.patch.v1', base_revision: '0'.repeat(64), operations: [], reason: 'intrusion' };
+    await expectDenied(await request.post('/api/graph-patches/apply', { headers,
+      data: { ...graph, projectId: project.id, sceneId: project.activeSceneId, patch } }),
+    'POST /api/graph-patches/apply for the other scene', secret);
+    const ownProject = (owner === a ? b : a).project;
+    const borrowedRun = await request.post('/api/renders', { headers, data: { graph: ownProject.graph,
+      timeline: ownProject.timeline, scene: ownProject.scene, projectId: ownProject.id, sceneId: ownProject.activeSceneId,
+      approvedRunId: owner.run!.split('/').pop() } });
+    expect([404, 409], 'an export cannot claim the other account\'s approved AI run').toContain(borrowedRun.status());
+    expect(await borrowedRun.text()).not.toContain(secret);
+    // The shared search index never holds account templates, so a search cannot surface them.
+    const templateName = `${project.name} template`;
+    const search = await request.post('/api/ai/search-components', { headers, data: { query: templateName, limit: 30 } });
+    expect(search.status()).toBe(200);
+    expect(await search.text(), 'search returns no private template').not.toContain(owner.template!.split('/').pop()!);
+
     // Copying the owner's asset record into the intruder's own project must not expose or delete its bytes.
     const own = owner === a ? b : a;
     const original = await (await request.get(`/api/projects/${own.project.id}`)).json();
