@@ -31,6 +31,10 @@ export function useStudioQueriesRenders(ids: string[]) {
   })) });
 }
 
+export function useStudioQueryAccountStorage() {
+  return useQueryWrapper(['account-storage'], api.accountStorage, 5_000);
+}
+
 export function useStudioQueryRenderHistory(projectId: string | undefined) {
   return useQueryWrapper(['render-history', projectId], () => api.renders(projectId!), 2_500, Boolean(projectId));
 }

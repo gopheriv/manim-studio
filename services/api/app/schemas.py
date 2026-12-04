@@ -310,6 +310,25 @@ class RenderJobResponse(StrictModel):
     budget_deadline: datetime | None = Field(default=None, alias="budgetDeadline")
 
 
+class StoredRender(StrictModel):
+    id: str
+    project_id: str | None = Field(default=None, alias="projectId")
+    project_name: str | None = Field(default=None, alias="projectName")
+    scene_name: str | None = Field(default=None, alias="sceneName")
+    quality: str
+    created_at: datetime = Field(alias="createdAt")
+    size_bytes: int = Field(alias="sizeBytes", ge=0)
+    artifact_url: str = Field(alias="artifactUrl")
+
+
+class AccountStorage(StrictModel):
+    used_bytes: int = Field(alias="usedBytes", ge=0)
+    asset_bytes: int = Field(alias="assetBytes", ge=0)
+    render_bytes: int = Field(alias="renderBytes", ge=0)
+    limit_bytes: int | None = Field(default=None, alias="limitBytes", ge=1)
+    renders: list[StoredRender] = Field(default_factory=list)
+
+
 class SearchRequest(StrictModel):
     query: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=8, ge=1, le=30)

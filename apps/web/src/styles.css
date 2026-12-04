@@ -697,3 +697,27 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .twin-summary header small { flex: 1; color: #7d8f9e; }
 .twin-summary ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 90px; overflow: auto; }
 .twin-summary .text-button { text-align: left; }
+
+/* While an example opens, cover the workspace and dock so nothing edits the project being replaced. */
+.workspace-busy { position: absolute; grid-row: 2 / 4; grid-column: 1; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; gap: 9px; border-radius: 10px; background: #05090db8; backdrop-filter: blur(2px); color: #b6c4cf; font-size: 12px; cursor: progress; }
+
+/* Account storage in the History tab: what counts against the quota and how to free it. */
+.storage-panel { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 16px; border-bottom: 1px solid #243647; }
+.storage-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; color: #a4b1bf; font-size: 10px; }
+.storage-summary strong { color: #c4d0d8; }
+.storage-summary small { color: #718294; }
+.storage-meter { flex: 0 1 180px; height: 6px; overflow: hidden; border-radius: 3px; background: #1d2934; }
+.storage-meter span { display: block; height: 100%; background: #42b9a3; }
+.storage-nearly-full .storage-meter span { background: #e0b25a; }
+.storage-full .storage-meter span { background: #ef7b70; }
+.storage-warning { margin: 0; color: #f0c27a; font-size: 10px; }
+.storage-full .storage-warning { color: #f2a197; }
+.storage-renders summary { cursor: pointer; color: #a4b1bf; font-size: 10px; }
+.storage-renders ul { max-height: 112px; margin: 6px 0 0; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; scrollbar-color: #2a3744 transparent; }
+.storage-renders li { display: flex; align-items: center; gap: 10px; padding: 4px 0; border-top: 1px solid #1d2934; }
+.storage-render-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.storage-render-copy strong { overflow: hidden; color: #c4d0d8; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.storage-render-copy small { color: #718294; font-size: 8px; }
+.history-tab { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.history-tab > .render-history-list, .history-tab > .history-empty { flex: 1; min-height: 0; height: auto; }
+.history-tab > .revision-history { flex: 0 1 auto; max-height: 40%; overflow-y: auto; }

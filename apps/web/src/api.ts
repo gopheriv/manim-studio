@@ -1,4 +1,4 @@
-import type { CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
+import type { AccountStorage, CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
 export type BrowserSession = { hosted: boolean; account: { id: string; username: string } | null; csrfToken: string | null };
@@ -120,6 +120,8 @@ export const api = {
     }
   },
   renderJob: (jobId: string) => request<RenderJob>(`/api/renders/${jobId}`),
+  deleteRender: (jobId: string) => request<void>(`/api/renders/${jobId}`, { method: 'DELETE' }),
+  accountStorage: () => request<AccountStorage>('/api/account/storage'),
   renderManifest: (jobId: string) => request<{ visualReport?: VisualReport | null }>(`/api/renders/${jobId}/manifest`),
   visionReview: (jobId: string) => request<VisionReviewState>(`/api/renders/${jobId}/vision-review`),
   runVisionReview: (jobId: string, objective: string) => request<VisionReview>(`/api/renders/${jobId}/vision-review`, {

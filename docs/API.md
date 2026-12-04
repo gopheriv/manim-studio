@@ -35,10 +35,12 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 | GET / POST | `/api/projects/{id}/assets` | List asset metadata or upload an asset into configured storage |
 | GET / DELETE | `/api/projects/{id}/assets/{asset_id}` | Download or delete an uploaded project asset |
 | GET | `/api/projects/{id}/renders` | List persisted render history for a project |
+| GET | `/api/account/storage` | Storage used against the account quota (`usedBytes`, `assetBytes`, `renderBytes`, `limitBytes`, `null` outside hosted mode) and every stored MP4, including renders of deleted projects and unsaved drafts (`projectId: null`) |
 | POST | `/api/renders` | Validate, compile, and enqueue an asynchronous render |
 | GET | `/api/renders/{id}` | Read render state and artifact/log URLs |
 | GET | `/api/renders/{id}/logs` | Read retained render logs |
 | POST | `/api/renders/{id}/cancel` | Cancel a queued/running render |
+| DELETE | `/api/renders/{id}` | Delete a finished, failed, or cancelled render with its MP4, manifest, and logs to free storage; HTTP 409 while it is queued or running |
 | GET | `/api/renders/{id}/artifacts` | Download verified MP4 output |
 | GET | `/api/renders/{id}/manifest` | Read provenance and video verification for a completed artifact |
 | GET / POST | `/api/renders/{id}/vision-review` | Read or explicitly request an advisory review of sampled export frames |
@@ -47,6 +49,8 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 Invalid graphs return structured validation issues. Render creation returns HTTP 202 for a queued job and HTTP 422 for an invalid graph.
 
 Issues can identify a block and its parameter fields, a connection, or a timeline event and the event it conflicts with. The editor uses these IDs to open the corresponding controls for the current scene revision. A timeline conflict opens both affected tracks and positions the playhead at the start of the overlap.
+
+In hosted mode `POST /api/renders` returns HTTP 429 before queuing when the account's storage is already full, and the message says how to free space. Renders outlive a deleted project; they stay listed by `GET /api/account/storage` with `projectId: null` until deleted.
 
 `POST /api/renders` accepts an optional `Idempotency-Key` header. Use a fresh UUID per intentional render. The server accepts 16 to 128 ASCII letters, digits, or `._~-` characters. Repeating the same validated request with the same key returns HTTP 202 and the original job's current status, including any terminal result. Using the key with a different request returns HTTP 409. Without a key, each valid submission creates a job. Validation failures before job creation leave the key available. To start a new job after a terminal failure or cancellation, use a new key.
 

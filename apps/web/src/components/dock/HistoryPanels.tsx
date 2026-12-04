@@ -1,8 +1,9 @@
-import { AlertCircle, ArrowDownToLine, History as HistoryIcon, LoaderCircle, Terminal } from 'lucide-react';
+import { AlertCircle, ArrowDownToLine, HardDrive, History as HistoryIcon, LoaderCircle, Terminal, Trash2 } from 'lucide-react';
 import { api } from '../../api';
 import { renderStageLabel } from '../../sceneOutputs';
-import type { RenderJob } from '../../types';
+import type { AccountStorage, RenderJob, StoredRender } from '../../types';
 import { useQueryWrapper } from '../../workspace/queries';
+import { formatBytes } from './AssetsPanel';
 
 export function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projectId: string; sceneId: string; updatedAt: string }) {
   const query = useQueryWrapper(['scene-revisions', projectId, sceneId, updatedAt], () => api.sceneRevisions(projectId, sceneId), 15_000, true);
@@ -16,7 +17,9 @@ export function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projec
   </details>;
 }
 
-export function RenderHistoryPanel({ projectId, jobs, loading, failed, selectedJobId, onSelect, onLogs }: { projectId: string | null; jobs: RenderJob[]; loading: boolean; failed: boolean; selectedJobId: string | null; onSelect: (job: RenderJob) => void; onLogs: (job: RenderJob) => void }) {
+const renderInProgress = (job: RenderJob) => job.status === 'queued' || job.status === 'running';
+
+export function RenderHistoryPanel({ projectId, jobs, loading, failed, selectedJobId, deletingJobId, onSelect, onLogs, onDelete }: { projectId: string | null; jobs: RenderJob[]; loading: boolean; failed: boolean; selectedJobId: string | null; deletingJobId: string | null; onSelect: (job: RenderJob) => void; onLogs: (job: RenderJob) => void; onDelete: (job: RenderJob) => void }) {
   if (!projectId) return <div className="history-empty"><HistoryIcon size={18} /><strong>Save this project to keep render history</strong><span>Renders from saved projects remain available when you reopen them.</span></div>;
   if (loading && jobs.length === 0) return <div className="history-empty"><LoaderCircle className="spin" size={17} /><strong>Loading render history</strong></div>;
   if (failed && jobs.length === 0) return <div className="history-empty"><AlertCircle size={17} /><strong>Could not load render history</strong><span>Refresh history to try again.</span></div>;
@@ -26,6 +29,51 @@ export function RenderHistoryPanel({ projectId, jobs, loading, failed, selectedJ
       <span className={`job-chip job-${item.status}`}>{renderStageLabel(item)}</span>
       <span className="render-history-copy"><strong>{new Date(item.createdAt).toLocaleString()}</strong><small>{item.message || (item.artifactUrl ? 'Verified MP4 is ready to preview.' : 'Open logs for render details.')}</small></span>
     </button>
-    <div className="render-history-actions">{item.artifactUrl && <a className="text-button" href={item.artifactUrl} download={`manim-studio-${item.id}.mp4`}><ArrowDownToLine size={12} /> MP4</a>}{item.manifestUrl && <a className="text-button" href={item.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}<button className="text-button" onClick={() => onLogs(item)}><Terminal size={12} /> Logs</button></div>
+    <div className="render-history-actions">{item.artifactUrl && <a className="text-button" href={item.artifactUrl} download={`manim-studio-${item.id}.mp4`}><ArrowDownToLine size={12} /> MP4</a>}{item.manifestUrl && <a className="text-button" href={item.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}<button className="text-button" onClick={() => onLogs(item)}><Terminal size={12} /> Logs</button>
+      {!renderInProgress(item) && <button className="text-button danger-text" onClick={() => onDelete(item)} disabled={deletingJobId === item.id}
+        aria-label={`Delete render from ${new Date(item.createdAt).toLocaleString()}`} title={item.artifactUrl ? 'Delete this MP4 and its logs to free storage' : 'Delete this render and its logs'}>
+        {deletingJobId === item.id ? <LoaderCircle className="spin" size={12} /> : <Trash2 size={12} />} Delete</button>}
+    </div>
   </div>)}</div>;
+}
+
+export function storedRenderLabel(item: StoredRender) {
+  const where = item.projectName ?? 'a deleted project or unsaved draft';
+  // Single-scene projects name their scene after the project; don't repeat it.
+  return item.sceneName && item.sceneName !== item.projectName ? `${where} · ${item.sceneName}` : where;
+}
+
+/** Account-wide storage, including MP4s whose project no longer exists, so people can always free space. */
+export function StoragePanel({ storage, loading, failed, deletingJobId, onDelete }: { storage: AccountStorage | undefined; loading: boolean; failed: boolean; deletingJobId: string | null; onDelete: (item: StoredRender) => void }) {
+  if (!storage) {
+    return <section className="storage-panel" aria-label="Storage"><div className="storage-summary"><HardDrive size={14} />
+      <strong>Storage</strong><span>{loading ? 'Checking storage use…' : failed ? 'Could not load storage use. Refresh history to try again.' : ''}</span></div></section>;
+  }
+  const { usedBytes, limitBytes, renderBytes, assetBytes, renders } = storage;
+  const ratio = limitBytes ? Math.min(1, usedBytes / limitBytes) : 0;
+  const level = ratio >= 1 ? 'full' : ratio >= 0.9 ? 'nearly-full' : 'ok';
+  return <section className={`storage-panel storage-${level}`} aria-label="Storage">
+    <div className="storage-summary">
+      <HardDrive size={14} />
+      <strong>Storage</strong>
+      <span>{formatBytes(usedBytes)}{limitBytes ? ` of ${formatBytes(limitBytes)}` : ''} used</span>
+      {limitBytes && <div className="storage-meter" role="meter" aria-label="Storage used" aria-valuemin={0} aria-valuemax={limitBytes} aria-valuenow={usedBytes}
+        aria-valuetext={`${formatBytes(usedBytes)} of ${formatBytes(limitBytes)}`}><span style={{ width: `${Math.round(ratio * 100)}%` }} /></div>}
+      <small>MP4s {formatBytes(renderBytes)} · uploads {formatBytes(assetBytes)}</small>
+    </div>
+    {level !== 'ok' && <p className="storage-warning" role="alert">{level === 'full'
+      ? 'Storage is full. New renders and uploads are refused until you delete MP4s or uploaded files you no longer need.'
+      : 'Storage is almost full. Delete MP4s you no longer need before your next export.'}</p>}
+    {renders.length > 0 && <details className="storage-renders" open={level !== 'ok'}>
+      <summary>Stored MP4s ({renders.length}) · largest first</summary>
+      <ul>{[...renders].sort((a, b) => b.sizeBytes - a.sizeBytes).map((item) => <li key={item.id}>
+        <span className="storage-render-copy"><strong>{storedRenderLabel(item)}</strong>
+          <small>{new Date(item.createdAt).toLocaleString()} · {item.quality === 'production' ? '1080p' : '480p'} · {formatBytes(item.sizeBytes)}</small></span>
+        <a className="text-button" href={item.artifactUrl} download={`manim-studio-${item.id}.mp4`}><ArrowDownToLine size={12} /> MP4</a>
+        <button className="text-button danger-text" onClick={() => onDelete(item)} disabled={deletingJobId === item.id}
+          aria-label={`Delete MP4 from ${storedRenderLabel(item)}, ${new Date(item.createdAt).toLocaleString()}`}>
+          {deletingJobId === item.id ? <LoaderCircle className="spin" size={12} /> : <Trash2 size={12} />} Delete</button>
+      </li>)}</ul>
+    </details>}
+  </section>;
 }

@@ -512,3 +512,24 @@ export type PipelineRun = {
   failureStatus: number | null;
   modelUsage: { outputCharged: number; outputLimit: number | null; calls: number; reportedInputTokens: number; reportedOutputTokens: number } | null;
 };
+
+/** One stored MP4 that counts against the account's storage; projectId is null for deleted projects and unsaved drafts. */
+export type StoredRender = {
+  id: string;
+  projectId: string | null;
+  projectName: string | null;
+  sceneName: string | null;
+  quality: string;
+  createdAt: string;
+  sizeBytes: number;
+  artifactUrl: string;
+};
+
+export type AccountStorage = {
+  usedBytes: number;
+  assetBytes: number;
+  renderBytes: number;
+  /** Null outside hosted mode, where no quota applies. */
+  limitBytes: number | null;
+  renders: StoredRender[];
+};

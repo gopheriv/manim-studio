@@ -11,6 +11,9 @@ services:
       MANIM_STUDIO_PUBLIC_ORIGIN: ${MANIM_STUDIO_PUBLIC_ORIGIN:?Set the public HTTPS origin}
       MANIM_STUDIO_SANDBOX_SOCKET: /run/manim-studio/sandbox.sock
       MANIM_STUDIO_RATE_LIMITS: ${MANIM_STUDIO_RATE_LIMITS:-login=12/60,render=12/60,ai=20/60}
+      # The API has no published port here; only this stack's containers reach it, and nginx sets
+      # X-Forwarded-For to the real client. Trust it so each user gets their own rate-limit bucket.
+      FORWARDED_ALLOW_IPS: "*"
       MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS: ${MANIM_STUDIO_ACCOUNT_ACTIVE_RENDERS:-1}
       MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS: ${MANIM_STUDIO_ACCOUNT_QUEUED_RENDERS:-4}
       MANIM_STUDIO_ACCOUNT_STORAGE_BYTES: ${MANIM_STUDIO_ACCOUNT_STORAGE_BYTES:-2147483648}
