@@ -259,13 +259,20 @@ def verify_queue_quota(account: StagingAccount, host: Host, limit: int) -> dict:
         admitted = next(index for index, result in enumerate(results) if result[0] == 202)
         replay = submit(keys[admitted])
         assert replay[0] == 202 and json.loads(replay[2])["id"] == jobs[0]
+        for job_id in jobs:
+            assert account.call(f"/api/renders/{job_id}/cancel", {})[0] == 200, "cancel"
+        jobs = []
+        # Cancelled renders no longer count against the queue.
+        again = submit(uuid4().hex)
+        assert again[0] == 202, f"Cancelling did not free the queue: {again[0]} {again[2][:200]}"
+        jobs = [json.loads(again[2])["id"]]
     finally:
         try:
             for job_id in jobs:
                 assert account.call(f"/api/renders/{job_id}/cancel", {})[0] == 200
         finally:
             docker("start", host.worker)
-    return {"accepted": limit, "rejected": 2, "replayReturnedOriginal": True}
+    return {"accepted": limit, "rejected": 2, "replayReturnedOriginal": True, "acceptedAfterCancel": True}
 
 
 def verify_storage_quota(account: StagingAccount, host: Host, project: dict, limit: int) -> dict:
@@ -321,6 +328,20 @@ def verify_publication_quota(account: StagingAccount, host: Host, project: dict,
     assert retried["status"] == "succeeded", retried
     return {"refusedJob": refused["id"], "refusedAt": refused["stage"], "refusal": refused["message"],
             "retry": verified_single_mp4(account, host, retried)}
+
+
+def verify_render_deletion(account: StagingAccount, host: Host, job_id: str) -> dict:
+    """Deleting an MP4 removes its files and returns its bytes to the account's quota."""
+    before = account.get("/api/account/storage")
+    stored = next(item for item in before["renders"] if item["id"] == job_id)
+    status, _, body = account.call(f"/api/renders/{job_id}", method="DELETE")
+    assert status == 204, (status, body[:200])
+    after = account.get("/api/account/storage")
+    assert all(item["id"] != job_id for item in after["renders"]), "The deleted MP4 is still listed"
+    assert before["usedBytes"] - after["usedBytes"] == stored["sizeBytes"], (before["usedBytes"], after["usedBytes"])
+    assert host.python(host.worker, JOB_FILES, job_id)["mp4"] == [], "The deleted MP4 is still in the data volume"
+    assert account.call(f"/api/renders/{job_id}/artifacts")[0] == 404
+    return {"deletedJob": job_id, "reclaimedBytes": stored["sizeBytes"], "usedBytesAfter": after["usedBytes"]}
 
 
 def start_long_render(account: StagingAccount, host: Host) -> tuple[dict, str, str]:
@@ -457,8 +478,11 @@ def main() -> None:
         evidence.run("queued_render_quota", verify_queue_quota, account, host, limits["ACCOUNT_QUEUED_RENDERS"])
         evidence.run("storage_quota_and_interrupted_upload", verify_storage_quota, account, host, project,
                      limits["ACCOUNT_STORAGE_BYTES"])
-        evidence.run("storage_quota_blocks_publication", verify_publication_quota, account, host, project,
-                     limits["ACCOUNT_STORAGE_BYTES"])
+        published = {}
+        evidence.run("storage_quota_blocks_publication", lambda: published.update(verify_publication_quota(
+            account, host, project, limits["ACCOUNT_STORAGE_BYTES"])) or published)
+        evidence.run("render_deletion_reclaims_storage", verify_render_deletion, account, host,
+                     published["retry"]["jobId"])
         evidence.run("pool_interruption_retry", verify_pool_interruption, account, host, args.allow_swap_gap)
         evidence.run("worker_restart_retry", verify_worker_restart, account, host)
         evidence.run("clean_final_state", verify_clean_state, account, host, project)

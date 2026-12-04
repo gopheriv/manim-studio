@@ -9,21 +9,24 @@ on:
     - cron: '0 3 * * *'  # nightly full browser suite
   workflow_dispatch:
     inputs:
-      hosted_release:
-        description: Run the hosted beta release checks (disposable Linux stack and the staging address)
-        type: boolean
-        default: false
+      hosted:
+        description: Hosted beta release checks or the image scan to run. Any choice but none skips the regular jobs.
+        type: choice
+        options: [none, disposable, staging, both, scan, repeat]
+        default: none
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Dispatched hosted, scan and repeat runs get their own group so they do not cancel each other while pending.
+  group: ci-${{ github.ref }}-${{ inputs.hosted || 'regular' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
     name: Lint and typecheck
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,6 +49,7 @@ jobs:
 
   test:
     name: Unit, backend and smoke browser tests
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -101,7 +105,7 @@ jobs:
 
   e2e-full:
     name: Full browser suite
-    if: github.event_name != 'pull_request'
+    if: ${{ github.event_name != 'pull_request' && (!inputs.hosted || inputs.hosted == 'none') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -136,8 +140,52 @@ jobs:
           path: test-results/
           retention-days: 7
 
+  # The timeline editor test (reactive-catalog) failed intermittently on the example-open race. Run it ten times on
+  # request (hosted=repeat) to show the fix holds; no retries, so one failure fails the job.
+  timeline-repeat:
+    name: Timeline editor test, repeated
+    if: ${{ inputs.hosted == 'repeat' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.11.6'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+      - name: Install Manim system dependencies
+        run: bash .github/scripts/install-manim-system-deps.sh
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Install locked Python dependencies
+        working-directory: services/api
+        run: |
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Reactive catalog timeline test, ten times
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: timeline-repeat.json
+        run: npx playwright test e2e/reactive-catalog.spec.ts --repeat-each=10 --retries=0 --reporter=list,json
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: timeline-repeat-evidence
+          path: |
+            timeline-repeat.json
+            test-results/
+          retention-days: 14
+
   compose-render-recovery:
     name: Compose images and render recovery
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -145,11 +193,106 @@ jobs:
       - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py
 
-  # Hosted beta release checks. They run on release tags, nightly and on request, never on pull requests,
-  # so ordinary CI needs no hosted environment. A skipped hosted test or missing configuration fails them.
+  # Vulnerability scan of the built images and the web bundle's DOMPurify. It runs on main, release tags and on
+  # request (hosted=scan), not on pull requests, to save runner minutes. Fixable critical findings fail it; the
+  # full high and critical report is kept as evidence.
+  image-scan:
+    name: Image vulnerability scan and web bundle check
+    if: ${{ github.event_name == 'push' || inputs.hosted == 'scan' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
+      TRIVY_VERSION: v0.77.0
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build the API and web images
+        run: |
+          docker build -q -f Dockerfile.api -t manim-studio-render:scan .
+          docker build -q -f Dockerfile.web -t manim-studio-web:scan .
+          mkdir -p scan-evidence
+          docker image inspect --format '{{.Id}} {{index .RepoTags 0}}' manim-studio-render:scan manim-studio-web:scan \
+            | tee scan-evidence/images.txt
+      - name: The web bundle ships only the pinned DOMPurify
+        run: |
+          container=$(docker create manim-studio-web:scan)
+          docker cp "$container:/usr/share/nginx/html/assets" "$RUNNER_TEMP/web-assets"
+          docker rm "$container" >/dev/null
+          expected=$(node -p "require('./package.json').overrides.dompurify")
+          python3 .github/scripts/check_web_dompurify.py "$RUNNER_TEMP/web-assets" "$expected" | tee scan-evidence/dompurify.txt
+      - name: Report high and critical vulnerabilities in the API image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-render:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: table
+          output: scan-evidence/api-high-critical.txt
+          exit-code: '0'
+      - name: Report high and critical vulnerabilities in the web image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-web:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          format: table
+          output: scan-evidence/web-high-critical.txt
+          exit-code: '0'
+          skip-setup-trivy: true
+      - name: Fail on fixable critical vulnerabilities
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-render:scan
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+      - name: Fail on fixable critical vulnerabilities in the web image
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: manim-studio-web:scan
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          skip-setup-trivy: true
+      - name: Summarize the scan
+        if: always()
+        run: |
+          {
+            echo '### Image scan'
+            echo '```'
+            cat scan-evidence/images.txt scan-evidence/dompurify.txt 2>/dev/null || true
+            echo '```'
+            for report in scan-evidence/*-high-critical.txt; do
+              echo "#### $(basename "$report" .txt)"
+              echo '```'
+              grep -E '^(Total|[a-z0-9._/-]+ \()' "$report" || echo 'no findings'
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: image-scan-evidence
+          path: scan-evidence/
+          retention-days: 30
+
+  # Hosted beta release checks run on release tags and on request (workflow_dispatch with `hosted`), never on
+  # pull requests or the nightly schedule, so ordinary CI needs no hosted environment. A skipped hosted test or
+  # missing configuration fails them. Each check step continues on failure so the gate reports every result.
   hosted-disposable-stack:
     name: Hosted beta on a disposable Linux stack
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'schedule' || inputs.hosted_release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'disposable' || inputs.hosted == 'both' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -179,6 +322,7 @@ jobs:
           sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/stack/accounts.json" "$RUNNER_TEMP/accounts.json"
           sudo install -m 0644 "$RUNNER_TEMP/stack/stack.json" hosted-evidence/stack.json
       - name: Two-account browser suite through the HTTPS ingress
+        continue-on-error: true
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-hosted.json
         run: |
@@ -186,16 +330,40 @@ jobs:
           python3 services/api/scripts/check_hosted_release.py config
           npx playwright test e2e/hosted-beta.spec.ts --reporter=list,json --retries=0
       - name: Render limits enforced by this Linux host
+        continue-on-error: true
         run: |
           sudo python3 services/api/scripts/verify_render_limits.py \
             "$(docker image inspect --format '{{.Id}}' manim-studio-render:release-check)" \
             --evidence hosted-evidence/render-limits.json
       - name: Quotas, interrupted uploads, render interruptions and sandbox cleanup
+        continue-on-error: true
         working-directory: services/api/scripts
         run: |
           sudo python3 verify_hosted_recovery.py https://localhost:8453 m2m-relcheck \
             --accounts "$RUNNER_TEMP/stack/accounts.json" --account quota --ca-file "$RUNNER_TEMP/stack/tls/site.crt" \
             --evidence "$GITHUB_WORKSPACE/hosted-evidence/recovery.json"
+      - name: Wall-clock limit, certificate renewal with a proxy reload, and a render after a Docker restart
+        continue-on-error: true
+        run: |
+          sudo python3 services/api/scripts/verify_host_operations.py --state "$RUNNER_TEMP/stack" \
+            --evidence hosted-evidence/operations.json
+      - name: Encrypted backup to restic and a verified restore of it
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends restic
+          sudo install -d -m 0700 "$RUNNER_TEMP/restic"
+          head -c 48 /dev/urandom | base64 | sudo tee "$RUNNER_TEMP/restic/password" >/dev/null
+          printf 'RESTIC_REPOSITORY=%s\nRESTIC_PASSWORD_FILE=%s\n' "$RUNNER_TEMP/restic/repository" \
+            "$RUNNER_TEMP/restic/password" | sudo tee "$RUNNER_TEMP/restic/backup.env" >/dev/null
+          sudo chmod 0600 "$RUNNER_TEMP/restic/password" "$RUNNER_TEMP/restic/backup.env"
+          backup="sudo python3 services/api/scripts/backup_hosted.py"
+          $backup init --env-file "$RUNNER_TEMP/restic/backup.env"
+          $backup backup --env-file "$RUNNER_TEMP/restic/backup.env" --compose-project m2m-relcheck \
+            --image manim-studio-render:release-check --quiesce --staging "$RUNNER_TEMP/backup-staging" \
+            --status-file hosted-evidence/backup-status.json
+          $backup restore --env-file "$RUNNER_TEMP/restic/backup.env" --to "$RUNNER_TEMP/backup-check"
+          $backup check --env-file "$RUNNER_TEMP/restic/backup.env"
+          sudo test ! -e "$RUNNER_TEMP/backup-staging/"* || { echo "An unencrypted staging copy remained"; exit 1; }
       - name: Stop the hosted stack
         if: always()
         run: sudo python3 services/api/scripts/hosted_stack.py down --state "$RUNNER_TEMP/stack" --volumes
@@ -204,15 +372,23 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS_RELEASE"
           docker build -q -f "$RUNNER_TEMP/previous/Dockerfile.api" -t manim-studio-render:previous "$RUNNER_TEMP/previous"
       - name: Migration, legacy assignment, backup, restore and rollback rehearsal
+        continue-on-error: true
         run: |
           sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" \
             --legacy-source "$RUNNER_TEMP/previous" --legacy-image manim-studio-render:previous \
-            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check
-          sudo cp -r "$RUNNER_TEMP/rehearsal/evidence" hosted-evidence/rehearsal
+            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check \
+            --restic-env "$RUNNER_TEMP/restic/backup.env"
+      - name: Collect the rehearsal evidence
+        if: always()
+        run: |
+          if sudo test -d "$RUNNER_TEMP/rehearsal/evidence"; then sudo cp -r "$RUNNER_TEMP/rehearsal/evidence" hosted-evidence/rehearsal; fi
           sudo chown -R "$(id -u):$(id -g)" hosted-evidence
-          sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/rehearsal/restore-state/accounts.json" \
-            "$RUNNER_TEMP/restored-accounts.json"
+          if sudo test -f "$RUNNER_TEMP/rehearsal/restore-state/accounts.json"; then
+            sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/rehearsal/restore-state/accounts.json" \
+              "$RUNNER_TEMP/restored-accounts.json"
+          fi
       - name: Reopen the restored projects in the browser
+        continue-on-error: true
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: hosted-evidence/playwright-restore.json
           MANIM_STUDIO_E2E_RESTORE_EVIDENCE: hosted-evidence/rehearsal/restore.json
@@ -226,8 +402,10 @@ jobs:
           python3 services/api/scripts/check_hosted_release.py report \
             --playwright hosted-evidence/playwright-hosted.json hosted-evidence/playwright-restore.json \
             --recovery hosted-evidence/recovery.json --limits hosted-evidence/render-limits.json \
+            --operations hosted-evidence/operations.json --backup hosted-evidence/backup-status.json \
             --rehearsal hosted-evidence/rehearsal --scan hosted-evidence test-results \
             --secrets "$RUNNER_TEMP/restored-accounts.json" --summary hosted-evidence/gate.json
+          cat hosted-evidence/gate.json >> "$GITHUB_STEP_SUMMARY"
       - name: Remove rehearsal stacks and credentials
         if: always()
         run: |
@@ -243,7 +421,7 @@ jobs:
 
   hosted-release-gate:
     name: Hosted beta release gate at the staging address
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.hosted_release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'staging' || inputs.hosted == 'both' }}
     # The ingress is private: set MANIM_STUDIO_STAGING_RUNNER to a runner inside that network, for example
     # ["self-hosted", "linux", "manim-staging"]. The job fails while the staging variables or secret are missing.
     runs-on: ${{ fromJSON(vars.MANIM_STUDIO_STAGING_RUNNER || '"ubuntu-24.04"') }}

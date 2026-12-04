@@ -45,7 +45,8 @@ test('restored accounts reopen every restored project and download its verified 
           const expected = evidence.verifiedMp4s.find((item) => item.render === job.id);
           expect(expected, `restored render ${job.id} was verified by the rehearsal`).toBeDefined();
           await page.getByRole('button', { name: 'History', exact: true }).click();
-          const link = page.locator(`a[href="${job.artifactUrl}"]`);
+          // The Storage panel on the same tab links the same MP4; use the render history row.
+          const link = page.locator('.render-history-list').locator(`a[href="${job.artifactUrl}"]`);
           await expect(link).toBeVisible({ timeout: 30_000 });
           const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
           const file = info.outputPath(`${key}-${job.id}.mp4`);

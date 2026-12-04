@@ -35,10 +35,12 @@ REQUIRED_BROWSER_TESTS = {
 RESTORE_BROWSER_TEST = ("hosted-restore.spec.ts",
                         "restored accounts reopen every restored project and download its verified MP4 from History")
 REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_and_interrupted_upload",
-                            "storage_quota_blocks_publication", "pool_interruption_retry", "worker_restart_retry",
+                            "storage_quota_blocks_publication", "render_deletion_reclaims_storage",
+                            "pool_interruption_retry", "worker_restart_retry",
                             "clean_final_state")
 REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_enforced", "cpu_limit_enforced",
                          "file_size_limit_enforced", "isolation", "probe_cleanup")
+REQUIRED_OPERATION_CHECKS = ("wall_clock_limit", "certificate_renewal", "restart_recovery")
 REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup", "downgrade", "restore", "rollback")
 SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -136,6 +138,16 @@ def check_checks(name: str, evidence: dict, required: tuple[str, ...]) -> list[s
     return errors
 
 
+def check_backup_status(status: dict) -> list[str]:
+    """backup_hosted.py's status file: a stored snapshot and no error since."""
+    errors = []
+    if not status.get("lastSuccessAt") or not status.get("snapshot"):
+        errors.append("backup: no successful encrypted snapshot was recorded.")
+    if status.get("lastError"):
+        errors.append(f"backup: the last run failed: {status['lastError']}")
+    return errors
+
+
 def check_rehearsal(directory: Path) -> list[str]:
     errors = [f"rehearsal: phase '{path.stem}' failed." for path in sorted(directory.glob("*.failed.json"))]
     for phase in REQUIRED_REHEARSAL_PHASES:
@@ -173,6 +185,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     report.add_argument("--recovery", type=Path)
     report.add_argument("--limits", type=Path)
     report.add_argument("--rehearsal", type=Path, help="the rehearsal's evidence directory")
+    report.add_argument("--operations", type=Path, help="verify_host_operations.py evidence")
+    report.add_argument("--backup", type=Path, help="backup_hosted.py status file")
     report.add_argument("--final", action="store_true")
     report.add_argument("--scan", type=Path, nargs="*", default=[], help="files or directories that will be uploaded")
     report.add_argument("--secrets", type=Path, nargs="*", default=[],
@@ -187,16 +201,26 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         required = dict(REQUIRED_BROWSER_TESTS)
         if args.rehearsal:
             required[RESTORE_BROWSER_TEST[0]] = (RESTORE_BROWSER_TEST[1],)
-        errors, gaps = check_browser([load(path) for path in args.playwright], required)
-        if args.recovery:
+        missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup]
+                   if path and not path.is_file()]
+        if args.rehearsal and not args.rehearsal.is_dir():
+            missing.append(args.rehearsal)
+        errors = [f"{path} is missing; its checks did not complete." for path in missing]
+        found, gaps = check_browser([load(path) for path in args.playwright if path.is_file()], required)
+        errors += found
+        if args.recovery and args.recovery.is_file():
             recovery = load(args.recovery)
             errors += check_checks("recovery", recovery, REQUIRED_RECOVERY_CHECKS)
             gaps += recovery.get("gaps", [])
-        if args.limits:
+        if args.limits and args.limits.is_file():
             limits = load(args.limits)
             errors += check_checks("render limits", limits, REQUIRED_LIMIT_CHECKS)
             gaps += limits.get("gaps", [])
-        if args.rehearsal:
+        if args.operations and args.operations.is_file():
+            errors += check_checks("host operations", load(args.operations), REQUIRED_OPERATION_CHECKS)
+        if args.backup and args.backup.is_file():
+            errors += check_backup_status(load(args.backup))
+        if args.rehearsal and args.rehearsal.is_dir():
             errors += check_rehearsal(args.rehearsal)
         if args.final and gaps:
             errors += [f"Open gap at the final address: {gap}" for gap in gaps]
@@ -204,8 +228,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         account_files = [*args.secrets] + ([Path(environ["MANIM_STUDIO_E2E_HOSTED_ACCOUNTS"])]
                                            if environ.get("MANIM_STUDIO_E2E_HOSTED_ACCOUNTS") else [])
         for path in account_files:
-            secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
-        errors += scan_for_secrets([*args.playwright, *args.scan], secrets)
+            if path.is_file():
+                secrets += [item.get("password", "") for item in load(path).get("accounts", {}).values()]
+        errors += scan_for_secrets([path for path in [*args.playwright, *args.scan] if path.exists()], secrets)
     for gap in gaps:
         print(f"GAP  {gap}")
     for error in errors:

@@ -1,0 +1,29 @@
+# Render sandbox broker for the hosted overlay. It must run on the Docker host, outside Compose, and come back after
+# a reboot or crash. Install:
+#   install -m 0644 deploy/systemd/manim-studio-broker.service /etc/systemd/system/
+#   install -m 0600 deploy/systemd/broker.env.example /etc/manim-studio/broker.env   # then set the image ID
+#   systemctl daemon-reload && systemctl enable --now manim-studio-broker
+# Set MANIM_STUDIO_SANDBOX_DIR=/run/manim-studio for Compose. Containers restart with Docker (restart: unless-stopped)
+# and see the socket again once the broker recreates it.
+[Unit]
+Description=Manim Studio render sandbox broker
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/manim-studio/broker.env
+# /run is empty after a reboot. The API and workers (group 10001) only need to reach the socket.
+ExecStartPre=/usr/bin/install -d -m 0750 -o root -g 10001 /run/manim-studio
+ExecStartPre=/usr/bin/rm -f /run/manim-studio/sandbox.sock
+ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/app/sandbox_transport.py serve /run/manim-studio/sandbox.sock ${MANIM_STUDIO_RENDER_IMAGE_ID}
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
