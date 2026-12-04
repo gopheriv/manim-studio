@@ -35,12 +35,43 @@ function configuration() {
   return accounts;
 }
 
+/**
+ * Hosted runs keep no traces, so record console errors, page errors, navigations and the editor's toast instead.
+ * The password, 64-digit hex tokens and the session cookie are redacted before anything is attached.
+ */
+function watchEditor(page: Page, account: Account) {
+  const events: string[] = [];
+  const redact = (text: string) => text.split(account.password).join('[password]')
+    .replace(/[0-9a-f]{64}/g, '[hex]').replace(/__Host-manim-studio=[^;\s]+/g, '[cookie]');
+  page.on('console', (message) => {
+    if (message.type() === 'error') events.push(redact(`console: ${message.text()}`));
+  });
+  page.on('pageerror', (error) => events.push(redact(`pageerror: ${error.stack ?? error.message}`)));
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) events.push(`navigated: ${new URL(frame.url()).pathname}`);
+  });
+  return async (label: string) => {
+    const toast = (await page.locator('.toast').allTextContents().catch(() => [])).map(redact).join(' | ');
+    const picker = await page.getByLabel('Load example')
+      .evaluate((element) => (element as HTMLSelectElement).selectedOptions[0]?.textContent ?? null).catch(() => null);
+    await test.info().attach(`${label}-editor-diagnostics.json`, { contentType: 'application/json',
+      body: JSON.stringify({ toast, picker, events }, null, 2) });
+    return toast;
+  };
+}
+
 async function createAndRender(page: Page, account: Account, name: string, output: string): Promise<Owned> {
+  const report = watchEditor(page, account);
   const picker = page.getByLabel('Load example');
   await expect(picker).toBeEnabled();
   await picker.selectOption({ label: 'Geometry · Circle transformation' });
   const projectName = page.getByLabel('Project name');
-  await expect(projectName).toHaveValue('Geometry · Circle transformation (editable copy)');
+  try {
+    await expect(projectName).toHaveValue('Geometry · Circle transformation (editable copy)');
+  } catch (error) {
+    const toast = await report(name.replace(/\W+/g, '-'));
+    throw new Error(`The example copy did not open in the editor (toast: ${toast || 'none'}). ${(error as Error).message}`);
+  }
   await expect(picker).toBeEnabled();
   await projectName.fill(name);
   await expect(projectName).toHaveValue(name);
