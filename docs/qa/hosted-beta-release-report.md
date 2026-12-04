@@ -12,12 +12,12 @@ verification and recovery evidence: the release-checks agent; its raw evidence i
 1. **Staging is not deployed** (BLOCKED, external): no always-on Linux host with a static IP and trusted HTTPS exists
    yet, so the release gate's final-address run (`check_hosted_release.py config --final` plus the hosted specs against the
    real origin) has not run. Every check below ran on disposable Linux stacks in GitHub Actions instead.
-2. **`worker_restart_retry`** (open defect, cause not yet known): after a hard worker-container kill, attempt 2
-   starts a fresh sandbox and renders every frame, then the sandbox reports exit 1 with nothing more in the log. This
+2. **`worker_restart_retry`** (fixed on a disposable stack; must pass on the final candidate): after a hard
+   worker-container kill, attempt 2 rendered every frame and was then OOM-killed at the sandbox's 2 GiB limit. This
    failed in 3 of 3 hosted runs since `d9e57c2` (47365415680, 47366250461, 47375797112). The last of those already had
-   the busy-slot wait from `9ada357`, so a busy broker was not the cause. `605131f` makes the sandbox name a signal,
-   OOM or missing-MP4 cause in the render log, and adds container and kernel OOM events to the evidence. The check
-   must pass on the final candidate.
+   the busy-slot wait from `9ada357`, so a busy broker was not the cause. `605131f` named the OOM kill on 47382030188.
+   The cause is D-20: ManimCE 0.21 queued every 1080p frame for its encoder. With the queue bounded, hosted run
+   47389857783 passed. The retry peaked at 560 MiB and published one MP4.
 
 When both are cleared, invite 5–10 creators with live AI disabled and public signup off. Opening public signup needs the
 additional evidence in [Before public signup](#before-public-signup).
@@ -69,8 +69,9 @@ Each item: evidence → fix → verification. Commits are on `main` unless marke
 | D-15 | One account's queue could keep the worker to itself | Accounts take turns (`7558608`) | `test_render_fairness.py` |
 | D-16 | No bound on logs, previews, failed-job files, exports, temp uploads, sessions or links | Log rotation (#15); daily retention sweep (`c789ee1`) | `test_retention.py` |
 | D-17 | No ceiling on AI spend across accounts | `MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL` under a PostgreSQL advisory lock (`6e276ac`) | Concurrent reservations on PostgreSQL as `manim_app` never overshoot |
-| D-18 | After a worker-container kill, the retried render fails as "ManimCE exited with code 1" (3/3 hosted runs) | `9ada357` added a busy-slot wait (kept: a real broker race), but the failure persisted with it. The retried sandbox renders every frame and then exits 1 with no message. Cause under investigation with the diagnostics in `605131f` | Hosted `worker_restart_retry` on the final candidate PENDING |
+| D-18 | After a worker-container kill, the retried render fails as "ManimCE exited with code 1" (3/3 hosted runs) | `9ada357` added a busy-slot wait (kept: a real broker race), but the failure persisted with it. The retried sandbox renders every frame and then exits 1 with no message. The cause was the sandbox's memory limit: see D-20 | Hosted `worker_restart_retry` PASS on 47389857783 (D-20); final candidate PENDING |
 | D-19 | Web image regression (Alpine nginx swapped in) broke the Compose build | Keep nginx.org's build (`d9e57c2`) | Compose CI green |
+| D-20 | The retried 1080p render after a worker restart was OOM-killed at the sandbox's 2 GiB limit with no MP4 (confirmed by the cgroup's `oom_kill` on 47382030188; 47365415680, 47366250461 and 47375797112 failed the same way before the sandbox named the cause). ManimCE 0.21's serial encoder queues frames without a limit, so a scene that Cairo draws faster than libx264 encodes holds most of its 8 MB frames at once (240 frames at 1080p30 = 2 GiB). | The render wrapper bounds the queue to 64 MB of frames (8 at 1080p), so the renderer waits for the encoder. The sandbox reports its memory peak per phase (rendering, encoding, collecting), the worker logs it as `render_memory`, and the recovery checks require each retry to peak below 1.5 GiB. | Hosted 47389857783 (`f547265`): `worker_restart_retry` PASS, attempt 2, one verified MP4, sandbox peak 560 MiB (rendering 560, encoding 150, collecting 16 MiB), no OOM. `pool_interruption_retry` 560 MiB. `render_memory_profile`: bounded 566 MiB; same scene with ManimCE's unbounded queue 1922 MiB (94% of the limit). `clean_final_state` PASS. Locally on 2 CPUs: 2.43 GiB unbounded vs 1.05 GiB bounded (Windows commit charge), same MP4. `test_render_memory.py`, `test_sandbox_transport.py` |
 
 ### Dependency advisories
 
@@ -120,6 +121,8 @@ the evidence.
 | --- | --- | --- |
 | Full browser suite, unit/backend/smoke, lint (47363934929) | `03d7360` | PASS |
 | Hosted disposable (47365415680) | `d9e57c2` | PASS except `worker_restart_retry` (D-18) |
+| Hosted disposable (47382030188) | `605131f` | PASS except `worker_restart_retry`: OOM at the sandbox's 2 GiB limit (D-20) |
+| Hosted disposable (47389857783) | `f547265` | PASS, including `worker_restart_retry` and `render_memory_profile` (D-20) |
 | Image scan (47365401276) | `d9e57c2` | PASS |
 | Candidate: hosted=none (47369576868), disposable (47369592374), scan (47369609501), timeline ×10 (47369626451) | `902da2b` | PENDING |
 | Release PR CI | `9ada357`+ | PENDING |

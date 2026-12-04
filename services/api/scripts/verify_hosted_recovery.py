@@ -186,6 +186,17 @@ class Host:
                                 timeout=60)
         return [line[-300:] for line in (result.stdout + result.stderr).splitlines() if text in line][-limit:]
 
+    def sandbox_memory(self, job_id: str, attempt: int) -> dict | None:
+        """The worker's render_memory event for one attempt: the sandbox's memory peak per phase, in bytes."""
+        result = subprocess.run(["docker", "logs", "--since", "15m", self.worker], capture_output=True, text=True,
+                                timeout=60)
+        for line in reversed((result.stdout + result.stderr).splitlines()):
+            if '"event":"render_memory"' in line and job_id in line:
+                event = json.loads(line[line.index("{"):])
+                if event.get("job_id") == job_id and event.get("attempt") == attempt:
+                    return {key: value for key, value in event.items() if key not in {"event", "job_id", "attempt"}}
+        return None
+
     def events(self, since: float) -> list[str]:
         """Container deaths, kills and OOM kills since a time, and the kernel's OOM lines, for failure evidence."""
         result = subprocess.run(["docker", "events", "--since", f"{since:.0f}", "--until", f"{time.time():.0f}",
@@ -293,6 +304,20 @@ def verified_single_mp4(account: StagingAccount, host: Host, job: dict) -> dict:
     LEFTOVERS.update(files["attempts"])
     return {"jobId": job["id"], "attempt": job["attempt"], "sha256": manifest["verification"]["sha256"],
             "bytes": len(movie), "leftoverAttemptBytes": sum(files["attempts"].values())}
+
+
+SANDBOX_MEMORY = 2 * 1024 ** 3
+MEMORY_HEADROOM = .75  # A retried render must peak below 1.5 GiB of the sandbox's 2 GiB.
+
+
+def retry_memory(host: Host, job: dict) -> dict:
+    """Where the published attempt peaked in the sandbox (rendering, encoding, collecting) with headroom left."""
+    memory = wait_for(lambda: host.sandbox_memory(job["id"], job["attempt"]),
+                      f"The worker logged no sandbox memory profile for attempt {job['attempt']}", 30)
+    assert memory["limit_bytes"] == SANDBOX_MEMORY and not memory["oom_kills"], f"Sandbox memory: {memory}"
+    assert memory["peak_bytes"] <= MEMORY_HEADROOM * SANDBOX_MEMORY, (
+        f"The retry peaked within {1 - MEMORY_HEADROOM:.0%} of the sandbox memory limit: {memory}")
+    return memory
 
 
 def create_project(account: StagingAccount, name: str) -> dict:
@@ -482,13 +507,14 @@ def verify_pool_interruption(account: StagingAccount, host: Host, allow_swap_gap
     recovery_seconds = round(time.monotonic() - interrupted_at, 1)
     assert recovered["status"] == "succeeded" and recovered["attempt"] == 2, recovered
     published = verified_single_mp4(account, host, recovered)
+    memory = retry_memory(host, recovered)
     replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)
     assert host.render_slots(account.username) == 0, "The interrupted render kept its slot"
     reclaimed, detail = preview(account)
     assert reclaimed == 200, f"Preview did not reclaim the render slot: {reclaimed} {detail}"
     return {"isolation": isolation, "previewWhileBusy": busy, "previewAfter": reclaimed,
-            "recoverySeconds": recovery_seconds, "replay": replay, **published}
+            "recoverySeconds": recovery_seconds, "replay": replay, "memory": memory, **published}
 
 
 def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
@@ -507,7 +533,8 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
         diagnostics = {"job": {key: recovered.get(key) for key in ("status", "attempt", "message")},
                        "logTail": (recovered.get("logTail") or "")[-1500:],
                        "containerEvents": host.events(since), "kernelOomReports": host.oom_reports(since),
-                       "memoryPeaks": host.python(host.worker, MEMORY_PEAKS)}
+                       "memoryPeaks": host.python(host.worker, MEMORY_PEAKS),
+                       "memoryByPhase": host.sandbox_memory(job["id"], recovered["attempt"])}
         broker = subprocess.run(["journalctl", "-u", f"manim-studio-broker-{host.project}", "-n", "40", "--no-pager"],
                                 capture_output=True, text=True, timeout=60)
         socket_dir = subprocess.run(["docker", "exec", host.worker, "ls", "-ln", "/run/manim-studio"],
@@ -519,11 +546,12 @@ def verify_worker_restart(account: StagingAccount, host: Host) -> dict:
                                     "socketDirectory": (socket_dir.stdout or socket_dir.stderr).splitlines(),
                                     "sandboxes": host.sandboxes(all_states=True)}, indent=1), diagnostics)
     published = verified_single_mp4(account, host, recovered)
+    memory = retry_memory(host, recovered)
     replay = verify_replay(account, host, LONG_SCENE, key, job["id"], published=True)
     wait_for(lambda: not host.sandboxes(all_states=True), "Sandbox containers were not removed", 30)
     assert host.render_slots(account.username) == 0, "The restarted render kept its slot"
     return {"orphanSandboxRemovedSeconds": orphan_removed, "recoverySeconds": recovery_seconds, "replay": replay,
-            **published}
+            "memory": memory, **published}
 
 
 def verify_clean_state(account: StagingAccount, host: Host, project: dict) -> dict:

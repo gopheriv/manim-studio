@@ -101,6 +101,20 @@ def _candidate_budget_issue() -> ValidationIssue:
     return ValidationIssue(code="render.budget_exhausted", message=_CANDIDATE_BUDGET_MESSAGE)
 
 
+def _record_sandbox_memory(job_id: str, attempt: int, media_dir: Path) -> None:
+    """Log the render sandbox's memory peak per phase (sandbox_transport.MemoryProfile) next to the attempt, so an
+    operator can see how close a render came to the 2 GiB limit and in which phase."""
+    try:
+        profile = json.loads((media_dir / "render-memory.json").read_bytes())
+        phases = profile["phases"]
+        fields = {f"{phase}_peak_bytes": phases.get(phase) for phase in ("rendering", "encoding", "collecting")}
+        fields.update(limit_bytes=profile["limitBytes"], peak_bytes=profile["peakBytes"], oom_kills=profile["oomKills"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return  # Local renders have no sandbox; an older sandbox image sends no profile.
+    if all(value is None or type(value) is int for value in fields.values()):
+        record_telemetry("render_memory", job_id=job_id, attempt=attempt, **fields)
+
+
 def _runtime_diagnostics(job_dir: Path, log_path: Path) -> list[ValidationIssue]:
     source_map_path = job_dir / "source-map.json"
     if not source_map_path.is_file():
@@ -831,6 +845,7 @@ class RenderManager:
                         pass
                 return_code = process.returncode
                 native_duration_ms = elapsed_ms(native_started)
+                _record_sandbox_memory(job_id, job.attempt, media_dir)
                 if active.cancelled.is_set() or self._cancel_requested(job_id):
                     final_job = self._set_status(job_id, "cancelled", "Render cancelled.")
                     return

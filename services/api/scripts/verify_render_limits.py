@@ -11,9 +11,11 @@ unless --allow-swap-gap is given for a disposable development host.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -81,6 +83,20 @@ elif mode == 'fsize':
         print(json.dumps({'written': written, 'error': error.strerror}))
     else:
         print(json.dumps({'written': written, 'error': None}))
+elif mode == 'upstream-render':
+    # ManimCE's own entry point, without the wrapper's bounded frame queue: the memory the fix saves.
+    import subprocess
+    os.mkdir('/work/media')
+    with open('/work/scene.py', 'w') as stream:
+        stream.write(sys.argv[2])
+    started = time.monotonic()
+    code = subprocess.run([sys.executable, '-m', 'manim', '-qh', '--silent', '--renderer', 'cairo', '--format', 'mp4',
+                           '--media_dir', '/work/media', '--disable_caching', '/work/scene.py', 'GeneratedScene'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    events = dict(line.split() for line in open('/sys/fs/cgroup/memory.events'))
+    peak = read('memory.peak')
+    print(json.dumps({'exitCode': code, 'peakBytes': int(peak) if peak else None, 'oomKills': int(events['oom_kill']),
+                      'seconds': round(time.monotonic() - started, 1)}))
 elif mode == 'isolation':
     try:
         socket.create_connection(('1.1.1.1', 53), timeout=3).close()
@@ -99,17 +115,63 @@ elif mode == 'isolation':
 """
 
 
-def probe(image: str, mode: str, timeout: int = 120) -> tuple[int, str, dict]:
+def probe(image: str, mode: str, timeout: int = 120, *arguments: str) -> tuple[int, str, dict]:
     name = f"manim-limit-probe-{uuid4().hex[:12]}"
     broker = container_command(image, name)
     flags = [flag for flag in broker[:broker.index(image)] if flag not in {"--rm", "--interactive"}]
     try:
-        result = subprocess.run([*flags, image, "-c", PROBE, mode], stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=timeout)
+        result = subprocess.run([*flags, image, "-c", PROBE, mode, *arguments], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, timeout=timeout)
         state = json.loads(subprocess.check_output(["docker", "inspect", "--format", "{{json .State}}", name], text=True))
         return result.returncode, result.stdout.strip(), state
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+
+
+# The recovery checks' long render (verify_hosted_recovery.LONG_SCENE): one dot drawn for 8 s at 1080p and 30 fps.
+# Cairo draws its 240 frames (8 MB each) faster than libx264 encodes them.
+PROFILE_SCENE = """from manim import *
+
+config.frame_rate = 30
+config.pixel_width = 1920
+config.pixel_height = 1080
+
+
+class GeneratedScene(Scene):
+    def construct(self):
+        self.play(Create(Dot()), run_time=8)
+"""
+MEMORY_HEADROOM = .75
+
+
+def render_memory(image: str) -> tuple[bool, dict]:
+    """Render PROFILE_SCENE through the sandbox's own render entry point and report where its memory peaked."""
+    name = f"manim-limit-probe-{uuid4().hex[:12]}"
+    request = json.dumps({"source": PROFILE_SCENE, "quality": "production", "timeout": 300, "labels": None})
+    try:
+        result = subprocess.run(container_command(image, name), input=request.encode() + b"\n", capture_output=True,
+                                timeout=360)
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+    entries = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r|") as archive:
+            for entry in archive:
+                extracted = archive.extractfile(entry)
+                entries[entry.name] = extracted.read() if extracted else b""
+    except tarfile.TarError:
+        pass  # Reported below: no MP4 and no memory profile.
+    memory = json.loads(entries["render-memory.json"]) if "render-memory.json" in entries else None
+    details = {"exitCode": result.returncode, "mp4Bytes": len(entries.get("output.mp4", b"")), "memory": memory}
+    if result.returncode or memory is None:
+        details["logTail"] = (entries.get("render.log", b"") or result.stderr).decode(errors="replace")[-600:]
+    passed = (result.returncode == 0 and details["mp4Bytes"] > 0 and memory is not None and not memory["oomKills"]
+              and memory["limitBytes"] == 2 * 1024 ** 3 and memory["peakBytes"] <= MEMORY_HEADROOM * memory["limitBytes"])
+    code, output, state = probe(image, "upstream-render", 360, PROFILE_SCENE)
+    lines = output.splitlines()
+    details["unboundedControl"] = (json.loads(lines[-1]) if lines and lines[-1].startswith("{")
+                                   else {"exitCode": code, "oomKilled": state["OOMKilled"]})
+    return passed, details
 
 
 def main() -> None:
@@ -174,6 +236,9 @@ def main() -> None:
     _, output, _ = probe(args.image, "fsize")
     fsize = json.loads(output)
     check("file_size_limit_enforced", fsize["error"] is not None and fsize["written"] <= ENTRY_LIMITS["output.mp4"], fsize)
+
+    passed, details = render_memory(args.image)
+    check("render_memory_profile", passed, details)
 
     _, output, _ = probe(args.image, "isolation")
     isolation = json.loads(output)

@@ -17,7 +17,8 @@ from app import sandbox_transport  # noqa: E402
 def finished_render() -> bytes:
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w|") as tar:
-        for name, data in (("render.log", b"rendered\n"), ("output.mp4", b"\x00\x00\x00\x18ftyp" + b"0" * 64)):
+        for name, data in (("render.log", b"rendered\n"), ("output.mp4", b"\x00\x00\x00\x18ftyp" + b"0" * 64),
+                           ("render-memory.json", b'{"peakBytes": 1}')):
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
@@ -51,6 +52,41 @@ def test_a_silent_sandbox_failure_names_its_cause(tmp_path):
     assert sandbox_transport.exit_note(1, 0, events) is None  # ManimCE explains its own errors.
 
 
+def test_the_memory_profile_keeps_the_peak_of_rendering_encoding_and_collecting(tmp_path):
+    cgroup = tmp_path / "cgroup"
+    cgroup.mkdir()
+    (cgroup / "memory.max").write_text("2147483648\n")
+    (cgroup / "memory.events").write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+    marker = tmp_path / "encoding.started"
+
+    def current(value: int) -> None:
+        (cgroup / "memory.current").write_text(f"{value}\n")
+
+    profile = sandbox_transport.MemoryProfile(marker, cgroup, interval=60)  # Sampled by hand below.
+    current(100)
+    profile.start()
+    current(900)
+    profile.sample()
+    current(400)
+    profile.sample()
+    marker.touch()
+    current(600)
+    profile.sample()
+    current(150)
+    profile.collecting()  # The last encoding sample, then collecting.
+    current(120)
+    report = profile.finish()
+    assert report == {"limitBytes": 2147483648, "peakBytes": 900, "oomKills": 0, "sampleMs": 60000,
+                      "phases": {"rendering": 900, "encoding": 600, "collecting": 150}}
+
+    (cgroup / "memory.peak").write_text("950\n")  # The kernel's peak also catches spikes between samples.
+    (cgroup / "memory.max").write_text("max\n")
+    profile = sandbox_transport.MemoryProfile(marker, cgroup, interval=60)
+    profile.start()
+    report = profile.finish()
+    assert (report["peakBytes"], report["limitBytes"], report["phases"]) == (950, None, {"encoding": 120})
+
+
 def test_the_render_log_states_the_sandbox_memory_peak(tmp_path):
     mib = 1024 ** 2
     (tmp_path / "memory.peak").write_text(f"{1900 * mib}\n")
@@ -81,6 +117,7 @@ def test_a_busy_broker_is_waited_out_and_the_render_completes(tmp_path, scene, m
         server.shutdown()
     assert status == 0 and len(calls) == 3
     assert (scene[1] / "output.mp4").is_file()
+    assert (scene[1] / "render-memory.json").read_bytes() == b'{"peakBytes": 1}'
 
 
 def test_a_broker_that_stays_busy_returns_the_busy_code_not_a_manim_failure(tmp_path, scene, monkeypatch):

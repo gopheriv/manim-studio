@@ -49,7 +49,7 @@ REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_a
                             "pool_interruption_retry", "worker_restart_retry",
                             "clean_final_state")
 REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_enforced", "cpu_limit_enforced",
-                         "file_size_limit_enforced", "isolation", "probe_cleanup")
+                         "file_size_limit_enforced", "render_memory_profile", "isolation", "probe_cleanup")
 REQUIRED_OPERATION_CHECKS = ("wall_clock_limit", "certificate_renewal", "restart_recovery")
 REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup", "downgrade", "restore", "rollback")
 SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
