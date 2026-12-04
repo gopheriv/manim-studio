@@ -87,6 +87,17 @@ def test_the_memory_profile_keeps_the_peak_of_rendering_encoding_and_collecting(
     assert (report["peakBytes"], report["limitBytes"], report["phases"]) == (950, None, {"encoding": 120})
 
 
+def test_the_render_log_states_the_sandbox_memory_peak(tmp_path):
+    mib = 1024 ** 2
+    (tmp_path / "memory.peak").write_text(f"{1900 * mib}\n")
+    (tmp_path / "memory.max").write_text(f"{2048 * mib}\n")
+    (tmp_path / "memory.stat").write_text(f"anon {5 * mib}\nfile {300 * mib}\nkernel {40 * mib}\nshmem {700 * mib}\n")
+    assert sandbox_transport.memory_note(tmp_path) == "Sandbox memory peak: 1900 MiB of 2048 MiB."
+    assert sandbox_transport.memory_note(tmp_path, detail=True) == (
+        "Sandbox memory peak: 1900 MiB of 2048 MiB. At exit: anon 5 MiB, shmem 700 MiB, file 300 MiB, kernel 40 MiB.")
+    assert sandbox_transport.memory_note(tmp_path / "missing") is None
+
+
 @pytest.fixture
 def scene(tmp_path):
     (tmp_path / "scene.py").write_text("from manim import *\n")

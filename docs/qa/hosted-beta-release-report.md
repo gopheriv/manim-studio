@@ -12,10 +12,12 @@ verification and recovery evidence: the release-checks agent; its raw evidence i
 1. **Staging is not deployed** (BLOCKED, external): no always-on Linux host with a static IP and trusted HTTPS exists
    yet, so the release gate's final-address run (`check_hosted_release.py config --final` plus the hosted specs against the
    real origin) has not run. Every check below ran on disposable Linux stacks in GitHub Actions instead.
-2. **`worker_restart_retry`** (open defect, fix in review): after a hard worker-container kill, the retried render
-   failed. The busy-slot cause was fixed in `9ada357` (D-18). The remaining cause was the sandbox's 2 GiB memory limit
-   (D-20): ManimCE 0.21 queued every 1080p frame for its encoder. The fix bounds that queue. It must pass on the final
-   candidate.
+2. **`worker_restart_retry`** (fixed on a disposable stack; must pass on the final candidate): after a hard
+   worker-container kill, attempt 2 rendered every frame and was then OOM-killed at the sandbox's 2 GiB limit. This
+   failed in 3 of 3 hosted runs since `d9e57c2` (47365415680, 47366250461, 47375797112). The last of those already had
+   the busy-slot wait from `9ada357`, so a busy broker was not the cause. `605131f` named the OOM kill on 47382030188.
+   The cause is D-20: ManimCE 0.21 queued every 1080p frame for its encoder. With the queue bounded, hosted run
+   47389857783 passed. The retry peaked at 560 MiB and published one MP4.
 
 When both are cleared, invite 5–10 creators with live AI disabled and public signup off. Opening public signup needs the
 additional evidence in [Before public signup](#before-public-signup).
@@ -67,9 +69,9 @@ Each item: evidence → fix → verification. Commits are on `main` unless marke
 | D-15 | One account's queue could keep the worker to itself | Accounts take turns (`7558608`) | `test_render_fairness.py` |
 | D-16 | No bound on logs, previews, failed-job files, exports, temp uploads, sessions or links | Log rotation (#15); daily retention sweep (`c789ee1`) | `test_retention.py` |
 | D-17 | No ceiling on AI spend across accounts | `MANIM_STUDIO_AI_MICROUSD_PER_DAY_TOTAL` under a PostgreSQL advisory lock (`6e276ac`) | Concurrent reservations on PostgreSQL as `manim_app` never overshoot |
-| D-18 | A busy sandbox broker failed renders as "ManimCE exited with code 1" (reproduced 2/2 in `worker_restart_retry`) | Client waits for a free slot up to 2 min, else a clear busy message (`9ada357`, *release PR*) | Transport tests on Linux CI; hosted `worker_restart_retry` on the final candidate PENDING |
+| D-18 | After a worker-container kill, the retried render fails as "ManimCE exited with code 1" (3/3 hosted runs) | `9ada357` added a busy-slot wait (kept: a real broker race), but the failure persisted with it. The retried sandbox renders every frame and then exits 1 with no message. The cause was the sandbox's memory limit: see D-20 | Hosted `worker_restart_retry` PASS on 47389857783 (D-20); final candidate PENDING |
 | D-19 | Web image regression (Alpine nginx swapped in) broke the Compose build | Keep nginx.org's build (`d9e57c2`) | Compose CI green |
-| D-20 | The retried 1080p render after a worker restart was OOM-killed at the sandbox's 2 GiB limit with no MP4 (confirmed by the cgroup's `oom_kill` on 47382030188; 47365415680, 47366250461 and 47375797112 failed the same way before the sandbox named the cause). ManimCE 0.21's serial encoder queues frames without a limit, so a scene that Cairo draws faster than libx264 encodes holds most of its 8 MB frames at once (240 frames at 1080p30 = 2 GiB). | The render wrapper bounds the queue to 64 MB of frames (8 at 1080p), so the renderer waits for the encoder. The sandbox reports its memory peak per phase (rendering, encoding, collecting), the worker logs it as `render_memory`, and the recovery checks require each retry to peak below 1.5 GiB. | Local, 2 CPUs: unbounded 2.43 GiB peak, bounded 1.05 GiB, same MP4. `test_render_memory.py`, `test_sandbox_transport.py`. Hosted `render_memory_profile` and `worker_restart_retry` on the fix PENDING |
+| D-20 | The retried 1080p render after a worker restart was OOM-killed at the sandbox's 2 GiB limit with no MP4 (confirmed by the cgroup's `oom_kill` on 47382030188; 47365415680, 47366250461 and 47375797112 failed the same way before the sandbox named the cause). ManimCE 0.21's serial encoder queues frames without a limit, so a scene that Cairo draws faster than libx264 encodes holds most of its 8 MB frames at once (240 frames at 1080p30 = 2 GiB). | The render wrapper bounds the queue to 64 MB of frames (8 at 1080p), so the renderer waits for the encoder. The sandbox reports its memory peak per phase (rendering, encoding, collecting), the worker logs it as `render_memory`, and the recovery checks require each retry to peak below 1.5 GiB. | Hosted 47389857783 (`f547265`): `worker_restart_retry` PASS, attempt 2, one verified MP4, sandbox peak 560 MiB (rendering 560, encoding 150, collecting 16 MiB), no OOM. `pool_interruption_retry` 560 MiB. `render_memory_profile`: bounded 566 MiB; same scene with ManimCE's unbounded queue 1922 MiB (94% of the limit). `clean_final_state` PASS. Locally on 2 CPUs: 2.43 GiB unbounded vs 1.05 GiB bounded (Windows commit charge), same MP4. `test_render_memory.py`, `test_sandbox_transport.py` |
 
 ### Dependency advisories
 
@@ -79,7 +81,7 @@ Each item: evidence → fix → verification. Commits are on `main` unless marke
 | A-02 | Pillow 12.2.0 → 13.0.0; AnyIO 4.13.0 → 4.14.2; idna 3.13 → 3.21; Soup Sieve 2.8.3 → 4.1.4; urllib3 2.6.3 → 2.8.0 (88 advisories, aliases deduplicated by package) | Fixed (#10) | pip-audit 0; 399 backend tests, renders, MP4 export, full browser suite |
 | A-03 | Web image nginx 1.30.6 (4 critical, 1 high) and Alpine 3.21.3 (78 high/critical) | Fixed: nginx 1.30.8 on Alpine 3.24, upgraded except nginx (`d9e57c2`) | Trivy 0 fixable critical |
 | A-04 | uv binary in the API image (zip crate CVE-2026-115905) | Fixed: uv mounted only at build time | Trivy 0 fixable critical |
-| A-05 | Debian ffmpeg and related (≈13 critical, upstream `fix_deferred`) | Accepted residual risk; scanner gates on fixable only; renders run in the network-less, read-only sandbox | Trivy report |
+| A-05 | Debian ffmpeg and related (≈13 critical, upstream `fix_deferred`); PyAV's bundled FFmpeg | Operator decision 2026-12-04: accepted for the invite-only pilot with option D (per-account preview rate limit `MANIM_STUDIO_ACCOUNT_PREVIEWS_PER_MINUTE`, PyAV upgrade and re-scan every release, new decoder findings block a release). Decoding inside the sandbox (option B) is required before public signup. The API and worker still decode sandbox output outside the sandbox ([review](ffmpeg-outside-sandbox.md)) | Trivy report; `test_preview_limit.py` |
 | A-06 | Dev tooling: cross-spawn 7.0.6 → 7.1.2 (critical), typescript-eslint 8.72.2 → 8.74.0 and minimatch, certifi 2026.4.22 → 2026.10.18 | Fixed (`b739df1`); not shipped | npm audit 0 (all deps); pip-audit dev 0 |
 
 ### Configuration risks
@@ -119,6 +121,8 @@ the evidence.
 | --- | --- | --- |
 | Full browser suite, unit/backend/smoke, lint (47363934929) | `03d7360` | PASS |
 | Hosted disposable (47365415680) | `d9e57c2` | PASS except `worker_restart_retry` (D-18) |
+| Hosted disposable (47382030188) | `605131f` | PASS except `worker_restart_retry`: OOM at the sandbox's 2 GiB limit (D-20) |
+| Hosted disposable (47389857783) | `f547265` | PASS, including `worker_restart_retry` and `render_memory_profile` (D-20) |
 | Image scan (47365401276) | `d9e57c2` | PASS |
 | Candidate: hosted=none (47369576868), disposable (47369592374), scan (47369609501), timeline ×10 (47369626451) | `902da2b` | PENDING |
 | Release PR CI | `9ada357`+ | PENDING |
@@ -162,5 +166,6 @@ database and the matching artifact backup, then start the previous images agains
 
 Keep `MANIM_STUDIO_SELF_SIGNUP` off until all of these exist: email verification for self-service enrollment;
 self-service recovery without an operator; abuse controls for anonymous signup at the ingress; the pilot's privacy
-notice reviewed for the intended audience (including Kazakhstan's personal-data rules if they apply); and a passing
-final-address gate with live AI either disabled or through its own release check (G-05).
+notice reviewed for the intended audience (including Kazakhstan's personal-data rules if they apply); media decoding
+moved into the sandbox (option B in [the FFmpeg review](ffmpeg-outside-sandbox.md), the operator's condition from
+2026-12-04); and a passing final-address gate with live AI either disabled or through its own release check (G-05).
