@@ -115,7 +115,7 @@ Copy `.env.example` to `.env` for local overrides. The API reads:
 - `MANIM_STUDIO_ARTIFACT_STORE` — `local` (default) or `s3`. S3 mode uploads verified MP4 files and streams them from object storage through the API.
 - `MANIM_STUDIO_S3_BUCKET`, `MANIM_STUDIO_S3_ENDPOINT_URL`, `MANIM_STUDIO_S3_REGION`, and `MANIM_STUDIO_S3_PREFIX` — S3 bucket and optional S3-compatible endpoint settings. Set `MANIM_STUDIO_S3_ADDRESSING_STYLE` to `path` for compatible services that need path-style bucket addressing.
 - `MANIM_STUDIO_S3_ACCESS_KEY_ID`, `MANIM_STUDIO_S3_SECRET_ACCESS_KEY`, and `MANIM_STUDIO_S3_SESSION_TOKEN` — optional explicit credentials; otherwise boto3 uses its standard AWS credential chain. Keep credentials server-side. In Compose, the render worker must be able to reach the configured S3 endpoint; its default network is internal-only.
-- `DATABASE_URL` — optional SQLAlchemy connection string. Defaults to SQLite under the data directory; Compose builds a PostgreSQL connection string from `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`.
+- `DATABASE_URL` — optional SQLAlchemy connection string. Defaults to SQLite under the data directory. In Compose the API and render worker connect as the restricted `manim_app` role with `MANIM_STUDIO_DB_APP_PASSWORD`; only the one-shot `migrate` service uses `POSTGRES_USER` and `POSTGRES_PASSWORD`.
 - `MANIM_STUDIO_AUTO_CREATE_SCHEMA` — create SQLite tables from ORM metadata for local development (default `true`). PostgreSQL deployments set it to `false` and apply schema changes with Alembic before starting API and workers.
 - `MANIM_STUDIO_RENDER_QUEUE` — `local` for the in-process development queue or `celery` for distributed worker dispatch.
 - `MANIM_STUDIO_REDIS_URL` — Celery Redis broker URL. Compose supplies `redis://redis:6379/0`.
@@ -142,4 +142,4 @@ To run AI generation locally without an OpenAI account, install Ollama and pull 
 
 The Vite dev server (`npm run dev`) reads `MANIM_STUDIO_API_TARGET` for its `/api` proxy; the production image uses nginx instead. Copy `.env.example` to `.env` for Vite and Docker Compose; add `--env-file .env` when launching Uvicorn to use the same file.
 
-For a PostgreSQL installation outside Compose, set `DATABASE_URL`, set `MANIM_STUDIO_AUTO_CREATE_SCHEMA=false`, and run `uv run alembic upgrade head` from `services/api` before starting the API.
+For a PostgreSQL installation outside Compose, set `MANIM_STUDIO_AUTO_CREATE_SCHEMA=false` and run `uv run python -m app.provision_database` from `services/api` with `DATABASE_URL` pointing at the schema owner and `MANIM_STUDIO_DB_APP_PASSWORD` set. It applies migrations, then creates or repairs a `manim_app` role that can read and write rows but cannot change the schema. Start the API with a `DATABASE_URL` for `manim_app`. The command is idempotent; run it on every deploy and after restoring a backup.

@@ -1,8 +1,16 @@
 # Apply only after the operator has configured TLS and started the host sandbox broker.
 services:
   db:
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a deployment-specific PostgreSQL password}
+  redis:
+    restart: unless-stopped
+  qdrant:
+    restart: unless-stopped
+  migrate:
+    environment:
+      MANIM_STUDIO_DB_APP_PASSWORD: ${MANIM_STUDIO_DB_APP_PASSWORD:?Set a deployment-specific password for the manim_app database role}
   api:
     ports: !reset []
     restart: unless-stopped

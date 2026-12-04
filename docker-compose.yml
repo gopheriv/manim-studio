@@ -1,10 +1,21 @@
+# Every container's log is rotated: at most 5 files of 10 MB each (about 50 MB per service), oldest overwritten.
+# The API access log holds client addresses, so this also bounds how long they are kept.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# The API and render worker connect as manim_app, which can read and write rows but not change the schema.
+# Only the one-shot migrate service holds the owner credentials. Use URL-safe passwords (for example hex).
 x-database-environment: &database-environment
   MANIM_STUDIO_DATA_DIR: /app/data
   MANIM_STUDIO_AUTO_CREATE_SCHEMA: "false"
-  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-manim}:${POSTGRES_PASSWORD:-manim-local-only}@db:5432/${POSTGRES_DB:-manim_studio}
+  DATABASE_URL: postgresql+psycopg://manim_app:${MANIM_STUDIO_DB_APP_PASSWORD:-manim-app-local-only}@db:5432/${POSTGRES_DB:-manim_studio}
 
 services:
   db:
+    logging: *logging
     image: postgres:18.6-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-manim_studio}
@@ -22,6 +33,7 @@ services:
       - studio-internal
 
   redis:
+    logging: *logging
     image: redis:8.2.11-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--save", "60", "1000"]
     volumes:
@@ -36,6 +48,7 @@ services:
       - studio-internal
 
   qdrant:
+    logging: *logging
     image: qdrant/qdrant:v1.20.0
     volumes:
       - qdrant-data:/qdrant/storage
@@ -44,11 +57,17 @@ services:
       - studio-internal
 
   migrate:
+    logging: *logging
     build:
       context: .
       dockerfile: Dockerfile.api
-    command: ["python", "-m", "alembic", "upgrade", "head"]
-    environment: *database-environment
+    # Migrates as the owner, then creates or repairs manim_app's role and grants (idempotent, every deploy).
+    command: ["python", "-m", "app.provision_database"]
+    environment:
+      <<: *database-environment
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-manim}:${POSTGRES_PASSWORD:-manim-local-only}@db:5432/${POSTGRES_DB:-manim_studio}
+      MANIM_STUDIO_DB_APP_ROLE: manim_app
+      MANIM_STUDIO_DB_APP_PASSWORD: ${MANIM_STUDIO_DB_APP_PASSWORD:-manim-app-local-only}
     depends_on:
       db:
         condition: service_healthy
@@ -56,13 +75,15 @@ services:
       - studio-internal
 
   api:
+    logging: *logging
     build:
       context: .
       dockerfile: Dockerfile.api
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      # /api/ready answers 503 while the database is unreachable, so the container reports unhealthy.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -132,6 +153,7 @@ services:
       - studio-egress
 
   render-worker:
+    logging: *logging
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -171,6 +193,7 @@ services:
       - studio-internal
 
   web:
+    logging: *logging
     build:
       context: .
       dockerfile: Dockerfile.web
