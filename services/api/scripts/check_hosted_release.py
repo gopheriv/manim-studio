@@ -35,7 +35,8 @@ REQUIRED_BROWSER_TESTS = {
 RESTORE_BROWSER_TEST = ("hosted-restore.spec.ts",
                         "restored accounts reopen every restored project and download its verified MP4 from History")
 REQUIRED_RECOVERY_CHECKS = ("preflight", "queued_render_quota", "storage_quota_and_interrupted_upload",
-                            "storage_quota_blocks_publication", "pool_interruption_retry", "worker_restart_retry",
+                            "storage_quota_blocks_publication", "render_deletion_reclaims_storage",
+                            "pool_interruption_retry", "worker_restart_retry",
                             "clean_final_state")
 REQUIRED_LIMIT_CHECKS = ("cgroup_files", "memory_limit_enforced", "pids_limit_enforced", "cpu_limit_enforced",
                          "file_size_limit_enforced", "isolation", "probe_cleanup")
