@@ -98,4 +98,5 @@ createServer(async (request, response) => {
   } catch (error) {
     response.writeHead(422).end(JSON.stringify({ error: { message: error.message } }));
   }
-}).listen(Number(process.argv[2]), '127.0.0.1');
+// A disposable hosted stack runs this fixture in its own container on the private Compose network.
+}).listen(Number(process.argv[2]), process.argv[3] ?? '127.0.0.1');
