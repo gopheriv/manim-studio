@@ -23,7 +23,7 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
   const addConnectedNode = useStudio((state) => state.addConnectedNode);
   const [connectMenu, setConnectMenu] = useState<{ pending: PendingLink; left: number; top: number; position: { x: number; y: number } } | null>(null);
   const { fitView, screenToFlowPosition } = useReactFlow();
-  // The minimap shrinks, then hides, as the canvas gets smaller, so in a small window it does not cover the graph.
+  // The minimap hides when the canvas is small, so in a small window it does not cover the graph.
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
