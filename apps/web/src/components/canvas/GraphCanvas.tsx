@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, useReactFlow, type Connection, type EdgeChange, type FinalConnectionState, type NodeChange } from '@xyflow/react';
 import { Plus } from 'lucide-react';
 import StudioNodeView from './StudioNodeView';
@@ -6,9 +6,7 @@ import { useStudio } from '../../store';
 import type { ComponentDefinition, StudioEdge, StudioNode } from '../../types';
 import { animationGroupOwners, isAnimationGroupInput, isPortConnectionCompatible } from '../../connectionValidation';
 import { accentColor } from '../../blockVisuals';
-
-// Fit view keeps blocks clear of the minimap (bottom right) and the zoom controls (bottom left).
-const FIT_VIEW = { padding: { top: '32px', left: '64px', bottom: '32px', right: '232px' } } as const;
+import { fitViewOptions, minimapSize } from '../../canvasLayout';
 import { isNearAnyBlock, pendingLinkFor, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
 import { ConnectMenu } from './ConnectMenu';
 
@@ -25,11 +23,29 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
   const addConnectedNode = useStudio((state) => state.addConnectedNode);
   const [connectMenu, setConnectMenu] = useState<{ pending: PendingLink; left: number; top: number; position: { x: number; y: number } } | null>(null);
   const { fitView, screenToFlowPosition } = useReactFlow();
+  // The minimap shrinks, then hides, as the canvas gets smaller, so in a small window it does not cover the graph.
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const measure = () => {
+      const { width, height } = canvas.getBoundingClientRect();
+      setCanvasSize((current) => current?.width === width && current.height === height ? current : { width, height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [canvasRef]);
+  const minimap = canvasSize ? minimapSize(canvasSize.width, canvasSize.height) : minimapSize(Infinity, Infinity);
+  const fitOptions = useMemo(() => fitViewOptions(minimap), [minimap]);
+  const fitOptionsRef = useRef(fitOptions);
+  useLayoutEffect(() => { fitOptionsRef.current = fitOptions; }, [fitOptions]);
   // Frame each newly loaded graph; otherwise it keeps the previous scene's pan and zoom and can sit off screen.
   const graphLoads = useStudio((state) => state.graphLoads);
   useEffect(() => {
     if (graphLoads <= 1) return;
-    const frame = window.requestAnimationFrame(() => void fitView(FIT_VIEW));
+    const frame = window.requestAnimationFrame(() => void fitView(fitOptionsRef.current));
     return () => window.cancelAnimationFrame(frame);
   }, [fitView, graphLoads]);
 
@@ -109,12 +125,12 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
     <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onDelete={onDelete}
       onConnect={connect} onConnectEnd={onConnectEnd} isValidConnection={isValidConnection} onNodeDragStart={beginHistory} onNodeClick={(_, node) => onSelect(node.id)}
       onPaneClick={() => onSelect(null)} onSelectionChange={({ nodes: selected }) => onSelect(selected[0]?.id ?? null)}
-      fitView fitViewOptions={FIT_VIEW} minZoom={0.2} maxZoom={1.7} deleteKeyCode={['Backspace', 'Delete']}
+      fitView fitViewOptions={fitOptions} minZoom={0.2} maxZoom={1.7} deleteKeyCode={['Backspace', 'Delete']}
       defaultEdgeOptions={{ type: 'smoothstep', animated: true }} connectionLineStyle={{ stroke: '#63d6c7', strokeWidth: 2 }}>
       <Background variant={BackgroundVariant.Dots} color="#293441" gap={19} size={1.2} />
-      <MiniMap pannable zoomable nodeColor={(node) => accentColor((node as StudioNode).data.category)} maskColor="rgba(9, 13, 20, 0.78)" />
+      {minimap && <MiniMap pannable zoomable style={minimap} nodeColor={(node) => accentColor((node as StudioNode).data.category)} maskColor="rgba(9, 13, 20, 0.78)" />}
       {/* The Fit view button needs the same padding; without it React Flow uses an even 10 %. */}
-      <Controls position="bottom-left" showInteractive={false} fitViewOptions={FIT_VIEW} />
+      <Controls position="bottom-left" showInteractive={false} fitViewOptions={fitOptions} />
       {nodes.length === 0 && <div className="canvas-empty"><div className="canvas-empty-mark"><Plus size={18} /></div><strong>Start with a component</strong><span>Drag one from the library or click a block to add it.</span></div>}
     </ReactFlow>
     {connectMenu && <ConnectMenu components={components} pending={connectMenu.pending} left={connectMenu.left} top={connectMenu.top}

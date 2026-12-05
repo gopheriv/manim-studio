@@ -480,14 +480,16 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80: preview, quality, render, his
   await page.getByLabel('Render quality').selectOption('preview');
   await expect.soft(page.locator('.preview-quality')).toContainText('480p preview');
 
-  // F57 + F78: a started render can be cancelled.
+  // F57 + F78: a started render shows its progress in the preview panel, keeps the dock tab, and can be cancelled.
   await page.getByRole('button', { name: 'Render scene' }).click();
-  await expect.soft(dockTab(page, 'Logs')).toHaveClass(/active/);
+  await expect.soft(dockTab(page, 'History')).toHaveClass(/active/);
   const cancel = page.locator('.preview-controls').getByRole('button', { name: 'Cancel' });
   if (await cancel.isVisible({ timeout: 10_000 }).catch(() => false)) {
     await cancel.click();
+    await dockTab(page, 'Logs').click();
     await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('cancelled', { timeout: 30_000 });
   }
+  await dockTab(page, 'Timeline').click();
 
   // F58, F60, F65: a full render plays, downloads and appears in history.
   const renderAgain = await page.getByRole('button', { name: 'Render scene' }).click({ timeout: 20_000 }).then(() => true, () => false);
@@ -500,6 +502,9 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80: preview, quality, render, his
   await expect.soft(page.locator('.preview-stage video')).toBeVisible();
   await expect.soft(page.getByRole('link', { name: 'Download MP4' })).toBeVisible();
   await expect.soft(page.getByRole('link', { name: 'Manifest' })).toBeVisible();
+  // A finished render leaves the dock where it was; the raw console stays one click away.
+  await expect.soft(dockTab(page, 'Timeline')).toHaveClass(/active/);
+  await dockTab(page, 'Logs').click();
   await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('succeeded');
   await dockTab(page, 'Timeline').click();
   await page.getByLabel('Timeline playhead').fill('1.5');

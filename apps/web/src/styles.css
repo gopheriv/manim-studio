@@ -99,6 +99,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .button-compile:hover { background: #1b3439; }
 .button-render { background: #e4ad75; border-color: #efbd87; color: #241b14; box-shadow: 0 2px 11px #d29b6438; }
 .button-render:hover { background: #f0bc84; }
+/* The export quality stays on the Render button at every width, even where its text label is hidden. */
+.render-quality-tag { padding: 1px 4px; border: 1px solid #241b1440; border-radius: 4px; background: #241b1414; font: 600 8px var(--mono); letter-spacing: .2px; }
 .top-separator { width: 1px; height: 22px; background: #293440; margin: 0 2px; }
 .open-control { display: flex; align-items: center; gap: 3px; color: #8291a1; position: relative; padding: 0 5px; height: 30px; }
 .open-control select { width: 48px; appearance: none; border: 0; outline: 0; background: transparent; color: #aab6c3; font-size: 10px; cursor: pointer; }
@@ -298,14 +300,17 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 @keyframes spin { to { transform: rotate(360deg); } }
 .preview-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 11px; color: #b9e6df; font: 11px var(--sans); }
 .preview-progress small { color: #a0afbb; font-size: 10px; }
+.preview-progress .progress-elapsed { color: #a0afbb; font: 10px var(--mono); }
+/* The warm-up note sits on its own line under the stage and timer. */
+.preview-progress .progress-note { flex-basis: 100%; line-height: 1.35; }
 .preview-controls { min-height: 31px; display: flex; justify-content: space-between; align-items: center; padding: 0 11px; color: #6d7c8c; font: 8px var(--mono); }
 .preview-controls > span, .preview-controls > div { display: flex; align-items: center; gap: 7px; }
 .preview-controls { flex-wrap: wrap; gap: 5px; flex: 0 0 auto; }
 /* The lesson card needs its own space: without this the wrapped controls row slid under it and could not be clicked. */
 .inspector-panel:has(.preview-panel.with-lesson) { grid-template-rows: minmax(250px, .88fr) minmax(140px, 1fr); }
 .preview-controls .preview-frame-error { flex-basis: 100%; color: #f18d88; font: 9px var(--sans); }
-.visual-checks-dialog { width: min(560px, calc(100vw - 32px)); max-height: 80vh; margin: auto; padding: 18px; color: #cbd7df; background: #111b25; border: 1px solid #344759; border-radius: 9px; font: 13px var(--sans); }
-.visual-checks-dialog::backdrop { background: #030810bb; }
+/* A non-modal report: fixed below the header (60 px, 52 px in narrow windows) so the header's controls stay clear and usable. */
+.visual-checks-dialog { position: fixed; inset: 72px 0 auto; z-index: 30; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 96px); overflow: auto; margin: 0 auto; padding: 18px; color: #cbd7df; background: #111b25; border: 1px solid #344759; border-radius: 9px; box-shadow: 0 22px 80px #000b; font: 13px var(--sans); }
 .visual-checks-dialog p { color: #a3b6c5; margin: 8px 0; line-height: 1.4; }
 .visual-checks-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .visual-checks-heading h2 { font-size: 17px; margin: 0; }
@@ -331,6 +336,7 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .lesson-card p { margin: 3px 0 5px; color: #8797a7; font: 8px/1.35 var(--sans); }
 .lesson-card code { color: #e6bc88; font: 8px var(--mono); }
 .lesson-card .button { height: 23px; font-size: 8px; }
+.lesson-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .preview-controls select { background: transparent; border: 0; outline: 0; color: #98a8b6; font: 8px var(--mono); max-width: 104px; }
 .stale-output-label { color: #e6bd73; border: 1px solid #705d37; border-radius: 3px; padding: 3px 5px; font: 7px var(--mono); letter-spacing: .35px; }
 .text-button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px; border: 0; background: transparent; color: #7dcebf; font-size: 9px; }
