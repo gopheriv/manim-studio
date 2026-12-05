@@ -196,6 +196,7 @@ test('F03 F04: API offline screen with Retry, and engine status', async ({ page,
   await expect.soft(footer).toContainText(health.manimCE ? `ManimCE ${health.manimCE}` : 'ManimCE offline');
   await expect.soft(footer).toContainText(health.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing');
   await expect.soft(footer).toContainText(health.latex ? 'LaTeX ready' : 'LaTeX missing');
+  await expect.soft(footer, 'a local editor says the work stays on this computer').toContainText('LOCAL WORKSPACE');
 });
 
 test('F11 F12: export a project and import it back; reject unsupported files clearly', async ({ page }, testInfo) => {
@@ -629,6 +630,8 @@ test('F72 F73 F76: AI search without a model', async ({ page }) => {
     await expect.soft(page.getByRole('button', { name: 'Create animation' })).toBeDisabled();
   }
   if (!health.semanticRetrievalConfigured) await expect.soft(page.getByRole('button', { name: /Build search index/ })).toHaveCount(0);
+  // Locally the knowledge index is yours to refresh; hosted mode hides it (e2e/hosted-lifecycle.spec.ts).
+  await expect.soft(page.getByRole('button', { name: 'Refresh Manim docs' })).toBeVisible();
 });
 
 // --- Pipeline panel states. The API is mocked in the browser so each server state is shown deterministically. ---
