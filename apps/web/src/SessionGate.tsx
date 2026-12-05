@@ -52,8 +52,13 @@ export default function SessionGate() {
       notifyOtherTabs();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not sign in.');
+      // Keep the username and ask only for the password again.
+      const password = form.elements.namedItem('password');
+      if (password instanceof HTMLInputElement) {
+        password.value = '';
+        password.focus();
+      }
     } finally {
-      form.reset();
       setBusy(false);
     }
   }
