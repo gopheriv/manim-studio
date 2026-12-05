@@ -107,7 +107,11 @@ test('an operator invite enrolls a new account through a single-use link', async
   await setPassword(page, password, 'Create my account');
   expect(page.url(), 'the token leaves the address bar').not.toContain(invite.token);
   expect(await redeemAgain(page, invite.token), 'an invite link works once').toBe(400);
-  await signedIn(browser, info);
+  const editor = await signedIn(browser, info);
+  // The editor says whose hosted workspace this is, and offers no control the hosted API refuses.
+  await expect(editor.locator('.app-footer')).toContainText(`HOSTED WORKSPACE · ${username}`);
+  await editor.locator('.dock-tab', { hasText: 'AI Search' }).click();
+  await expect(editor.getByRole('button', { name: /Refresh Manim docs|Build search index/ })).toHaveCount(0);
 });
 
 test('a reset link sets a new password and signs out every session', async ({ browser }, info) => {
@@ -122,6 +126,17 @@ test('a reset link sets a new password and signs out every session', async ({ br
   expect((await earlier.request.get('/api/projects')).status(), 'the reset signs out other sessions').toBe(401);
   expect(await loginStatus(page, previous), 'the old password no longer works').toBe(401);
   expect(await redeemAgain(page, reset.token), 'a reset link works once').toBe(400);
+
+  // A refused sign-in keeps the username and asks only for the password again.
+  const form = await newPage(browser, info);
+  await form.goto('/');
+  await form.getByLabel('Username').fill(username);
+  await form.getByLabel('Password').fill(previous);
+  await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(form.getByRole('alert')).toBeVisible();
+  await expect(form.getByLabel('Username')).toHaveValue(username);
+  await expect(form.getByLabel('Password')).toHaveValue('');
+  await expect(form.getByLabel('Password')).toBeFocused();
 });
 
 test('changing the password keeps this session and signs out the other browsers', async ({ browser }, info) => {
@@ -130,6 +145,12 @@ test('changing the password keeps this session and signs out the other browsers'
   const refused = await page.request.post('/api/account/password', { headers,
     data: { currentPassword: `${password}-wrong`, newPassword: newPassword() } });
   expect(refused.status(), 'a wrong current password is refused').toBe(403);
+  // The dialog takes focus, Escape closes it and focus returns to the Account button.
+  await openAccount(page);
+  await expect(page.getByLabel('Current password')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Account', exact: true })).toBeFocused();
   const dialog = await openAccount(page);
   const next = newPassword();
   await dialog.getByLabel('Current password').fill(password);
