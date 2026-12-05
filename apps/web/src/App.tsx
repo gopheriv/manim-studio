@@ -33,6 +33,7 @@ import { SearchPanel } from './components/dock/SearchPanel';
 import { LogsPanel } from './components/dock/LogsPanel';
 import PipelineRunPanel, { isPipelineActive } from './components/pipeline/PipelineRunPanel';
 import TwinSummary from './components/pipeline/TwinSummary';
+import { exportFormat, formatElapsed, useElapsedSeconds } from './renderStatus';
 
 const DOCK_TABS = ['Timeline', 'History', 'Assets', 'Code', 'AI Search', 'Logs'] as const;
 const EMPTY_SCENES: SceneDocument[] = [];
@@ -57,7 +58,12 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [previewFrame, setPreviewFrame] = useState<{ blob: Blob; time: number; durationMs: number; identity: SceneRevisionIdentity } | null>(null);
   const [previewFrameUrl, setPreviewFrameUrl] = useState<string | null>(null);
-  const [previewFrameLoading, setPreviewFrameLoading] = useState(false);
+  // The still being rendered: its playhead time and when the request started, for the elapsed-time readout.
+  const [previewFrameRequest, setPreviewFrameRequest] = useState<{ time: number; startedAt: number } | null>(null);
+  const previewFrameLoading = previewFrameRequest !== null;
+  const previewFrameElapsed = useElapsedSeconds(previewFrameRequest?.startedAt ?? null);
+  // The first Manim render after the API starts can take minutes; once one finishes here, later ones skip the note.
+  const [manimWarm, setManimWarm] = useState(false);
   const [previewFrameError, setPreviewFrameError] = useState<string | null>(null);
   const previewFrameRequestRef = useRef(0);
   const [openingExample, setOpeningExample] = useState(false);
@@ -99,6 +105,9 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const [category, setCategory] = useState('All');
   const [subcategory, setSubcategory] = useState('All');
   const [sceneOutputs, setSceneOutputs] = useState<Record<string, SceneOutput>>({});
+  // When this tab started the active render, and the quality each render it started was exported at.
+  const [renderClock, setRenderClock] = useState<{ jobId: string; startedAt: number } | null>(null);
+  const [exportQualities, setExportQualities] = useState<Record<string, SceneConfig['quality']>>({});
   const [logs, setLogs] = useState('Render output will appear here.');
   const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
   const [assistantQuery, setAssistantQuery] = useState('');
@@ -206,6 +215,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const compileIssues = currentOutput?.compileIssues ?? EMPTY_ISSUES;
   const job = currentOutput?.job ?? null;
   const renderActive = job?.status === 'queued' || job?.status === 'running';
+  const renderElapsed = useElapsedSeconds(renderActive && renderClock?.jobId === job?.id ? renderClock.startedAt : null);
   const currentGraph = useMemo(() => apiGraph(nodes, edges), [nodes, edges]);
   const currentIdentity = useMemo<SceneRevisionIdentity>(() => {
     const projectId = currentProject?.id ?? activeDraftKeyRef.current ?? 'unsaved';
@@ -215,6 +225,12 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       revision: sceneRevision(projectId, currentSceneId, currentGraph, timeline, scene),
     };
   }, [currentProject?.id, currentSceneId, currentGraph, timeline, scene]);
+  // The same scene exported at the other render quality, as a one-off 1080p export is.
+  const otherQualityIdentity = useMemo<SceneRevisionIdentity>(() => ({
+    ...currentIdentity,
+    revision: sceneRevision(currentIdentity.projectId, currentIdentity.sceneId, currentGraph, timeline,
+      { ...scene, quality: scene.quality === 'production' ? 'preview' : 'production' }),
+  }), [currentIdentity, currentGraph, timeline, scene]);
   const approvedPipeline = pipelineApproval && pipelineApproval.runId === pipelineRun?.id
     && sameSceneRevision(pipelineApproval.identity, currentIdentity)
     ? pipelineApproval : null;
@@ -222,7 +238,9 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     if (pipelineApproval && !sameSceneRevision(pipelineApproval.identity, currentIdentity)) setPipelineApproval(null);
   }, [currentIdentity, pipelineApproval]);
   const compiledStale = Boolean(currentOutput?.compiledIdentity && !sameSceneRevision(currentOutput.compiledIdentity, currentIdentity));
-  const renderStale = Boolean(currentOutput?.renderIdentity && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity));
+  // An export at the other render quality still shows the current scene, so only edits make it stale.
+  const renderStale = Boolean(currentOutput?.renderIdentity && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity)
+    && !sameSceneRevision(currentOutput.renderIdentity, otherQualityIdentity));
   // Node cards show a badge for problems from the last compile, until the scene changes.
   const setNodeIssues = useStudio((state) => state.setNodeIssues);
   useEffect(() => {
@@ -358,13 +376,20 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         if (scope === currentOutputKey) setLogs(result.logs);
       }).catch(() => undefined);
       if (identity.projectId === currentProject?.id) void renderHistoryQuery.refetch();
-      if (data.status === 'succeeded') void refetchStorage();
+      if (data.status === 'succeeded') {
+        void refetchStorage();
+        setManimWarm(true);
+      }
       if (scope === currentOutputKey) {
         setBusy(null);
         // Show the finished video instead of an older still captured at the same playhead.
         if (data.status === 'succeeded') setPreviewFrame(null);
         if (data.status === 'succeeded') setMessage({ kind: 'success', text: 'Render finished. MP4 artifact verified.' });
-        if (data.status === 'failed') setMessage({ kind: 'error', text: data.message ?? 'Render failed.' });
+        // Only a failure opens the raw render console; a finished MP4 speaks for itself in the preview.
+        if (data.status === 'failed') {
+          setMessage({ kind: 'error', text: data.message ?? 'Render failed.' });
+          setDockTab('Logs');
+        }
       }
     });
   }, [renderQueries, activeRenderEntries, updateSceneOutput, currentOutputKey, currentProject?.id, renderHistoryQuery.refetch, refetchStorage]);
@@ -653,10 +678,11 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     const requestId = ++previewFrameRequestRef.current;
     const identity = currentIdentity;
     setPlayheadTime(time);
-    setPreviewFrameLoading(true);
+    setPreviewFrameRequest({ time, startedAt: Date.now() });
     setPreviewFrameError(null);
     try {
       const result = await api.previewFrame(currentGraph, timeline, scene, time);
+      setManimWarm(true);
       if (requestId !== previewFrameRequestRef.current) return;
       const latestSceneId = sceneIdForDraft(latestDraftProjectRef.current, activeDraftKeyRef.current);
       const latestIdentity = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
@@ -676,7 +702,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         }
       }
     } finally {
-      if (requestId === previewFrameRequestRef.current) setPreviewFrameLoading(false);
+      if (requestId === previewFrameRequestRef.current) setPreviewFrameRequest(null);
     }
   }, [currentGraph, currentIdentity, playheadTime, scene, timeline, updateSceneOutput]);
 
@@ -732,7 +758,12 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     }
   }, [focusValidationIssue, renderStale]);
 
-  const render = useCallback(async (approval?: NonNullable<typeof pipelineApproval>) => {
+  /**
+   * Render the current scene to MP4. `quality` exports once at another render quality (a final 1080p MP4) without
+   * changing the scene's own setting, which drafts keep using. An approved AI lesson is always exported as approved.
+   */
+  const render = useCallback(async ({ approval, quality }: { approval?: NonNullable<typeof pipelineApproval>; quality?: SceneConfig['quality'] } = {}) => {
+    const startedAt = Date.now();
     setBusy('render');
     setMessage(null);
     let requestIdentity: SceneRevisionIdentity | null = null;
@@ -762,13 +793,18 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       }
       const sceneName = projectScenes.find((item) => item.id === identity.sceneId)?.name ?? latestDraftProjectRef.current?.name ?? projectNameRef.current;
       if (approval && !sameSceneRevision(identity, captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId))) return;
+      const requestScene = !approval && quality && quality !== state.scene.quality ? { ...state.scene, quality } : state.scene;
+      // The job records the revision of what it rendered, so a one-off export at another quality has its own.
+      const renderIdentity = requestScene === state.scene ? identity
+        : { ...identity, revision: sceneRevision(identity.projectId, identity.sceneId, requestGraph, state.timeline, requestScene) };
       const result = await api.render(approval ? identity.projectId : state.project?.id ?? null,
-        requestGraph, state.timeline, state.scene, identity.sceneId, identity.revision, sceneName, approval?.runId);
-      updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity: identity }));
-      if (sameSceneRevision(identity, currentIdentity)) {
-        setDockTab('Logs');
-        setLogs(`Render ${result.status}: ${result.message ?? 'queued'}\n`);
-      }
+        requestGraph, state.timeline, requestScene, identity.sceneId, renderIdentity.revision, sceneName, approval?.runId);
+      updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity }));
+      setRenderClock({ jobId: result.id, startedAt });
+      // An approved lesson is compiled for a 1080p final export whatever the scene's quality says.
+      setExportQualities((current) => ({ ...current, [result.id]: approval ? 'production' : requestScene.quality }));
+      // Progress shows in the preview panel; the dock stays where the user left it (a failure opens Logs).
+      if (sameSceneRevision(identity, currentIdentity)) setLogs(`Render ${result.status}: ${result.message ?? 'queued'}\n`);
     } catch (error) {
       if (requestIdentity && sameSceneRevision(requestIdentity, currentIdentity)) {
         setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not start render.' });
@@ -1378,7 +1414,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   }, [assistantQuery, compileIssues, requestProposal]);
 
   const canRepairVisualFinding = (finding: VisualFinding) => {
-    if (renderStale || !job?.revision || !finding.boundsPx) return false;
+    // A repair edits the scene that was rendered, so an export at the other render quality cannot be repaired.
+    if (renderStale || !job?.revision || job.revision !== currentIdentity.revision || !finding.boundsPx) return false;
     if (finding.code === 'visual.object_framing') return finding.evidence === 'native_layout';
     if (finding.evidence !== 'native_bounds' && finding.evidence !== 'pixels_and_native_label') return false;
     if (finding.code === 'visual.label_low_contrast' && !finding.backdropColor) return false;
@@ -1546,6 +1583,25 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const saveLabel = !currentProject ? 'Not saved' : dirty ? 'Unsaved' : 'Saved';
   const projectsWithDrafts = new Set(recoverableDrafts.filter((item) => item.projectId && item.dirty && item.key !== activeDraftKeyRef.current).map((item) => item.projectId));
   const savedProjectIds = new Set((projectsQuery.data ?? []).map((item) => item.id));
+  // What Render exports now, and the one-off final export offered while the scene stays at the 480p draft preset.
+  const sceneExport = exportFormat(scene);
+  const finalExport = exportFormat({ ...scene, quality: 'production' });
+  const canExportFinal = scene.quality === 'preview' && !(scene.pixelWidth && scene.pixelHeight);
+  const renderBlocked = busy === 'render' || renderActive;
+  const qualityOf = (jobId: string): SceneConfig['quality'] | undefined => {
+    // This tab knows what it asked for; after a reload the stored-render record has the quality the job used.
+    const quality = exportQualities[jobId] ?? storageQuery.data?.renders.find((item) => item.id === jobId)?.quality;
+    return quality === 'preview' || quality === 'production' ? quality : undefined;
+  };
+  const jobQuality = job ? qualityOf(job.id) : undefined;
+  const jobExport = jobQuality ? exportFormat({ ...scene, quality: jobQuality }) : null;
+  const warmUpNote = 'The first render warms up ManimCE and can take a minute or two. Later renders are faster.';
+  const previewFrameNote = !manimWarm ? warmUpNote
+    : (previewFrameElapsed ?? 0) >= 20 ? 'Still rendering. Longer scenes take more time.' : null;
+  const finalExportButton = <button className="button button-outline compact" onClick={() => void render({ quality: 'production' })} disabled={renderBlocked}
+    title={`Export once at ${finalExport.detail}. Render quality stays at ${sceneExport.label} for drafts.`}>Final MP4 · {finalExport.label}</button>;
+  const lessonExportActions = <div className="lesson-actions"><button className="button button-render compact" onClick={() => void render()} disabled={renderBlocked}>
+    {busy === 'render' ? 'Starting render' : `Render MP4 · ${sceneExport.label}`}</button>{canExportFinal && finalExportButton}</div>;
 
   return (
     <div className="studio-shell">
@@ -1577,7 +1633,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           {sessionControl}
           <span className="top-separator" />
           <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile' || openingExample}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
-          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || openingExample || job?.status === 'queued' || job?.status === 'running'}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span></button>
+          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || openingExample || job?.status === 'queued' || job?.status === 'running'}
+            title={`Render an MP4 at ${sceneExport.label} (${sceneExport.detail}). Change it with Render quality under the preview.`}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span><span className="render-quality-tag">{sceneExport.label}</span></button>
         </div>
       </header>
 
@@ -1659,23 +1716,38 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             </div>
             {job && renderActive && <div className="preview-progress" role="status" aria-label="Render progress">
               <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              <span>{renderStageLabel(job)}</span>
+              <span>{renderStageLabel(job)}{jobExport ? ` · ${jobExport.label}` : ''}</span>
+              {renderElapsed != null && <span className="progress-elapsed" role="timer">{formatElapsed(renderElapsed)}</span>}
               {job.status === 'queued' && job.message && <small>{job.message}</small>}
               {(job.attempt ?? 0) > 1 && <small>Attempt {job.attempt}</small>}
+              {!manimWarm && <small className="progress-note">{warmUpNote}</small>}
+            </div>}
+            {previewFrameRequest && <div className="preview-progress" role="status" aria-label="Frame preview progress">
+              <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              <span>Rendering frame at {previewFrameRequest.time.toFixed(2)}s</span>
+              <span className="progress-elapsed" role="timer">{formatElapsed(previewFrameElapsed ?? 0)}</span>
+              {previewFrameNote && <small className="progress-note">{previewFrameNote}</small>}
             </div>}
             <div className="preview-controls"><select aria-label="Preview mode" value={previewMode}
               onChange={(event) => setPreviewMode(event.target.value as 'manim' | 'approximate')}>
               <option value="manim">Manim output</option><option value="approximate">Fast geometry</option>
-            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button><button className="text-button" onClick={() => void checkLayout()} disabled={twinChecking} title="Simulate the scene without Manim and check framing, overlaps and empty frames">{twinChecking ? <LoaderCircle size={13} className="spin" /> : <Shapes size={13} />}{twinChecking ? 'Checking' : 'Check layout'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
+            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button><button className="text-button" onClick={() => void checkLayout()} disabled={twinChecking} title="Simulate the scene without Manim and check framing, overlaps and empty frames">{twinChecking ? <LoaderCircle size={13} className="spin" /> : <Shapes size={13} />}{twinChecking ? 'Checking' : 'Check layout'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4{jobExport ? ` · ${jobExport.label}` : ''}</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
             {twinCheck && sameSceneRevision(twinCheck.identity, currentIdentity) && <TwinSummary report={twinCheck.report} onDismiss={() => setTwinCheck(null)}
               onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'twin.focus', message: text, nodeId })} />}
             {activeParabolaLesson && <section className="lesson-card" aria-label={`Lesson step ${activeParabolaLesson.step === 'select-shift' || activeParabolaLesson.step === 'change-shift' ? 1 : activeParabolaLesson.step === 'preview' ? 2 : 3} of 3`}>
               <div className="lesson-eyebrow">FIRST LESSON · PARABOLA</div>
               {activeParabolaLesson.step === 'select-shift' && <><strong>1. Change the vertical shift</strong><p>Select the Shift block to edit how far the curve moves up or down.</p><button className="button button-outline compact" onClick={() => focusValidationIssue({ code: 'lesson.focus', message: 'Select the vertical shift block.', nodeId: activeParabolaLesson.shiftNodeId, edgeId: null })}>Select Shift block</button></>}
               {activeParabolaLesson.step === 'change-shift' && <><strong>1. Change the vertical shift</strong><p>In Properties, change the Shift block’s <code>y</code> value. Positive values move the parabola up.</p></>}
-              {activeParabolaLesson.step === 'preview' && <><strong>2. Preview your change</strong><p>Capture a still frame at 5 seconds to see the shifted curve.</p><button className="button button-compile compact" onClick={() => void previewFrameAtPlayhead(5)} disabled={previewFrameLoading}>{previewFrameLoading ? 'Rendering frame' : 'Preview at 5.00s'}</button></>}
-              {activeParabolaLesson.step === 'export' && <><strong>3. Export an MP4</strong><p>Render the edited scene, then download the verified MP4 from the preview panel.</p><button className="button button-render compact" onClick={() => void render()} disabled={busy === 'render' || job?.status === 'queued' || job?.status === 'running'}>{busy === 'render' ? 'Starting render' : 'Render MP4'}</button></>}
-              {activeParabolaLesson.step === 'complete' && <><strong>MP4 ready</strong><p>Your video is ready. Use Download MP4 above to save it.</p></>}
+              {activeParabolaLesson.step === 'preview' && <><strong>2. Preview your change</strong><p>Capture a still frame at 5 seconds to see the shifted curve.</p><button className="button button-compile compact" onClick={() => void previewFrameAtPlayhead(5)} disabled={previewFrameLoading}>{previewFrameLoading ? `Rendering frame · ${formatElapsed(previewFrameElapsed ?? 0)}` : 'Preview at 5.00s'}</button></>}
+              {activeParabolaLesson.step === 'export' && <><strong>3. Export an MP4</strong><p>Render the edited scene, then download the verified MP4 from the preview panel.</p>
+                <p>{canExportFinal ? `Draft ${sceneExport.label} (${sceneExport.detail}) is quick to check. Final ${finalExport.label} (${finalExport.detail}) takes longer.` : `Exports at ${sceneExport.label} (${sceneExport.detail}).`}</p>
+                {lessonExportActions}</>}
+              {activeParabolaLesson.step === 'complete' && <><strong>MP4 ready</strong>
+                <p>{renderActive ? `Rendering the ${jobExport ? `${jobExport.label} ` : ''}MP4. Progress shows above.`
+                  : job?.status === 'succeeded' ? `Your ${jobExport ? `${jobExport.label} ` : ''}video is ready. Use Download MP4 above to save it.`
+                  : 'The last render did not finish. Render the MP4 again to download it.'}</p>
+                {!renderActive && job?.status !== 'succeeded' && lessonExportActions}
+                {job?.status === 'succeeded' && jobQuality === 'preview' && canExportFinal && <><p>That is the quick {sceneExport.label} draft. Export the final {finalExport.label} video when you are happy with it.</p>{finalExportButton}</>}</>}
             </section>}
           </section>
           <section className="properties-panel panel">
@@ -1706,7 +1778,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           {dockTab === 'AI Search' && <>
             {pipelineRun && <PipelineRunPanel run={pipelineRun} onCancel={cancelPipeline}
               onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'pipeline.focus', message: text, nodeId })}
-              onRenderFinal={approvedPipeline ? () => void render(approvedPipeline) : undefined}
+              onRenderFinal={approvedPipeline ? () => void render({ approval: approvedPipeline }) : undefined}
               canRenderFinal={busy !== 'render' && !renderActive} />}
             {proposal && <ProposalReview key={proposal.review.runId ?? proposal.review.ir_digest}
               proposal={proposal.review} baseGraph={currentGraph} baseTimeline={timeline} components={componentsQuery.data ?? []}

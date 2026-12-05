@@ -35,7 +35,9 @@ export default function VisualChecks({ job, onJump, canRepair, onRepair, repairi
   const [open, setOpen] = useState(false);
   const [objective, setObjective] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const dialogId = useId();
   const queryClient = useQueryClient();
   const manifest = useQuery({ queryKey: ['render-manifest', job.id], queryFn: () => api.renderManifest(job.id),
     enabled: open, staleTime: Infinity });
@@ -51,15 +53,35 @@ export default function VisualChecks({ job, onJump, canRepair, onRepair, repairi
   });
   const reviewing = submitReview.isPending || vision.data?.running;
 
+  // The report is not modal, so the header and editor stay usable while it is open. It sits below the header,
+  // and a press anywhere outside it, or Escape, closes it; that press still reaches what it was aimed at.
   useEffect(() => {
-    if (open && !dialog.current?.open) dialog.current?.showModal();
+    const element = dialog.current;
+    if (!open || !element) return;
+    if (!element.open) element.show();
+    const dismissOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (element.contains(target) || trigger.current?.contains(target))) return;
+      element.close();
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') element.close();
+    };
+    // Capture: the canvas stops pointer events from bubbling, and a press there must still close the report.
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('keydown', dismissOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('keydown', dismissOnEscape);
+    };
   }, [open]);
 
   return <>
-    <button type="button" className="text-button" onClick={() => setOpen(true)}>
+    <button ref={trigger} type="button" className="text-button" aria-expanded={open} aria-controls={dialogId}
+      onClick={() => open ? dialog.current?.close() : setOpen(true)}>
       Visual checks{job.visualFindingCount ? ` (${job.visualFindingCount})` : ''}
     </button>
-    <dialog ref={dialog} className="visual-checks-dialog" aria-labelledby={titleId} onClose={() => setOpen(false)}>
+    <dialog ref={dialog} id={dialogId} className="visual-checks-dialog" aria-labelledby={titleId} onClose={() => setOpen(false)}>
       <div className="visual-checks-heading">
         <h2 id={titleId}>Visual checks</h2>
         <button type="button" className="button button-outline compact" onClick={() => dialog.current?.close()}>Close</button>
