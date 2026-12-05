@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { Activity, AlertCircle, ArrowDownToLine, ArrowUpFromLine, Check, ChevronDown, CircleHelp, ClipboardPaste, Clock3, Code2, Copy, FilePlus2, FolderOpen, Gauge, History as HistoryIcon, LoaderCircle, Pencil, Play, Plus, Redo2, Save, Search, Shapes, Sparkles, Terminal, Trash2, Undo2, Video, X } from 'lucide-react';
-import { api, ApiError } from './api';
+import { api, ApiError, browserWorkspace } from './api';
 import { activeDraftKey as getActiveDraftKey, deleteWorkspaceDraft, listWorkspaceDrafts, newDraftKey, projectDraftKey, readWorkspaceDraft, setActiveDraftKey, writeWorkspaceDraft, type WorkspaceDraft } from './drafts';
 import { getEditorShortcut } from './keyboard';
+import { useModalFocus } from './modalFocus';
+import { projectSavedMessage, workspaceLabel } from './workspaceLabels';
 import { DEFAULT_PANEL_SIZES, parsePanelSizes, setPanelSize, type PanelSide, type PanelSizes } from './panelLayout';
 import { chooseNodeScreenPosition } from './nodePlacement';
 import { blobToBase64, isBase64 } from './portableAssets';
@@ -146,6 +148,9 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     setPanelSizes((current) => setPanelSize(current, side, value));
   }, []);
   const importRef = useRef<HTMLInputElement>(null);
+  const templateDialogRef = useRef<HTMLFormElement>(null);
+  const closeTemplateDialog = useCallback(() => setSaveTemplateOpen(false), []);
+  useModalFocus(saveTemplateOpen, templateDialogRef, closeTemplateDialog, !savingTemplate);
   const librarySearchRef = useRef<HTMLInputElement>(null);
   const newDraftsCache = useCallback(() => setRecoverableDrafts(listWorkspaceDrafts()), []);
   const persistCurrentDraft = useCallback(() => {
@@ -469,7 +474,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       deleteWorkspaceDraft(savedDraftKey);
       newDraftsCache();
       await projectsQuery.refetch();
-      setMessage({ kind: 'success', text: importingAssetCount ? `Project saved with ${importingAssetCount} imported asset${importingAssetCount === 1 ? '' : 's'}.` : 'Project saved locally.' });
+      setMessage({ kind: 'success', text: projectSavedMessage(browserWorkspace(), importingAssetCount) });
       return true;
     } catch (error) {
       if (projectPersisted) void projectsQuery.refetch();
@@ -1521,6 +1526,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest('dialog[open], [role="dialog"]')) return;
+      // While an example opens, the project being replaced must not be edited, saved or compiled.
+      if (openingExample) return;
       if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey
         && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) {
         event.preventDefault();
@@ -1563,7 +1570,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     };
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
-  }, [compile, save]);
+  }, [compile, openingExample, save]);
 
   // Check failures first: the workspace never boots without components and projects.
   if (componentsQuery.isError || projectsQuery.isError) {
@@ -1605,11 +1612,11 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         </div>
         <div className="project-bar">
           <div className="project-crumb">WORKSPACE <span>/</span></div>
-          <input aria-label="Project name" className="project-name" value={projectName} onChange={(event) => { setProjectName(event.target.value); useStudio.setState({ dirty: true }); }} />
-          {projectScenes.length > 0 && <div className="open-control scene-control"><select aria-label="Active scene" value={activeSceneId} onChange={(event) => switchScene(event.target.value)}>{projectScenes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={12} /></div>}
-          {projectScenes.length > 0 && <div className="scene-actions"><button className="icon-button" onClick={() => void renameScene()} disabled={busy !== null} aria-label="Rename scene" title="Rename this scene"><Pencil size={12} /></button><button className="icon-button" onClick={() => void deleteScene()} disabled={busy !== null || projectScenes.length < 2} aria-label="Delete scene" title={projectScenes.length < 2 ? 'A project needs at least one scene' : 'Delete this scene'}><X size={13} /></button></div>}
+          <input aria-label="Project name" className="project-name" value={projectName} readOnly={openingExample} onChange={(event) => { setProjectName(event.target.value); useStudio.setState({ dirty: true }); }} />
+          {projectScenes.length > 0 && <div className="open-control scene-control"><select aria-label="Active scene" value={activeSceneId} disabled={openingExample} onChange={(event) => switchScene(event.target.value)}>{projectScenes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={12} /></div>}
+          {projectScenes.length > 0 && <div className="scene-actions"><button className="icon-button" onClick={() => void renameScene()} disabled={busy !== null || openingExample} aria-label="Rename scene" title="Rename this scene"><Pencil size={12} /></button><button className="icon-button" onClick={() => void deleteScene()} disabled={busy !== null || openingExample || projectScenes.length < 2} aria-label="Delete scene" title={projectScenes.length < 2 ? 'A project needs at least one scene' : 'Delete this scene'}><X size={13} /></button></div>}
           <span className={`save-state ${saveLabel === 'Saved' ? '' : 'unsaved'}`} title={currentProject ? undefined : 'This project is not in your library yet. Save to keep it.'}><span />{saveLabel}</span>
-          {currentProject && <button className="icon-button" onClick={() => void deleteCurrentProject()} disabled={busy !== null} aria-label="Delete project" title="Delete project from your library"><Trash2 size={13} /></button>}
+          {currentProject && <button className="icon-button" onClick={() => void deleteCurrentProject()} disabled={busy !== null || openingExample} aria-label="Delete project" title="Delete project from your library"><Trash2 size={13} /></button>}
         </div>
         <div className="top-actions">
           <div className={`engine-status ${healthQuery.data?.manimCE ? 'online' : 'offline'}`} title={healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE not detected'}>
@@ -1620,7 +1627,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           <div className="open-control example-control"><Shapes size={14} /><select aria-label="Load example" value="" disabled={openingExample || !examplesQuery.data?.length} onChange={(event) => void openExample(event.target.value)}><option value="">{openingExample ? 'Opening' : 'Examples'}</option>{(examplesQuery.data ?? []).map((example) => <option key={example.id} value={example.id}>{example.name}</option>)}</select><ChevronDown size={12} /></div>
           <div className="open-control"><FolderOpen size={15} /><select aria-label="Open project" value="" disabled={openingExample} onChange={(event) => openProject(event.target.value)}><option value="">Open</option>{(projectsQuery.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}{projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}</option>)}{recoverableDrafts.filter((item) => item.key !== activeDraftKeyRef.current && !(item.projectId && savedProjectIds.has(item.projectId))).map((item) => <option key={item.key} value={`draft:${encodeURIComponent(item.key)}`}>Recover: {item.projectName}</option>)}</select><ChevronDown size={12} /></div>
           <button className="button button-quiet compact" onClick={exportProject} aria-label="Export project"><ArrowDownToLine size={15} /><span className="top-action-label secondary">Export</span></button>
-          <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project"><ArrowUpFromLine size={15} /><span className="top-action-label secondary">Import</span></button>
+          <button className="button button-outline compact" onClick={() => importRef.current?.click()} aria-label="Import project" disabled={openingExample}><ArrowUpFromLine size={15} /><span className="top-action-label secondary">Import</span></button>
           <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={(event) => void importProject(event)} />
           <button className="button button-save compact" onClick={() => void save()} aria-label={busy === 'save' ? 'Saving project' : 'Save project'} disabled={busy === 'save' || openingExample}><Save size={15} /><span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span></button>
           {sessionControl}
@@ -1780,21 +1787,20 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
               onCommit={currentProject && !dirty ? (candidateJobId) => void applyProposal(true, candidateJobId) : undefined}
               onReject={() => void rejectProposal()} onRepair={(index) => void repairProposalCandidate(index)} />}
             {pendingProposal.current && !pipelineWatch && <button className="button button-quiet compact" onClick={() => stopPendingProposal('cancelled')}>Cancel proposal</button>}
-            <SearchPanel query={assistantQuery} setQuery={setAssistantQuery} results={assistantResults} loading={assistantLoading} generating={assistantGenerating || assistantRepairing || Boolean(proposalDecision)} reindexing={assistantReindexing} generationEnabled={Boolean(healthQuery.data?.llmConfigured)} semanticConfigured={Boolean(healthQuery.data?.semanticRetrievalConfigured)} onSubmit={runSearch} onSuggest={() => void suggestAnimations()} onGenerate={() => void generateGraph()} onCreate={() => void createAnimation()} modelLabel={healthQuery.data?.llmModel ? `${healthQuery.data.llmModel}${healthQuery.data.reasoningEffort ? ` · ${healthQuery.data.reasoningEffort} reasoning` : ''}${healthQuery.data.llmModelVerified === false ? ' · unverified' : ''}` : null} onReindex={() => void reindexKnowledge()} onRefreshDocs={() => void reindexKnowledge(true)} onAdd={(id) => addById(id)} />
+            <SearchPanel query={assistantQuery} setQuery={setAssistantQuery} results={assistantResults} loading={assistantLoading} generating={assistantGenerating || assistantRepairing || Boolean(proposalDecision)} reindexing={assistantReindexing} generationEnabled={Boolean(healthQuery.data?.llmConfigured)} semanticConfigured={Boolean(healthQuery.data?.semanticRetrievalConfigured)} canManageIndex={!browserWorkspace().hosted} onSubmit={runSearch} onSuggest={() => void suggestAnimations()} onGenerate={() => void generateGraph()} onCreate={() => void createAnimation()} modelLabel={healthQuery.data?.llmModel ? `${healthQuery.data.llmModel}${healthQuery.data.reasoningEffort ? ` · ${healthQuery.data.reasoningEffort} reasoning` : ''}${healthQuery.data.llmModelVerified === false ? ' · unverified' : ''}` : null} onReindex={() => void reindexKnowledge()} onRefreshDocs={() => void reindexKnowledge(true)} onAdd={(id) => addById(id)} />
           </>}
           {dockTab === 'Logs' && <LogsPanel text={logs} job={job} findings={renderStale ? undefined : mathFindings} onIssue={renderStale ? undefined : focusValidationIssue} onMathField={focusMathField} onCancel={() => void cancelRender()} />}
         </div>
       </section>
 
       {openingExample && <div className="workspace-busy" role="status"><LoaderCircle className="spin" size={16} aria-hidden="true" /> Opening example…</div>}
-      <footer className="app-footer"><span>MANIM STUDIO <b>0.1.0</b></span><span>{healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE offline'} <i /> {healthQuery.data?.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing'} <i /> {healthQuery.data?.latex ? 'LaTeX ready' : 'LaTeX missing'}</span><span>LOCAL WORKSPACE</span></footer>
-      {saveTemplateOpen && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingTemplate) setSaveTemplateOpen(false); }}
-        onKeyDown={(event) => { if (event.key === 'Escape' && !savingTemplate) { event.stopPropagation(); setSaveTemplateOpen(false); } }}>
-        <form className="saved-graph-dialog" role="dialog" aria-modal="true" aria-labelledby="saved-graph-dialog-title" onSubmit={(event) => void saveTemplate(event)}>
+      <footer className="app-footer"><span>MANIM STUDIO <b>0.1.0</b></span><span>{healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE offline'} <i /> {healthQuery.data?.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing'} <i /> {healthQuery.data?.latex ? 'LaTeX ready' : 'LaTeX missing'}</span><span>{workspaceLabel(browserWorkspace())}</span></footer>
+      {saveTemplateOpen && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingTemplate) setSaveTemplateOpen(false); }}>
+        <form ref={templateDialogRef} className="saved-graph-dialog" role="dialog" aria-modal="true" aria-labelledby="saved-graph-dialog-title" onSubmit={(event) => void saveTemplate(event)}>
           <div className="dialog-eyebrow">REUSABLE COMPONENT</div>
           <h2 id="saved-graph-dialog-title">Save graph to your library</h2>
           <p>Selected nodes will be saved. With no selection, the full scene graph is saved. The graph must pass Studio validation before it is stored.</p>
-          <label className="dialog-field"><span>Name</span><input autoFocus required maxLength={120} value={templateName} onChange={(event) => setTemplateName(event.target.value)} /></label>
+          <label className="dialog-field"><span>Name</span><input data-autofocus required maxLength={120} value={templateName} onChange={(event) => setTemplateName(event.target.value)} /></label>
           <label className="dialog-field"><span>Description</span><textarea required maxLength={500} rows={3} value={templateDescription} onChange={(event) => setTemplateDescription(event.target.value)} /></label>
           <label className="dialog-field"><span>Tags <small>comma separated</small></span><input maxLength={800} value={templateTags} onChange={(event) => setTemplateTags(event.target.value)} placeholder="geometry, reveal, reusable" /></label>
           <div className="dialog-actions"><button className="button button-quiet compact" type="button" disabled={savingTemplate} onClick={() => setSaveTemplateOpen(false)}>Cancel</button><button className="button button-save compact" type="submit" disabled={savingTemplate}>{savingTemplate ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}{savingTemplate ? 'Saving' : 'Save graph'}</button></div>

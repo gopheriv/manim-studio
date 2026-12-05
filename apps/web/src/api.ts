@@ -13,6 +13,11 @@ export function browserAccountId() {
   return browserSession?.account?.id ?? null;
 }
 
+/** Whether this editor works against a hosted server, and as which signed-in account. */
+export function browserWorkspace() {
+  return { hosted: Boolean(browserSession?.hosted), username: browserSession?.account?.username ?? null };
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly issues: ValidationIssue[], readonly status?: number) {
     super(message);

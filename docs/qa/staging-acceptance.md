@@ -17,6 +17,51 @@ ingress and certificate, its kernel's limits, a reboot, the operator's alerts an
   `MANIM_STUDIO_STAGING_URL`, `MANIM_STUDIO_STAGING_AI=disabled` and `MANIM_STUDIO_STAGING_PROJECT`, plus the
   `hosted-staging` secret `MANIM_STUDIO_STAGING_ACCOUNTS` (accounts `a` and `b` with separate passwords).
 
+## Private HTTPS through Tailscale
+
+The private ingress is the VM's tailnet address. nginx publishes HTTPS only there, so nothing answers on the public
+interface, and only devices in the tailnet (or that the node is shared with) can connect. The certificate is a
+publicly trusted Let's Encrypt certificate for the node's `*.ts.net` name, so browsers and `config --final` accept it.
+nginx still sees each client's own tailnet address, so the per-client sign-in limits need no `real_ip`.
+
+First, in the tailnet's DNS settings, enable MagicDNS and HTTPS certificates. Give the VM a neutral machine name such as
+`manim-staging`, because the machine name and the tailnet's DNS name are published in Certificate Transparency logs.
+At the provider, allow inbound SSH (22/tcp) and Tailscale (41641/udp) only.
+
+```bash
+# On the VM as root, after the operator has run `tailscale up` and signed in:
+domain=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+install -m 0644 deploy/tailscale/60-manim-studio-tailnet-bind.conf /etc/sysctl.d/ && sysctl --system
+install -m 0755 deploy/tailscale/manim-studio-tls.sh /usr/local/sbin/manim-studio-tls
+install -m 0644 deploy/tailscale/manim-studio-tls.service deploy/tailscale/manim-studio-tls.timer /etc/systemd/system/
+printf 'MANIM_STUDIO_TLS_DOMAIN=%s\nMANIM_STUDIO_TLS_DIR=/etc/manim-studio/tls\n' "$domain" > /etc/manim-studio/tls.env
+systemctl daemon-reload && systemctl enable --now manim-studio-tls.timer && systemctl start manim-studio-tls.service
+```
+
+The service checks that the certificate names the node, chains to a public root, and matches its key before
+installing it. After a renewal it reloads every running web container that mounts the directory, and fails unless each
+one then serves the new certificate. The sysctl lets Docker publish on the tailnet address before tailscaled has
+assigned it at boot.
+
+Set these in the Compose `.env` file, and `MONITOR_ORIGIN=https://NODE.TAILNET.ts.net` with `MONITOR_CERT_MIN_HOURS=336`
+in `monitor.env` (90-day certificates; alert two weeks before expiry):
+
+```bash
+MANIM_STUDIO_PUBLIC_ORIGIN=https://NODE.TAILNET.ts.net
+MANIM_STUDIO_WEB_BIND=100.x.y.z     # `tailscale ip -4`. Never 0.0.0.0: Docker publishes ports past host firewalls.
+MANIM_STUDIO_WEB_TLS_PORT=443
+MANIM_STUDIO_TLS_DIR=/etc/manim-studio/tls
+```
+
+Evidence:
+- `journalctl -u manim-studio-tls -n 5` says the web container serves the installed certificate.
+- From another tailnet device, `curl -fsS https://NODE.TAILNET.ts.net/api/ready` succeeds without `-k`.
+- `ss -ltn` on the VM shows 443 only on the tailnet address. From outside the tailnet, `curl --connect-timeout 5
+  https://PUBLIC_IP/` fails.
+
+MagicDNS also returns the node's tailnet IPv6 address. nginx does not listen there, so clients are refused at once and
+fall back to IPv4.
+
 ## 1. Deploy one candidate
 
 Follow [HOSTED_BETA.md](../HOSTED_BETA.md#deploy-to-linux-staging) at the release commit: images, broker unit,
@@ -76,6 +121,10 @@ python3 services/api/scripts/verify_restore_drill.py compare --origin https://RE
   --before before.json --started-at "$started" --out restore.json
 MANIM_STUDIO_E2E_RESTORE_EVIDENCE=restore.json npx playwright test e2e/hosted-restore.spec.ts
 ```
+
+On a single VM, give the restored project a copy of `.env` (`--env-file`) with `MANIM_STUDIO_WEB_TLS_PORT=8444` and
+`MANIM_STUDIO_PUBLIC_ORIGIN=https://NODE.TAILNET.ts.net:8444`. That is `RESTORED_ORIGIN`, and the same certificate
+covers it.
 
 `compare` must verify at least one project and one MP4 against its manifest and the pre-backup record. The browser
 spec must reopen them. Record `secondsToAllVerified` as the measured recovery time.

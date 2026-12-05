@@ -125,6 +125,62 @@ test('F08 F10: an opened example is framed on the canvas', async ({ page }) => {
   await expect.soft(page.locator('.selected-badge')).toBeVisible();
 });
 
+test('F107: opening an example disables every control that changes the current project until the copy opens', async ({ page }) => {
+  await freshStarter(page, unique('Before example'));
+  await saveProject(page);
+  // Hold the copy's creation so the opening state can be inspected.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    await held;
+    return route.fallback();
+  });
+  await page.getByLabel('Load example').selectOption({ label: 'Physics · Add two forces' });
+  await expect(page.getByRole('status').filter({ hasText: 'Opening example…' })).toBeVisible();
+  for (const name of ['New project', 'Create scene', 'Save project', 'Compile scene', 'Render scene', 'Import project', 'Delete project']) {
+    await expect.soft(page.getByRole('button', { name, exact: true }), `${name} while an example opens`).toBeDisabled();
+  }
+  for (const label of ['Load example', 'Open project']) {
+    await expect.soft(page.getByLabel(label), `${label} while an example opens`).toBeDisabled();
+  }
+  await expect.soft(page.getByLabel('Project name'), 'project name while an example opens').not.toBeEditable();
+  const scenes = page.getByLabel('Active scene');
+  if (await scenes.count()) await expect.soft(scenes, 'scene list while an example opens').toBeDisabled();
+  // Keyboard shortcuts do not save or compile the project that is being replaced.
+  const sideEffects: string[] = [];
+  const recordSideEffect = (request: { method(): string; url(): string }) => {
+    if (request.method() === 'PUT' || request.url().includes('/api/graphs/compile')) sideEffects.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  };
+  page.on('request', recordSideEffect);
+  await page.keyboard.press('Control+s');
+  await page.keyboard.press('Control+Enter');
+  await page.waitForTimeout(500);
+  page.off('request', recordSideEffect);
+  expect.soft(sideEffects, 'shortcuts while an example opens').toEqual([]);
+  release();
+  await expect(toast(page)).toHaveText('Opened an editable copy of Physics · Add two forces.');
+  await expect.soft(page.getByLabel('Project name')).toBeEditable();
+  await expect.soft(page.getByLabel('Project name')).toHaveValue('Physics · Add two forces (editable copy)');
+  await page.unroute('**/api/projects');
+
+  // A copy that was created but could not be opened stays reachable from Open.
+  await page.route('**/api/projects', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: crypto.randomUUID() }) })
+    : route.fallback());
+  await page.getByLabel('Load example').selectOption({ label: 'Algebra · Shift a parabola' });
+  await expect.soft(toast(page)).toContainText('Created an editable copy of Algebra · Shift a parabola but could not open it:');
+  await expect.soft(toast(page)).toContainText('Open it from the Open menu.');
+  await expect.soft(page.getByLabel('Load example')).toBeEnabled();
+  // The editor still shows the copy that did open, and an edit to it survives a reload there.
+  await page.unroute('**/api/projects');
+  await page.getByLabel('Project name').fill('Forces after a failed open');
+  await page.waitForTimeout(500);
+  await page.reload();
+  await expect.soft(page.getByLabel('Project name')).toHaveValue('Forces after a failed open');
+  await expect.soft(page.locator('.react-flow__node[data-id="force_b"]')).toBeVisible();
+});
+
 test('F03 F04: API offline screen with Retry, and engine status', async ({ page, request }) => {
   let failing = true;
   await page.route('**/api/components', (route) => failing ? route.fulfill({ status: 503, body: 'down' }) : route.continue());
@@ -140,6 +196,7 @@ test('F03 F04: API offline screen with Retry, and engine status', async ({ page,
   await expect.soft(footer).toContainText(health.manimCE ? `ManimCE ${health.manimCE}` : 'ManimCE offline');
   await expect.soft(footer).toContainText(health.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing');
   await expect.soft(footer).toContainText(health.latex ? 'LaTeX ready' : 'LaTeX missing');
+  await expect.soft(footer, 'a local editor says the work stays on this computer').toContainText('LOCAL WORKSPACE');
 });
 
 test('F11 F12: export a project and import it back; reject unsupported files clearly', async ({ page }, testInfo) => {
@@ -459,7 +516,7 @@ test('F47 F48 F49 F50 F51: compile, issues, source line, export and stale code',
   await expect.soft(page.locator('.code-issues button').first()).toBeVisible();
 });
 
-test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80: preview, quality, render, history, logs and toasts', async ({ page }) => {
+test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80 F109 F110: preview, quality, render, history, storage, logs and toasts', async ({ page }) => {
   await freshStarter(page, unique('Render story'));
   // F67: unsaved projects have no history yet.
   await dockTab(page, 'History').click();
@@ -525,6 +582,26 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80: preview, quality, render, his
     await dockTab(page, tab).click();
     await expect.soft(dockTab(page, tab)).toHaveClass(/active/);
   }
+
+  // F110: Storage in History lists this project's MP4; F109: deleting the render frees it.
+  await dockTab(page, 'History').click();
+  const storage = page.getByRole('region', { name: 'Storage' });
+  await expect.soft(storage).toContainText(/MP4s \d/);
+  await storage.locator('summary', { hasText: /Stored MP4s \(\d+\)/ }).click();
+  const projectName = await page.getByLabel('Project name').inputValue();
+  const storedMp4 = storage.locator('li').filter({ hasText: projectName });
+  await expect.soft(storedMp4).toHaveCount(1);
+  const finished = page.locator('.render-history-row').filter({ has: page.locator('.job-chip', { hasText: 'Render complete' }) });
+  const rowsBefore = await page.locator('.render-history-row').count();
+  page.once('dialog', (dialog) => {
+    expect.soft(dialog.message()).toContain('Its MP4, manifest and logs are removed. This cannot be undone.');
+    void dialog.accept();
+  });
+  await finished.first().getByRole('button', { name: /^Delete render from / }).click();
+  await expect.soft(toast(page)).toHaveText(/^Deleted the render and freed \d/);
+  await expect.soft(page.locator('.render-history-row')).toHaveCount(rowsBefore - 1);
+  await expect.soft(storedMp4).toHaveCount(0);
+  await expect.soft(page.locator('.preview-stage video')).toHaveCount(0);
 });
 
 test('F68 F69: upload, download and delete an asset', async ({ page }) => {
@@ -558,6 +635,8 @@ test('F72 F73 F76: AI search without a model', async ({ page }) => {
     await expect.soft(page.getByRole('button', { name: 'Create animation' })).toBeDisabled();
   }
   if (!health.semanticRetrievalConfigured) await expect.soft(page.getByRole('button', { name: /Build search index/ })).toHaveCount(0);
+  // Locally the knowledge index is yours to refresh; hosted mode hides it (e2e/hosted-lifecycle.spec.ts).
+  await expect.soft(page.getByRole('button', { name: 'Refresh Manim docs' })).toBeVisible();
 });
 
 // --- Pipeline panel states. The API is mocked in the browser so each server state is shown deterministically. ---

@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, KeyRound, LogOut, Trash2, X } from 'lucide-react';
 import { api } from '../../api';
+import { useModalFocus } from '../../modalFocus';
 
 type Notice = { kind: 'success' | 'error'; text: string } | null;
 
@@ -11,6 +12,8 @@ export function AccountDialog({ username, onClose, onSignedOut }: { username: st
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState<'password' | 'sessions' | 'delete' | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  useModalFocus(true, dialogRef, onClose, busy === null);
 
   async function changePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,9 +63,8 @@ export function AccountDialog({ username, onClose, onSignedOut }: { username: st
     }
   }
 
-  return <div className="dialog-backdrop account-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}
-    onKeyDown={(event) => { if (event.key === 'Escape' && !busy) onClose(); }}>
-    <section className="saved-graph-dialog account-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
+  return <div className="dialog-backdrop account-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <section ref={dialogRef} className="saved-graph-dialog account-dialog" role="dialog" aria-modal="true" aria-labelledby="account-dialog-title">
       <div className="account-dialog-heading">
         <div><div className="dialog-eyebrow">ACCOUNT</div><h2 id="account-dialog-title">{username}</h2></div>
         <button className="icon-button" type="button" aria-label="Close account settings" onClick={onClose} disabled={busy !== null}><X size={14} /></button>
@@ -71,7 +73,7 @@ export function AccountDialog({ username, onClose, onSignedOut }: { username: st
 
       <form className="account-section" onSubmit={(event) => void changePassword(event)} aria-labelledby="account-password-heading">
         <h3 id="account-password-heading"><KeyRound size={13} /> Change password</h3>
-        <label className="dialog-field"><span>Current password</span><input name="currentPassword" type="password" autoComplete="current-password" required maxLength={256} /></label>
+        <label className="dialog-field"><span>Current password</span><input name="currentPassword" type="password" autoComplete="current-password" required maxLength={256} data-autofocus /></label>
         <label className="dialog-field"><span>New password <small>12 or more characters</small></span><input name="newPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={256} /></label>
         <label className="dialog-field"><span>Repeat new password</span><input name="repeatPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={256} /></label>
         <div className="dialog-actions"><button className="button button-save compact" type="submit" disabled={busy !== null}>{busy === 'password' ? 'Changing' : 'Change password'}</button></div>
@@ -95,7 +97,7 @@ export function AccountDialog({ username, onClose, onSignedOut }: { username: st
         {!confirmDelete
           ? <div className="dialog-actions"><button className="button button-outline compact danger-text" type="button" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>Delete account…</button></div>
           : <form onSubmit={(event) => void deleteAccount(event)}>
-              <label className="dialog-field"><span>Type your username to confirm</span><input name="confirmUsername" autoComplete="off" required maxLength={80} placeholder={username} /></label>
+              <label className="dialog-field"><span>Type your username to confirm</span><input name="confirmUsername" autoComplete="off" required maxLength={80} placeholder={username} autoFocus /></label>
               <label className="dialog-field"><span>Password</span><input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
               <div className="dialog-actions">
                 <button className="button button-quiet compact" type="button" onClick={() => setConfirmDelete(false)} disabled={busy !== null}>Keep account</button>

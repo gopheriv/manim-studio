@@ -83,6 +83,7 @@ async function createAndRender(page: Page, account: Account, name: string, outpu
   const project = await saved.json();
   expect(project.name).toBe(name);
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
+  await expect(page.locator('.toast'), 'a hosted save names the account, not this computer').toHaveText('Project saved to your account.');
 
   // Reopen from the server, not from the editor's memory.
   await page.reload();

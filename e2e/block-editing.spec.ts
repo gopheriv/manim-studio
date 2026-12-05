@@ -49,6 +49,17 @@ test('edits points, lists and tables with typed controls instead of JSON', async
   await json.press('Tab');
   await page.getByRole('button', { name: 'Edit Vertices as JSON' }).click();
   await expect(spin(page, 'Vertices 4 y')).toHaveValue('2');
+  // F36: unreadable text and a wrong shape are refused with a reason, and the last valid value stays.
+  await page.getByRole('button', { name: 'Edit Vertices as JSON' }).click();
+  await json.fill('oops');
+  await json.press('Tab');
+  await expect(page.getByRole('alert').filter({ hasText: 'Enter valid JSON.' })).toBeVisible();
+  await json.fill('[[0,0],[1,1]]');
+  await json.press('Tab');
+  await expect(json).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByRole('alert').filter({ hasText: 'Enter valid JSON.' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit Vertices as JSON' }).click();
+  await expect(spin(page, 'Vertices 4 y')).toHaveValue('2');
 
   // Lists: paste a column of samples from a spreadsheet.
   await addBlock(page, 'Statistics & Data', 'histogram', /^Histogram Bin numeric samples/);
