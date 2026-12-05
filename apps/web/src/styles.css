@@ -618,14 +618,15 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .loading-screen .brand-mark { margin-right: -4px; }
 .error-screen { color: #f09a91; }
 
+/* The status bar already reports ManimCE, so its header chip goes before any action loses its label. 1580 px leaves the
+   project bar room for the Render button's quality tag even with Linux's wider fallback fonts (DM Sans is not bundled). */
+@media (max-width: 1580px) {
+  .engine-status { display: none; }
+}
+
 /* Action labels give way by priority: secondary ones first, then all but the icons. Every button keeps its tooltip and name. */
 @media (max-width: 1500px) {
   .top-action-label.secondary { display: none; }
-}
-
-/* The status bar already reports ManimCE, so its header chip goes before any action loses its label. */
-@media (max-width: 1400px) {
-  .engine-status { display: none; }
 }
 
 @media (max-width: 1300px) {
