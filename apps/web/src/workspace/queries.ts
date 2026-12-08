@@ -22,6 +22,11 @@ export function useStudioQueryHealth() {
   return useQueryWrapper(['health'], api.health, 30_000);
 }
 
+/** Renderer availability, checked every 10 seconds so the editor can explain why rendering is unavailable. */
+export function useStudioQueryRenderer() {
+  return useTanstackQuery({ queryKey: ['renderer'], queryFn: api.renderer, staleTime: 5_000, refetchInterval: 10_000 });
+}
+
 export function useStudioQueriesRenders(ids: string[]) {
   return useTanstackQueries({ queries: ids.map((id) => ({
     queryKey: ['render', id],

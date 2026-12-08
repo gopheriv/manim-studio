@@ -1,4 +1,4 @@
-import type { AccountStorage, CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
+import type { AccountStorage, CommittedScenePatch, ComponentDefinition, EvaluatedScene, GraphPatch, GraphPatchResult, GraphProposalReview, MathFinding, NodeExplanation, ProjectAsset, ProjectDocument, ProjectGraph, RenderJob, RendererStatus, SavedGraphComponent, SavedGraphComponentSummary, SceneConfig, ScenePatchRevision, SearchResult, SourceMapEntry, TimelineEvent, PipelineRun, TwinReport, ValidationIssue, VisionReview, VisionReviewState, VisualReport } from './types';
 
 type EditorSceneRequest = { graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; projectId: string; sceneId: string };
 export type BrowserSession = { hosted: boolean; account: { id: string; username: string } | null; csrfToken: string | null; signupEnabled?: boolean };
@@ -78,6 +78,7 @@ export const api = {
   }),
   accountExportUrl: '/api/account/export',
   health: () => request<{ status: string; databaseReady: boolean; manimCE: string | null; ffmpeg: boolean; latex: boolean; components: number; llmConfigured: boolean; semanticRetrievalConfigured: boolean; llmModel?: string | null; llmModelPreferred?: string | null; llmModelVerified?: boolean | null; reasoningEffort?: string | null }>('/api/health'),
+  renderer: () => request<RendererStatus>('/api/renderer'),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),
   examples: () => request<ProjectDocument[]>('/api/examples'),

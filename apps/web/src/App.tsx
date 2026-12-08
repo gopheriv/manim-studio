@@ -19,7 +19,7 @@ import VisualChecks from './components/preview/VisualChecks';
 import type { GraphProposalReview, PipelineRun, TwinReport, NodeExplanation, ProjectAsset, ProjectDocument, RenderJob, SavedGraphComponentSummary, SceneConfig, SceneDocument, SearchResult, StoredRender, StudioNode, ValidationIssue, VisualFinding } from './types';
 import { validationFocusTarget } from './validationFocus';
 import { type PendingProjectAsset, type PortableProjectFile, projectFromApi, makeStarterGraph, apiGraph, captureSceneIdentity, sceneIdForDraft, proposalScene, fileSlug, IS_MAC, portableAssetFile } from './workspace/projectDocuments';
-import { useStudioQueryComponents, useStudioQueryProjects, useStudioQueryExamples, useStudioQuerySavedComponents, useStudioQueryHealth, useStudioQueriesRenders, useStudioQueryRenderHistory, useStudioQueryAccountStorage } from './workspace/queries';
+import { useStudioQueryComponents, useStudioQueryProjects, useStudioQueryExamples, useStudioQuerySavedComponents, useStudioQueryHealth, useStudioQueryRenderer, useStudioQueriesRenders, useStudioQueryRenderHistory, useStudioQueryAccountStorage } from './workspace/queries';
 import { PanelResizeHandle } from './components/layout/PanelResizeHandle';
 import { LibraryItem } from './components/library/LibraryItem';
 import { GraphCanvas } from './components/canvas/GraphCanvas';
@@ -50,6 +50,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const examplesQuery = useStudioQueryExamples();
   const savedComponentsQuery = useStudioQuerySavedComponents();
   const healthQuery = useStudioQueryHealth();
+  const rendererQuery = useStudioQueryRenderer();
   const nodes = useStudio((state) => state.nodes);
   const edges = useStudio((state) => state.edges);
   const timeline = useStudio((state) => state.timeline);
@@ -1587,7 +1588,12 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const sceneExport = exportFormat(scene);
   const finalExport = exportFormat({ ...scene, quality: 'production' });
   const canExportFinal = scene.quality === 'preview' && !(scene.pixelWidth && scene.pixelHeight);
-  const renderBlocked = busy === 'render' || renderActive;
+  // With a private renderer, rendering and still frames wait for it; editing, saving and Fast geometry never do.
+  const renderer = rendererQuery.data;
+  const remoteRenderer = renderer?.mode === 'remote' ? renderer : null;
+  const renderUnavailable = remoteRenderer && !remoteRenderer.available
+    ? remoteRenderer.detail ?? 'Your renderer is unavailable.' : null;
+  const renderBlocked = busy === 'render' || renderActive || renderUnavailable !== null;
   const qualityOf = (jobId: string): SceneConfig['quality'] | undefined => {
     // This tab knows what it asked for; after a reload the stored-render record has the quality the job used.
     const quality = exportQualities[jobId] ?? storageQuery.data?.renders.find((item) => item.id === jobId)?.quality;
@@ -1599,7 +1605,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const previewFrameNote = !manimWarm ? warmUpNote
     : (previewFrameElapsed ?? 0) >= 20 ? 'Still rendering. Longer scenes take more time.' : null;
   const finalExportButton = <button className="button button-outline compact" onClick={() => void render({ quality: 'production' })} disabled={renderBlocked}
-    title={`Export once at ${finalExport.detail}. Render quality stays at ${sceneExport.label} for drafts.`}>Final MP4 · {finalExport.label}</button>;
+    title={renderUnavailable ?? `Export once at ${finalExport.detail}. Render quality stays at ${sceneExport.label} for drafts.`}>Final MP4 · {finalExport.label}</button>;
   const lessonExportActions = <div className="lesson-actions"><button className="button button-render compact" onClick={() => void render()} disabled={renderBlocked}>
     {busy === 'render' ? 'Starting render' : `Render MP4 · ${sceneExport.label}`}</button>{canExportFinal && finalExportButton}</div>;
 
@@ -1619,9 +1625,14 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           {currentProject && <button className="icon-button" onClick={() => void deleteCurrentProject()} disabled={busy !== null || openingExample} aria-label="Delete project" title="Delete project from your library"><Trash2 size={13} /></button>}
         </div>
         <div className="top-actions">
-          <div className={`engine-status ${healthQuery.data?.manimCE ? 'online' : 'offline'}`} title={healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE not detected'}>
-            <span className="status-dot" />{healthQuery.data?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
-          </div>
+          {remoteRenderer
+            ? <div className={`engine-status ${remoteRenderer.available ? 'online' : 'offline'}`} role="status" aria-label="Renderer status"
+                title={remoteRenderer.available ? `Renders on ${remoteRenderer.name} (ManimCE ${remoteRenderer.manimCE}, ${remoteRenderer.sandbox === 'container' ? 'sandboxed' : 'unsandboxed'})` : renderUnavailable ?? undefined}>
+                <span className="status-dot" />{remoteRenderer.available ? 'Renderer online' : remoteRenderer.configured ? 'Renderer offline' : 'No renderer'}
+              </div>
+            : <div className={`engine-status ${healthQuery.data?.manimCE ? 'online' : 'offline'}`} title={healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE not detected'}>
+                <span className="status-dot" />{healthQuery.data?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
+              </div>}
           <button className="button button-quiet compact" onClick={newProject} title="New project" aria-label="New project" disabled={openingExample}><FilePlus2 size={15} /><span className="top-action-label secondary">New</span></button>
           <button className="button button-quiet compact" onClick={() => void createScene()} title="Create scene" aria-label="Create scene" disabled={busy === 'save' || openingExample}><Plus size={15} /><span className="top-action-label secondary">Scene</span></button>
           <div className="open-control example-control"><Shapes size={14} /><select aria-label="Load example" value="" disabled={openingExample || !examplesQuery.data?.length} onChange={(event) => void openExample(event.target.value)}><option value="">{openingExample ? 'Opening' : 'Examples'}</option>{(examplesQuery.data ?? []).map((example) => <option key={example.id} value={example.id}>{example.name}</option>)}</select><ChevronDown size={12} /></div>
@@ -1633,8 +1644,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
           {sessionControl}
           <span className="top-separator" />
           <button className="button button-compile compact" onClick={() => void compile()} aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'} disabled={busy === 'compile' || openingExample}><Code2 size={15} /><span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span></button>
-          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || openingExample || job?.status === 'queued' || job?.status === 'running'}
-            title={`Render an MP4 at ${sceneExport.label} (${sceneExport.detail}). Change it with Render quality under the preview.`}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span><span className="render-quality-tag">{sceneExport.label}</span></button>
+          <button className="button button-render compact" onClick={() => void render()} aria-label={busy === 'render' ? 'Starting render' : 'Render scene'} disabled={busy === 'render' || openingExample || job?.status === 'queued' || job?.status === 'running' || renderUnavailable !== null}
+            title={renderUnavailable ?? `Render an MP4 at ${sceneExport.label} (${sceneExport.detail}). Change it with Render quality under the preview.`}><Play size={14} fill="currentColor" /><span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span><span className="render-quality-tag">{sceneExport.label}</span></button>
         </div>
       </header>
 
@@ -1722,6 +1733,10 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
               {(job.attempt ?? 0) > 1 && <small>Attempt {job.attempt}</small>}
               {!manimWarm && <small className="progress-note">{warmUpNote}</small>}
             </div>}
+            {renderUnavailable && !renderActive && <div className="renderer-unavailable" role="status" aria-label="Rendering unavailable">
+              <strong>Rendering is unavailable</strong><span>{renderUnavailable}</span>
+              {previewMode !== 'approximate' && <button className="text-button" onClick={() => setPreviewMode('approximate')}><Shapes size={13} /> Use Fast geometry</button>}
+            </div>}
             {previewFrameRequest && <div className="preview-progress" role="status" aria-label="Frame preview progress">
               <LoaderCircle size={13} className="spin" aria-hidden="true" />
               <span>Rendering frame at {previewFrameRequest.time.toFixed(2)}s</span>
@@ -1731,7 +1746,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             <div className="preview-controls"><select aria-label="Preview mode" value={previewMode}
               onChange={(event) => setPreviewMode(event.target.value as 'manim' | 'approximate')}>
               <option value="manim">Manim output</option><option value="approximate">Fast geometry</option>
-            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button><button className="text-button" onClick={() => void checkLayout()} disabled={twinChecking} title="Simulate the scene without Manim and check framing, overlaps and empty frames">{twinChecking ? <LoaderCircle size={13} className="spin" /> : <Shapes size={13} />}{twinChecking ? 'Checking' : 'Check layout'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4{jobExport ? ` · ${jobExport.label}` : ''}</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
+            </select><span><Video size={13} />{previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}{previewMode === 'manim' && previewFrameCurrent && previewFrame ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s` : ''}</span><div><button className="text-button" onClick={() => void previewFrameAtPlayhead()} disabled={previewFrameLoading || renderUnavailable !== null} title={renderUnavailable ?? 'Render a ManimCE still frame at the playhead'}>{previewFrameLoading ? <LoaderCircle size={13} className="spin" /> : <Gauge size={13} />}{previewFrameLoading ? 'Rendering frame' : 'Preview frame'}</button><button className="text-button" onClick={() => void checkLayout()} disabled={twinChecking} title="Simulate the scene without Manim and check framing, overlaps and empty frames">{twinChecking ? <LoaderCircle size={13} className="spin" /> : <Shapes size={13} />}{twinChecking ? 'Checking' : 'Check layout'}</button>{job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}{job?.status === 'succeeded' && job.artifactUrl && <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}><ArrowDownToLine size={13} /> Download MP4{jobExport ? ` · ${jobExport.label}` : ''}</a>}{job?.manifestUrl && <a className="text-button" href={job.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}{job?.manifestUrl && job.visualStatus && <VisualChecks key={job.id} job={job} onJump={jumpToVisualFinding} canRepair={canRepairVisualFinding} onRepair={(index) => void repairVisualFinding(index)} repairing={assistantRepairing} />}<select aria-label="Render quality" value={scene.quality} onChange={(event) => setScene({ ...scene, quality: event.target.value as SceneConfig['quality'] })}><option value="preview">Preview · 480p</option><option value="production">Production · 1080p</option></select>{(job?.status === 'queued' || job?.status === 'running') && <button className="text-button danger-text" onClick={() => void cancelRender()}>Cancel</button>}</div>{previewFrameError && <span className="preview-frame-error" role="alert">{previewFrameError}</span>}</div>
             {twinCheck && sameSceneRevision(twinCheck.identity, currentIdentity) && <TwinSummary report={twinCheck.report} onDismiss={() => setTwinCheck(null)}
               onFocusNode={(nodeId, text) => focusValidationIssue({ code: 'twin.focus', message: text, nodeId })} />}
             {activeParabolaLesson && <section className="lesson-card" aria-label={`Lesson step ${activeParabolaLesson.step === 'select-shift' || activeParabolaLesson.step === 'change-shift' ? 1 : activeParabolaLesson.step === 'preview' ? 2 : 3} of 3`}>
@@ -1794,7 +1809,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       </section>
 
       {openingExample && <div className="workspace-busy" role="status"><LoaderCircle className="spin" size={16} aria-hidden="true" /> Opening example…</div>}
-      <footer className="app-footer"><span>MANIM STUDIO <b>0.1.0</b></span><span>{healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE offline'} <i /> {healthQuery.data?.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing'} <i /> {healthQuery.data?.latex ? 'LaTeX ready' : 'LaTeX missing'}</span><span>{workspaceLabel(browserWorkspace())}</span></footer>
+      <footer className="app-footer"><span>MANIM STUDIO <b>0.1.0</b></span><span>{remoteRenderer ? <>{remoteRenderer.available ? `Rendering on ${remoteRenderer.name} · ManimCE ${remoteRenderer.manimCE}` : remoteRenderer.configured ? `Renderer ${remoteRenderer.name} offline` : 'No renderer connected'}</>
+        : <>{healthQuery.data?.manimCE ? `ManimCE ${healthQuery.data.manimCE}` : 'ManimCE offline'} <i /> {healthQuery.data?.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing'} <i /> {healthQuery.data?.latex ? 'LaTeX ready' : 'LaTeX missing'}</>}</span><span>{workspaceLabel(browserWorkspace())}</span></footer>
       {saveTemplateOpen && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingTemplate) setSaveTemplateOpen(false); }}>
         <form ref={templateDialogRef} className="saved-graph-dialog" role="dialog" aria-modal="true" aria-labelledby="saved-graph-dialog-title" onSubmit={(event) => void saveTemplate(event)}>
           <div className="dialog-eyebrow">REUSABLE COMPONENT</div>

@@ -308,6 +308,9 @@ kbd { color: #68788a; font: 9px var(--mono); background: #19232e; border: 1px so
 .preview-controls { flex-wrap: wrap; gap: 5px; flex: 0 0 auto; }
 /* The lesson card needs its own space: without this the wrapped controls row slid under it and could not be clicked. */
 .inspector-panel:has(.preview-panel.with-lesson) { grid-template-rows: minmax(250px, .88fr) minmax(140px, 1fr); }
+.renderer-unavailable { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 0; padding: 8px 10px; border: 1px solid #482a2c; background: #241a1c; border-radius: 7px; color: #e8b4ae; font: 10.5px/1.4 var(--sans); }
+.renderer-unavailable strong { color: #f0c4be; font-weight: 600; }
+.renderer-unavailable span { flex: 1 1 260px; }
 .preview-controls .preview-frame-error { flex-basis: 100%; color: #f18d88; font: 9px var(--sans); }
 /* A non-modal report: fixed below the header (60 px, 52 px in narrow windows) so the header's controls stay clear and usable. */
 .visual-checks-dialog { position: fixed; inset: 72px 0 auto; z-index: 30; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 96px); overflow: auto; margin: 0 auto; padding: 18px; color: #cbd7df; background: #111b25; border: 1px solid #344759; border-radius: 9px; box-shadow: 0 22px 80px #000b; font: 13px var(--sans); }

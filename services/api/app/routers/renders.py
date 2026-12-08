@@ -15,6 +15,7 @@ from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
 from ..proposal_runs import read_proposal_run
+from ..remote_renderer import RendererUnavailable, remote_queue, renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
 from ..retrieval.knowledge import knowledge_index
@@ -64,7 +65,10 @@ def _approved_project_id(request: RenderRequest) -> str | None:
 def create_render(
     request: RenderRequest,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
+    export: Annotated[str | None, Header(alias="X-Manim-Studio-Export", pattern=r"^production$")] = None,
 ) -> RenderJobResponse:
+    if renderer_role():
+        return _create_renderer_job(request, idempotency_key, production_export=export == "production")
     final_export = request.approved_run_id is not None
     if final_export:
         project_id = _approved_project_id(request)
@@ -77,7 +81,12 @@ def create_render(
             if replayed is not None:
                 record("render_link", job_id=replayed.id)
                 return job_response(replayed)
-        if importlib.util.find_spec("manim") is None:
+        if remote_queue():
+            try:  # Refuse now, with the reason, rather than queue a render nobody can run.
+                require_available_renderer()
+            except RendererUnavailable as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+        elif importlib.util.find_spec("manim") is None:
             raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
         if project_id and get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -92,7 +101,41 @@ def create_render(
                                     source_map=compiled.source_map, ir_digest=compiled.ir_digest,
                                     compiler=compiled.compiler_version,
                                     profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-                                    scene_ir=analysis.ir, submission=submission)
+                                    scene_ir=analysis.ir, submission=submission, production_export=final_export)
+    except RenderSubmissionConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except RenderQueueUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    record("render_link", job_id=job.id)
+    return job_response(job)
+
+
+def _create_renderer_job(request: RenderRequest, idempotency_key: str | None, *, production_export: bool) -> RenderJobResponse:
+    """On the private renderer: render the editor's scene. The renderer stores no projects, so the project ID is only
+    part of the compiled scene's identity, which must match what the editor compiled."""
+    if request.approved_run_id is not None:
+        raise HTTPException(status_code=422, detail="The renderer takes the scene itself, not an approved AI run.")
+    if idempotency_key is None:
+        raise HTTPException(status_code=422, detail="The renderer requires an Idempotency-Key.")
+    label = parse_project_id(request.project_id) if request.project_id else None
+    submission = RenderSubmission.from_request(idempotency_key, request, label)
+    try:
+        replayed = api_support.render_manager.replay_submission(submission)
+        if replayed is not None:
+            return job_response(replayed)
+        if importlib.util.find_spec("manim") is None:
+            raise HTTPException(status_code=503, detail="ManimCE is not installed on the renderer.")
+        analysis = migrate_editor_scene(request.graph, request.timeline, request.scene, project_id=label,
+                                        scene_id=request.scene_id)
+        compiled = compile_analysis(analysis, production_export=production_export)
+        if not compiled.valid or compiled.code is None:
+            raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+        job = api_support.render_manager.create(
+            request.graph, request.timeline, request.scene, compiled.code, None, request.scene_id, request.revision,
+            request.scene_name, source_map=compiled.source_map, ir_digest=compiled.ir_digest,
+            compiler=compiled.compiler_version,
+            profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
+            scene_ir=analysis.ir, submission=submission, production_export=production_export)
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:

@@ -1,0 +1,52 @@
+# Private renderer overlay. Use it ONLY on the always-on Linux machine that renders for your Windows editor:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.renderer.yml --env-file /etc/manim-studio/renderer.env up -d --build
+#
+# The renderer answers only the editor's render protocol (MANIM_STUDIO_ROLE=renderer): every request needs the bearer
+# token, every other route is 404, and there are no accounts, sign-up, projects or AI. Its API listens only on this
+# machine's Tailscale address. Manim runs in the disposable sandbox container that the host broker starts per render
+# (no network, read-only, 2 GB). Steps, restart and update instructions: docs/private-renderer.md.
+services:
+  qdrant:
+    profiles: ["studio"]  # The renderer does no retrieval; started only if you ask for the "studio" profile.
+  web:
+    profiles: ["studio"]  # No editor UI on the renderer.
+  db:
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a renderer-specific PostgreSQL password}
+  redis:
+    restart: unless-stopped
+  migrate:
+    environment:
+      MANIM_STUDIO_DB_APP_PASSWORD: ${MANIM_STUDIO_DB_APP_PASSWORD:?Set a renderer-specific password for the manim_app role}
+  api:
+    restart: unless-stopped
+    ports: !override
+      # Only the tailnet address: never 0.0.0.0, never a public interface.
+      - "${MANIM_STUDIO_RENDERER_BIND:?Set this machine's Tailscale IPv4 address (tailscale ip -4)}:${MANIM_STUDIO_RENDERER_PORT:-8000}:8000"
+    environment:
+      MANIM_STUDIO_ROLE: renderer
+      MANIM_STUDIO_ACCESS_MODE: local
+      MANIM_STUDIO_API_TOKEN: ${MANIM_STUDIO_RENDERER_TOKEN:?Set the renderer token (openssl rand -hex 32)}
+      MANIM_STUDIO_SELF_SIGNUP: "false"
+      MANIM_STUDIO_RENDER_SANDBOX: required
+      MANIM_STUDIO_SANDBOX_SOCKET: /run/manim-studio/sandbox.sock
+      MANIM_STUDIO_RENDER_TIMEOUT_SECONDS: ${MANIM_STUDIO_RENDER_TIMEOUT_SECONDS:-600}
+      MANIM_STUDIO_RELEASE: ${MANIM_STUDIO_RELEASE:-}
+      MANIM_STUDIO_LLM_PROVIDER: disabled
+      MANIM_STUDIO_VISION_PROVIDER: disabled
+      MANIM_STUDIO_EMBEDDING_PROVIDER: none
+      OPENAI_API_KEY: ""
+      MANIM_STUDIO_QDRANT_URL: ""
+    volumes:
+      - ${MANIM_STUDIO_SANDBOX_DIR:-/run/manim-studio}:/run/manim-studio:ro
+  render-worker:
+    restart: unless-stopped
+    environment:
+      MANIM_STUDIO_ROLE: renderer
+      MANIM_STUDIO_RENDER_SANDBOX: required
+      MANIM_STUDIO_SANDBOX_SOCKET: /run/manim-studio/sandbox.sock
+      MANIM_STUDIO_RENDER_TIMEOUT_SECONDS: ${MANIM_STUDIO_RENDER_TIMEOUT_SECONDS:-600}
+    volumes:
+      - ${MANIM_STUDIO_SANDBOX_DIR:-/run/manim-studio}:/run/manim-studio:ro

@@ -132,7 +132,7 @@ class RenderCacheTests(unittest.TestCase):
 
         root = Path(identity_module.__file__).parent
         hashed: list[str] = []
-        with patch.object(identity_module, "content_hash", side_effect=lambda path: hashed.append(path.relative_to(root).as_posix()) or "0"):
+        with patch.object(identity_module, "source_digest", side_effect=lambda path: hashed.append(path.relative_to(root).as_posix()) or "0"):
             identity_module.compiler_version()
         self.assertIn("compiler.py", hashed)
         self.assertIn("catalog/compiler.py", hashed)

@@ -6,7 +6,7 @@ import importlib.util
 import os
 import shutil
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -14,6 +14,7 @@ from .. import model_gateway
 from ..ai import llm_is_configured
 from ..db import database_is_ready
 from ..registry import COMPONENT_BY_ID
+from ..remote_renderer import remote_queue, renderer_role, renderer_status
 from ..retrieval.knowledge import knowledge_index
 
 router = APIRouter()
@@ -39,8 +40,44 @@ def health() -> dict[str, object]:
         "knowledgeRecords": len(knowledge_index.records),
         "semanticRetrievalConfigured": knowledge_index.semantic_configured,
         "llmConfigured": llm_is_configured(),
+        "renderMode": "remote" if remote_queue() else "local",
         **model_status(),
     }
+
+
+@router.get("/api/renderer")
+def renderer() -> dict[str, object]:
+    """Whether this editor can render now, and why not. In remote mode this checks the private renderer (cached a few
+    seconds); the editor shows the reason and keeps editing, saving and Fast geometry available."""
+    if renderer_role():
+        raise HTTPException(status_code=404, detail="Not found")
+    status = dict(renderer_status())
+    if status["mode"] == "local":
+        status["manimCE"] = _manim_version()
+        status["available"] = status["online"] = status["manimCE"] is not None
+        status["detail"] = None if status["available"] else "ManimCE is not installed in the API environment."
+    return status
+
+
+@router.get("/api/renderer/identity")
+def renderer_identity() -> dict[str, object]:
+    """On the private renderer: what the editor checks before it sends work (role, release, Manim, sandbox)."""
+    if not renderer_role():
+        raise HTTPException(status_code=404, detail="Not found")
+    from ..compiler import compiler_version
+    from ..rendering import sandbox_required
+
+    sandboxed = sandbox_required() and bool(os.environ.get("MANIM_STUDIO_SANDBOX_SOCKET", "").strip())
+    return {"role": "renderer", "compilerVersion": compiler_version(), "manimCE": _manim_version(),
+            "sandbox": "container" if sandboxed else "process",
+            "release": os.environ.get("MANIM_STUDIO_RELEASE", "").strip() or None}
+
+
+def _manim_version() -> str | None:
+    try:
+        return importlib.metadata.version("manim")
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 @router.get("/api/ready", response_model=None)

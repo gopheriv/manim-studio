@@ -33,10 +33,16 @@ def canonical_hash(value: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def source_digest(path: Path) -> str:
+    """SHA-256 of a source file with CRLF read as LF, so a Windows checkout (the editor) and a Linux one (the
+    renderer) of the same commit agree. For LF files it equals the plain content hash."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def compiler_version() -> str:
     root = Path(__file__).parent
     # Include subpackages (catalog compilers live in app/catalog) so any compiler change invalidates cached output.
-    sources = {path.relative_to(root).as_posix(): content_hash(path)
+    sources = {path.relative_to(root).as_posix(): source_digest(path)
                for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts}
     return "m2m.compiler.v1+" + canonical_hash(sources)
 
@@ -222,6 +228,14 @@ class VideoVerification(StrictModel):
     decoded: bool = True
 
 
+class RendererProvenance(StrictModel):
+    """Where a remotely rendered MP4 came from; the editor verified its size and SHA-256 against the manifest."""
+    name: str
+    host: str
+    remote_job_id: str = Field(alias="remoteJobId")
+    downloaded_at: datetime = Field(alias="downloadedAt")
+
+
 class ArtifactManifest(StrictModel):
     schema_version: Literal["m2m.artifact.v1"] = Field(default="m2m.artifact.v1", alias="schemaVersion")
     job_id: str | None = Field(default=None, alias="jobId")
@@ -236,6 +250,7 @@ class ArtifactManifest(StrictModel):
     environment_stable: bool = Field(alias="environmentStable")
     diagnostics: list[str] = Field(default_factory=list)
     visual_report: VisualReport | None = Field(default=None, alias="visualReport")
+    renderer: RendererProvenance | None = None
 
 
 def verify_video(path: Path, timeout: float, *, deadline: float | None = None) -> VideoVerification:

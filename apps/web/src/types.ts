@@ -239,6 +239,20 @@ export type EvaluatedScene = {
 
 export type RenderStage = 'queued' | 'preparing' | 'running' | 'encoding' | 'verifying' | 'completed' | 'failed' | 'cancelled';
 
+/** Whether this editor can render now. In remote mode the private renderer does the rendering. */
+export type RendererStatus = {
+  mode: 'local' | 'remote';
+  configured: boolean;
+  online: boolean;
+  available: boolean;
+  name: string | null;
+  host?: string | null;
+  detail: string | null;
+  manimCE?: string | null;
+  sandbox?: 'container' | 'process' | null;
+  compatible?: boolean | null;
+};
+
 export type RenderJob = {
   id: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';

@@ -5,8 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-  schedule:
-    - cron: '0 3 * * *'  # nightly full browser suite
+  # No schedule: this private repository runs Actions only for pushes, pull requests and manual runs.
   workflow_dispatch:
     inputs:
       hosted:
