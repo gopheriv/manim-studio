@@ -19,7 +19,7 @@ release-checks agent; its raw evidence is in
    the busy-slot wait from `9ada357`, so a busy broker was not the cause. `605131f` named the OOM kill on 47382030188.
    The cause is D-20: ManimCE 0.21 queued every 1080p frame for its encoder. With the queue bounded, hosted runs
    47389857783 (`f547265`), 47393293475 (`682c9df`) and the arm64 run 47486819768 passed; the retry peaks below
-   600 MiB and publishes one MP4. The final hosted run on `4955214` is listed under CI.
+   600 MiB and publishes one MP4. The hosted run on the candidate itself, `4955214` (48000501743), passed too.
 
 When staging passes, invite 5–10 creators with live AI disabled and public signup off. Opening public signup needs the
 additional evidence in [Before public signup](#before-public-signup).
@@ -141,7 +141,7 @@ the evidence.
 | Hosted disposable (47393293475) | `682c9df` | PASS: browser 6/6, lifecycle 6/6, restore 1/1, limits, recovery, operations, rehearsal, gate |
 | Hosted disposable, arm64 (47486819768) | `4ed8c0a` | PASS |
 | Push CI with image scan (47499436153); nightly (47514087601, 47642626497, 47819960295) | `4955214` | PASS |
-| Hosted disposable (48000501743) | `4955214` | PENDING |
+| Hosted disposable (48000501743) | `4955214` | PASS: browser 6/6, lifecycle 6/6, restore 1/1, all 26 limit, recovery, operations and rehearsal checks, gate passed; `worker_restart_retry` recovered in 19.0 s at a 560 MiB peak; restart recovery 21.5 s. Its stack's images were rebuilt from the same commit (API `sha256:1870e0639ad7…`, web `sha256:a23fed9a8081…`) |
 | Skipped by design in ordinary CI | — | Hosted jobs (dispatch only), staging gate (tags or dispatch), full browser suite on pull requests (dispatch/nightly) |
 
 The `manim_app` role, the shared AI cap and the lifecycle flows were also exercised on a local PostgreSQL 18.
@@ -155,9 +155,9 @@ lifecycle spec covers invite, reset, password change, sign out everywhere, expor
 
 | Spec | Result |
 | --- | --- |
-| `hosted-beta.spec.ts` | 6/6 in 47342676010, 47365415680, 47389857783 and 47393293475 |
-| `hosted-lifecycle.spec.ts` | 3/6 in 47366250461 (harness bugs: the confirm dialog and the migration head, then fixed); 6/6 in 47393293475 |
-| `hosted-restore.spec.ts` | 1/1 in 47342676010, 47365415680 and 47393293475 |
+| `hosted-beta.spec.ts` | 6/6 in 47342676010, 47365415680, 47389857783, 47393293475 and 48000501743 (`4955214`) |
+| `hosted-lifecycle.spec.ts` | 3/6 in 47366250461 (harness bugs: the confirm dialog and the migration head, then fixed); 6/6 in 47393293475 and 48000501743 (`4955214`) |
+| `hosted-restore.spec.ts` | 1/1 in 47342676010, 47365415680, 47393293475 and 48000501743 (`4955214`) |
 
 **At the intended staging address: BLOCKED (G-01).**
 
