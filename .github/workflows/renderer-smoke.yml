@@ -1,0 +1,33 @@
+name: Renderer smoke (manual)
+
+# Runs only when started by hand (Actions → Renderer smoke → Run workflow): no push, pull request or schedule trigger.
+# One run builds the API image, starts the private-renderer stack with its sandbox broker on this disposable runner,
+# and drives a remote-mode editor through a synthetic 480p and 1080p render, a cancellation and an editor restart.
+# Typical cost: about 20-30 Linux minutes. Everyday renders belong on your own renderer (docs/private-renderer.md).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renderer-smoke
+  cancel-in-progress: false
+
+jobs:
+  renderer-smoke:
+    name: Private renderer round trip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build, start the renderer and render through a remote-mode editor
+        run: sudo python3 services/api/scripts/renderer_smoke.py --state "$RUNNER_TEMP/renderer-smoke" --evidence renderer-evidence
+      - name: Keep the evidence for three days
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: renderer-smoke-evidence
+          path: renderer-evidence
+          retention-days: 3
+          if-no-files-found: warn

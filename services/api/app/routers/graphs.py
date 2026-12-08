@@ -21,6 +21,7 @@ from ..graph_patches import (
 from ..ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
 from ..pipeline.visual_twin import TwinReport, run_twin
 from ..proposal_runs import read_proposal_run, record_proposal_approval
+from ..remote_renderer import RendererRejected, RendererUnavailable, remote_queue, require_available_renderer
 from ..rendering import PreviewRenderFailed
 from ..retrieval.knowledge import knowledge_index
 from ..scene_evaluator import EvaluatedScene, evaluate_scene
@@ -116,6 +117,8 @@ def compile_canonical_scene(ir: AnimationSceneIR) -> CompileResult:
 @router.post("/api/graphs/preview-frame", response_model=None)
 def preview_frame(request: PreviewFrameRequest) -> Response:
     admit_preview()
+    if remote_queue():
+        return _remote_preview_frame(request)
     preview_scene = request.scene.model_copy(update={"quality": "preview"})
     compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
     if not compiled.valid or compiled.code is None:
@@ -141,6 +144,26 @@ def preview_frame(request: PreviewFrameRequest) -> Response:
         "X-Preview-Time": f"{requested_time:.6f}",
         "Cache-Control": "no-store",
     })
+
+
+def _remote_preview_frame(request: PreviewFrameRequest) -> Response:
+    """Still frames come from the private renderer too; Manim never starts on this machine in remote mode."""
+    preview_scene = request.scene.model_copy(update={"quality": "preview"})
+    compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
+    if not compiled.valid or compiled.code is None:
+        raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+    try:
+        renderer = require_available_renderer()
+        with stage("remote_preview"):
+            image, headers = renderer.preview_frame(request.model_dump(mode="json", by_alias=True),
+                                                    timeout=api_support.render_manager.timeout_seconds + 30)
+    except RendererUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except RendererRejected as error:
+        status_code = error.status if error.status in {422, 503, 504} else 503
+        detail = error.detail if isinstance(error.detail, (str, list)) else str(error)
+        raise HTTPException(status_code=status_code, detail=detail) from error
+    return Response(content=image, media_type="image/png", headers={**headers, "Cache-Control": "no-store"})
 
 
 @router.post("/api/graphs/evaluate", response_model=EvaluatedScene)

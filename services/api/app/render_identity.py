@@ -222,6 +222,14 @@ class VideoVerification(StrictModel):
     decoded: bool = True
 
 
+class RendererProvenance(StrictModel):
+    """Where a remotely rendered MP4 came from; the editor verified its size and SHA-256 against the manifest."""
+    name: str
+    host: str
+    remote_job_id: str = Field(alias="remoteJobId")
+    downloaded_at: datetime = Field(alias="downloadedAt")
+
+
 class ArtifactManifest(StrictModel):
     schema_version: Literal["m2m.artifact.v1"] = Field(default="m2m.artifact.v1", alias="schemaVersion")
     job_id: str | None = Field(default=None, alias="jobId")
@@ -236,6 +244,7 @@ class ArtifactManifest(StrictModel):
     environment_stable: bool = Field(alias="environmentStable")
     diagnostics: list[str] = Field(default_factory=list)
     visual_report: VisualReport | None = Field(default=None, alias="visualReport")
+    renderer: RendererProvenance | None = None
 
 
 def verify_video(path: Path, timeout: float, *, deadline: float | None = None) -> VideoVerification:

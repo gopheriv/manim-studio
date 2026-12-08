@@ -215,6 +215,12 @@ class RenderSubmission:
         return cls(hashlib.sha256(scoped_key.encode()).hexdigest(), hashlib.sha256(canonical.encode()).hexdigest())
 
 
+def sandbox_required() -> bool:
+    """Run Manim only inside the disposable render sandbox: always when hosted, and on a private renderer that sets
+    MANIM_STUDIO_RENDER_SANDBOX=required."""
+    return hosted_mode() or os.environ.get("MANIM_STUDIO_RENDER_SANDBOX", "").strip().lower() in {"required", "1", "true"}
+
+
 class PreviewRenderFailed(RuntimeError):
     def __init__(self, message: str, diagnostics: list[ValidationIssue]) -> None:
         super().__init__(message)
@@ -229,9 +235,18 @@ class RenderManager:
         max_workers = max_workers or int(os.environ.get("MANIM_STUDIO_RENDER_WORKERS", "1"))
         timeout_seconds = timeout_seconds or int(os.environ.get("MANIM_STUDIO_RENDER_TIMEOUT_SECONDS", "240"))
         self.queue_mode = (queue_mode or os.environ.get("MANIM_STUDIO_RENDER_QUEUE", "local")).lower()
-        if self.queue_mode not in {"local", "celery", "worker"}:
-            raise ValueError("MANIM_STUDIO_RENDER_QUEUE must be 'local' or 'celery'.")
-        self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="manim-render") if self.queue_mode == "local" else None
+        if self.queue_mode not in {"local", "celery", "worker", "remote"}:
+            raise ValueError("MANIM_STUDIO_RENDER_QUEUE must be 'local', 'celery' or 'remote'.")
+        if self.queue_mode == "remote":
+            # Threads here only follow jobs on the private renderer over HTTP; Manim never runs on this machine.
+            from .remote_rendering import RemoteRenderRunner
+
+            max_workers = max(max_workers, 4)
+            self.remote: RemoteRenderRunner | None = RemoteRenderRunner(self)
+        else:
+            self.remote = None
+        self.executor = (ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="manim-render")
+                         if self.queue_mode in {"local", "remote"} else None)
         self.max_workers = max_workers
         self.timeout_seconds = timeout_seconds
         self.artifact_store = artifact_store or create_artifact_store()
@@ -301,7 +316,9 @@ class RenderManager:
                               source_map: list[SourceMapEntry] | None = None, reuse_native: bool = True) -> None:
         # A content-addressed working directory lets Manim reuse its own
         # completed play calls after an interrupted render of this exact scene.
-        isolated = hosted_mode()
+        if self.queue_mode == "remote":
+            raise RuntimeError("Still frames render on the private renderer in remote mode.")
+        isolated = sandbox_required()
         job_dir = preview_root / ("native" if reuse_native and not isolated else f"native-{uuid4().hex}")
         job_dir.mkdir(parents=True, exist_ok=True)
         if source_map:
@@ -445,7 +462,8 @@ class RenderManager:
                source_map: list[SourceMapEntry] | None = None, ir_digest: str | None = None,
                compiler: str | None = None, profile: dict[str, Any] | None = None,
                scene_ir: AnimationSceneIR | None = None, submission: RenderSubmission | None = None,
-               proposal_run_id: str | None = None, pipeline_run_id: str | None = None) -> RenderJob:
+               proposal_run_id: str | None = None, pipeline_run_id: str | None = None,
+               production_export: bool = False) -> RenderJob:
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
         now = datetime.now(UTC)
@@ -470,6 +488,8 @@ class RenderManager:
             metadata["irProjectId"] = scene_ir.project_id
         if pipeline_run_id is not None:
             metadata["pipelineRunId"] = pipeline_run_id
+        if production_export:
+            metadata["productionExport"] = True
         if proposal_run_id is not None:
             budget = int(os.environ.get("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "240"))
             if not 1 <= budget <= 86400:
@@ -514,7 +534,7 @@ class RenderManager:
                 if replayed is not None:
                     return replayed
             raise
-        if self.queue_mode == "local":
+        if self.queue_mode in {"local", "remote"}:
             self._submit_local(job.id)
         else:
             self._dispatch_celery(job.id)
@@ -580,6 +600,9 @@ class RenderManager:
             return
         with self.lock:
             active = tuple(self.active)
+        if self.queue_mode == "remote":
+            self._recover_remote(active, stop)
+            return
         limit = self.max_workers - len(active) if self.queue_mode == "local" else 16
         if limit <= 0:
             return
@@ -605,6 +628,36 @@ class RenderManager:
         remaining = limit - len(jobs) if self.queue_mode == "local" else limit
         if remaining > 0:
             self._recover_running(active, remaining, stop)
+
+    def _recover_remote(self, active: tuple[str, ...], stop: threading.Event | None) -> None:
+        """Follow queued and running remote jobs again after a restart, and finish forwarding cancellations."""
+        slots = self.max_workers - len(active)
+        if slots <= 0:
+            return
+        pending_cancel = RenderJobRecord.request_data["remoteCancelPending"].as_boolean().is_(True)
+        with session_scope() as session:
+            jobs = session.scalars(select(RenderJobRecord.id).where(
+                RenderJobRecord.id.not_in(active),
+                ((RenderJobRecord.status.in_(("queued", "running")) & RenderJobRecord.cancel_requested.is_(False))
+                 | ((RenderJobRecord.status == "cancelled") & pending_cancel)),
+            ).order_by(RenderJobRecord.updated_at, RenderJobRecord.id).limit(slots)).all()
+        now = datetime.now(UTC).isoformat()
+        for job_id in jobs:
+            if stop is not None and stop.is_set():
+                return
+            job = self._read_job(job_id)
+            if job is None:
+                continue
+            if job.status == "cancelled":
+                with session_scope() as session:
+                    record = session.get(RenderJobRecord, job_id)
+                    retry_at = (record.request_data or {}).get("remoteCancelRetryAt") if record else None
+                if retry_at and retry_at > now:
+                    continue
+            if not self._job_dir(job_id).is_dir():
+                self._set_status(job_id, "failed", "The saved render source is unavailable. Render the scene again.")
+                continue
+            self._submit_local(job_id)
 
     def _recover_running(self, active: tuple[str, ...], slots: int, stop: threading.Event | None) -> None:
         filters = [RenderJobRecord.status == "running", RenderJobRecord.cancel_requested.is_(False),
@@ -680,6 +733,11 @@ class RenderManager:
     def _execute(self, job_id: str, active: _ActiveJob) -> None:
         try:
             job_dir = self._job_dir(job_id)
+            if self.remote is not None:
+                with cache_lock(job_dir, _EXECUTION_LOCK, 0) as acquired:
+                    if acquired:  # Another editor process may already follow this job.
+                        self.remote.run(job_id, active)
+                return
             with session_scope() as session:
                 record = session.get(RenderJobRecord, job_id)
                 if record is None or record.status not in {"queued", "running"} or record.cancel_requested:
@@ -790,7 +848,7 @@ class RenderManager:
         media_dir = job_dir / f"media-{job.attempt}"
         output_path = job_dir / "output.mp4"
         try:
-            if hosted_mode():  # Local mode keeps every attempt's media for inspection.
+            if sandbox_required():  # Local mode keeps every attempt's media for inspection.
                 self._remove_earlier_attempts(job_dir, media_dir)
             media_dir.mkdir()
             command = get_engine().render_command(job_dir / "scene.py", media_dir, quality)
@@ -803,7 +861,7 @@ class RenderManager:
             identity = render_identity(code, ir_digest=metadata.get("irDigest"),
                                        compiler=metadata.get("compilerVersion"), profile=metadata.get("renderProfile"))
             command = self._frame_capture_command(command, job_dir, media_dir, identity.ir_digest, identity.render_profile)
-            if hosted_mode():
+            if sandbox_required():
                 command = self._sandbox_command(job_dir / "scene.py", media_dir, quality,
                                                 timeout=_candidate_budget_remaining(deadline, self.timeout_seconds))
             _candidate_budget_remaining(deadline, self.timeout_seconds)
@@ -924,7 +982,7 @@ class RenderManager:
                 self._stop_supervised_render(active.process)
             active.process = None
             outcome = final_job.status if final_job is not None else "missing"
-            if hosted_mode():
+            if sandbox_required():
                 shutil.rmtree(media_dir, ignore_errors=True)
                 if outcome != "succeeded":
                     output_path.unlink(missing_ok=True)
@@ -1158,6 +1216,9 @@ class RenderManager:
                     return None
                 if changed:
                     task_id = record.task_id
+                    if self.queue_mode == "remote" and (record.request_data or {}).get("remoteJobId"):
+                        # The runner (or recovery after a restart) tells the renderer to stop.
+                        record.request_data = {**record.request_data, "remoteCancelPending": True}
                     if active is not None:
                         active.cancelled.set()
                         if active.future and active.future.cancel():
