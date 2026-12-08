@@ -33,10 +33,16 @@ def canonical_hash(value: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def source_digest(path: Path) -> str:
+    """SHA-256 of a source file with CRLF read as LF, so a Windows checkout (the editor) and a Linux one (the
+    renderer) of the same commit agree. For LF files it equals the plain content hash."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def compiler_version() -> str:
     root = Path(__file__).parent
     # Include subpackages (catalog compilers live in app/catalog) so any compiler change invalidates cached output.
-    sources = {path.relative_to(root).as_posix(): content_hash(path)
+    sources = {path.relative_to(root).as_posix(): source_digest(path)
                for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts}
     return "m2m.compiler.v1+" + canonical_hash(sources)
 

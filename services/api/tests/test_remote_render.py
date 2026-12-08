@@ -539,3 +539,13 @@ class RemoteEditorDocsTests(unittest.TestCase):
                 with patch.object(docs_loader, "_installed_version", return_value="0.22.0"), \
                      patch.dict(os.environ, {"MANIM_STUDIO_RENDER_QUEUE": "remote", "MANIM_STUDIO_API_DOCS_CACHE": str(cache)}):
                     self.assertEqual(docs_loader.load_installed_api_records(), [])  # A cache for another version is ignored.
+
+
+def test_source_digests_ignore_line_endings_so_editor_and_renderer_agree(tmp_path: Path) -> None:
+    from app.render_identity import source_digest
+    from app.resource_fingerprints import content_hash
+
+    lf, crlf = tmp_path / "lf.py", tmp_path / "crlf.py"
+    lf.write_bytes(b"x = 1\ny = 2\n")
+    crlf.write_bytes(b"x = 1\r\ny = 2\r\n")
+    assert source_digest(lf) == source_digest(crlf) == content_hash(lf)

@@ -26,7 +26,7 @@ API_ROOT = Path(__file__).resolve().parents[1]
 STANDIN_NOTE = "STAND-IN renderer: FFmpeg test pattern, not ManimCE"
 
 
-def engine(source: Path, media_dir: Path, quality: str) -> int:
+def engine(source: Path, media_dir: Path, quality: str, seconds: float) -> int:
     """Write a test pattern where ManimCE would have written the scene's MP4."""
     sys.path.insert(0, str(API_ROOT))
     from app.schemas import preset_pixel_dimensions
@@ -42,7 +42,7 @@ def engine(source: Path, media_dir: Path, quality: str) -> int:
         events = json.loads(ir.read_text(encoding="utf-8")).get("events", [])
         duration = max([float(event.get("end") or event["start"] + event["duration"]) for event in events] or [1.0])
     print(f"{STANDIN_NOTE}. Writing {size[0]}x{size[1]} at {fps} fps for {duration:.2f}s.", flush=True)
-    deadline = time.monotonic() + float(os.environ.get("MANIM_STUDIO_STANDIN_SECONDS", "0"))
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:  # Long enough to cancel or restart the editor mid-render.
         time.sleep(0.2)
     output = media_dir / "videos" / "scene" / f"{size[1]}p{fps}" / "GeneratedScene.mp4"
@@ -65,7 +65,7 @@ def serve(arguments: argparse.Namespace) -> None:
         "MANIM_STUDIO_DATA_DIR": str(Path(arguments.data).resolve()), "MANIM_STUDIO_AUTO_CREATE_SCHEMA": "true",
         "MANIM_STUDIO_RENDER_QUEUE": "local", "MANIM_STUDIO_SELF_SIGNUP": "false",
         "MANIM_STUDIO_LLM_PROVIDER": "disabled", "MANIM_STUDIO_VISION_PROVIDER": "disabled",
-        "MANIM_STUDIO_EMBEDDING_PROVIDER": "none", "MANIM_STUDIO_STANDIN_SECONDS": str(arguments.seconds),
+        "MANIM_STUDIO_EMBEDDING_PROVIDER": "none",
         "MANIM_STUDIO_RELEASE": STANDIN_NOTE,
     })
     sys.path.insert(0, str(API_ROOT))
@@ -77,7 +77,9 @@ def serve(arguments: argparse.Namespace) -> None:
         def render_command(self, source: Path, media_dir: Path, quality: str) -> list[str]:
             if quality not in {"preview", "production"}:
                 raise ValueError(f"Unsupported render quality '{quality}'.")
-            return [sys.executable, str(Path(__file__).resolve()), "engine", str(source), str(media_dir), quality]
+            # An argument, not an environment variable: renders run with a reduced environment.
+            return [sys.executable, str(Path(__file__).resolve()), "engine", str(source), str(media_dir), quality,
+                    str(arguments.seconds)]
 
     engines._ENGINES["manim_ce"] = StandInEngine()
     from app.retrieval import docs_loader, knowledge
@@ -91,8 +93,8 @@ def serve(arguments: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) == 5 and sys.argv[1] == "engine":
-        raise SystemExit(engine(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]))
+    if len(sys.argv) == 6 and sys.argv[1] == "engine":
+        raise SystemExit(engine(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], float(sys.argv[5])))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data", required=True, help="An empty directory for the stand-in's jobs and database.")
     parser.add_argument("--token-file", required=True, help="The same token file the editor reads.")
