@@ -40,6 +40,10 @@ def offline_limit_seconds() -> float:
     return float(os.environ.get("MANIM_STUDIO_RENDERER_OFFLINE_SECONDS", "600"))
 
 
+def discard_wait_seconds() -> float:
+    return float(os.environ.get("MANIM_STUDIO_RENDERER_DISCARD_SECONDS", "45"))
+
+
 def poll_seconds() -> float:
     return float(os.environ.get("MANIM_STUDIO_RENDERER_POLL_SECONDS", "1"))
 
@@ -328,11 +332,26 @@ class RemoteRenderRunner:
                      metadata={"remoteLogsCopied": remote_id})
 
     def _discard(self, job_id: str, client: RemoteRenderer, remote_id: str) -> None:
-        """Delete the renderer's copy once this editor holds what it needs."""
-        try:
-            client.delete(remote_id)
-        except (RendererUnavailable, RendererRejected) as error:
-            self._log(job_id, f"The renderer kept its copy of job {remote_id} ({error}).")
+        """Delete the renderer's copy once this editor holds what it needs.
+
+        A cancelled job answers 409 until the renderer has stopped Manim (its supervisor waits up to 12 seconds), so
+        keep asking for a while."""
+        deadline = time.monotonic() + discard_wait_seconds()
+        while True:
+            try:
+                client.delete(remote_id)
+                return
+            except RendererRejected as error:
+                if error.status == 404:
+                    return
+                if error.status == 409 and time.monotonic() < deadline:
+                    time.sleep(1)
+                    continue
+                reason = error
+            except RendererUnavailable as error:
+                reason = error
+            self._log(job_id, f"The renderer kept its copy of job {remote_id} ({reason}).")
+            return
 
     # Cancellation ---------------------------------------------------------------------------------------------------
     def _forward_cancel(self, job_id: str, remote_id: str, active: _ActiveJob) -> None:

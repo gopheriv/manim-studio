@@ -58,6 +58,7 @@ class FakeRenderer:
         self.tamper: str | None = None
         self.outcome = "succeeded"
         self.compiler: str | None = None
+        self.delete_conflicts = 0  # DELETE answers 409 this many times, as while the renderer stops Manim.
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -172,6 +173,9 @@ class FakeRenderer:
                 job.update(status="cancelled", stage="cancelled", message="Cancellation requested.")
             return reply(200, self._job(job))
         if method == "DELETE" and not tail:
+            if self.delete_conflicts > 0:
+                self.delete_conflicts -= 1
+                return reply(409, {"detail": "Cancel this render and wait for it to stop before deleting it."})
             if job["status"] in {"queued", "running"}:
                 return reply(409, {"detail": "Cancel this render and wait for it to stop before deleting it."})
             del self.jobs[job["id"]]
@@ -306,6 +310,7 @@ class RemoteRenderTests(unittest.TestCase):
         self.renderer.proceed.clear()
         job_id = self.render()
         self.wait(job_id, {"running"})
+        self.renderer.delete_conflicts = 2  # The renderer is still stopping Manim for a moment.
         cancelled = self.client.post(f"/api/renders/{job_id}/cancel")
         self.assertEqual(cancelled.json()["status"], "cancelled")
         deadline = time.monotonic() + 10
