@@ -36,13 +36,13 @@ uv tool install google-colab-cli
 uv tool update-shell
 ```
 
-Reopen PowerShell so `$env:USERPROFILE\.local\bin` is on `PATH`, then verify:
+Reopen PowerShell so `$env:USERPROFILE\.local\bin` is on `PATH`, then verify (`google-colab-cli 0.8.1` uses the `version` subcommand):
 
 ```powershell
-colab --version
+colab version
 ```
 
-*(Alternative without global install: `uvx --from google-colab-cli colab --version`.)*
+*(Alternative without global install: `uvx --from google-colab-cli colab version`, or install into a dedicated workspace directory by setting `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, and `UV_CACHE_DIR` before running `uv tool install google-colab-cli`.)*
 
 ### Authentication Options
 
@@ -127,6 +127,18 @@ For MCP clients that support `notifications/tools/list_changed` and local browse
    colab --auth adc download -s m2m-render /content/renderer.token "$env:LOCALAPPDATA\Manim Studio Local\renderer.token"
    ```
 6. Connect over a **private tunnel** accepted by `validate_renderer_url()`:
+   - **Direct Loopback SSH Tunnel via `colab ssh --proxy-mode` (zero Tailscale / zero jump host required; built into `google-colab-cli 0.8.1`)**: Forward remote port `8000` directly to Windows `127.0.0.1:18000` over Colab's authenticated WebSocket-SSH bridge using Windows OpenSSH:
+     ```powershell
+     ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 -o "ProxyCommand=colab ssh --proxy-mode -s m2m-render" root@colab
+     ```
+     Then in another PowerShell window, point the Windows editor to loopback:
+     ```powershell
+     $env:MANIM_STUDIO_RENDER_QUEUE = "remote"
+     $env:MANIM_STUDIO_RENDERER_URL = "http://127.0.0.1:18000"
+     $env:MANIM_STUDIO_RENDERER_TOKEN_FILE = "$env:LOCALAPPDATA\Manim Studio Local\renderer.token"
+     $env:MANIM_STUDIO_RENDERER_NAME = "colab-ssh-tunnel"
+     ```
+     *(If using a custom jump host instead, forward remote `127.0.0.1:8000` to local `127.0.0.1:18000` over SSH.)*
    - **Tailscale (tailnet-only)**: Store an **ephemeral, single-use** Tailscale auth key in Colab Secrets as `TAILSCALE_AUTHKEY` and run Cell 6a (`TAILSCALE_SERVE_MODE="http_8000"` runs `tailscale serve --bg --http=8000 http://127.0.0.1:8000` for `http://<tailscale-ip>:8000`; `"https_443"` serves `https://<hostname>.<tailnet>.ts.net` when Tailscale HTTPS certs are enabled), then set:
      ```powershell
      $env:MANIM_STUDIO_RENDER_QUEUE = "remote"
@@ -134,7 +146,6 @@ For MCP clients that support `notifications/tools/list_changed` and local browse
      $env:MANIM_STUDIO_RENDERER_TOKEN_FILE = "$env:LOCALAPPDATA\Manim Studio Local\renderer.token"
      $env:MANIM_STUDIO_RENDERER_NAME = "colab-renderer"
      ```
-   - **Loopback SSH tunnel**: Forward remote port `8000` to Windows `127.0.0.1:18000` via SSH and set `MANIM_STUDIO_RENDERER_URL = "http://127.0.0.1:18000"`.
 7. Start the local Windows API (`uv run --project services/api uvicorn app.main:app --app-dir services/api --port 8000`) and editor (`npm.cmd run dev`). The header will report **Renderer online** with full LaTeX support.
 
 > **Security warning:** **Never** expose the Colab renderer over public or unauthenticated tunnels (`tailscale funnel`, `ngrok`, `cloudflared` Quick Tunnels, or public reverse proxies). Colab VMs run without a Docker daemon, so `01_colab_remote_renderer.ipynb` sets `MANIM_STUDIO_RENDER_SANDBOX=off` (unsandboxed Manim execution inside an ephemeral single-user dev VM), and `validate_renderer_url()` refuses public addresses by design. For multi-user or hosted rendering, keep `MANIM_STUDIO_RENDER_SANDBOX=required` on a Linux host with the container sandbox broker (see [`docs/private-renderer.md`](private-renderer.md) and [`docs/HOSTED_BETA.md`](HOSTED_BETA.md)).
@@ -183,6 +194,8 @@ Runs two GPU workloads against Manim Studio's real evaluation scripts and fixtur
 ---
 
 ## 4. Hardware Sizing & GPU/TPU Roadmap for Manim Studio
+
+Verified `google-colab-cli 0.8.1` accelerator flags: `--gpu` (`T4`, `L4`, `G4`, `H100`, `A100`), `--tpu` (`v5e1`, `v6e1`), and `--high-mem`.
 
 | Workload | Best Colab Accelerator | Why | Status |
 | --- | --- | --- | --- |

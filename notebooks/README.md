@@ -28,7 +28,7 @@ colab --auth adc download -s m2m-ci /content/manim-studio-test-artifacts.tar.gz 
 colab --auth adc stop -s m2m-ci
 ```
 
-*(If using built-in OAuth2 keyring login instead of ADC, omit `--auth adc`.)*
+*(If using built-in OAuth2 keyring login instead of ADC, omit `--auth adc`. `google-colab-cli 0.8.1` supports `colab version`, `--gpu` (`T4`, `L4`, `G4`, `H100`, `A100`), `--tpu` (`v5e1`, `v6e1`), `--high-mem`, and direct OpenSSH loopback forwarding via `colab ssh --proxy-mode`.)*
 
 ## Validating Notebooks Locally
 
