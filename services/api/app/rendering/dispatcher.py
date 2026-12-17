@@ -286,7 +286,7 @@ class RenderDispatcher:
     def recover_until_stopped(self, stop: threading.Event) -> None:
         while not stop.is_set():
             try:
-                self.recover_queued(stop)
+                self.manager.recover_queued(stop)
             except Exception:
                 _logger.exception("Could not recover the render queue")
             stop.wait(1)

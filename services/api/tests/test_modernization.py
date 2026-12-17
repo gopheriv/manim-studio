@@ -29,6 +29,7 @@ from app.observability.logging import JsonLogFormatter, bind_request_id
 from app.observability.metrics import registry, render_prometheus
 from app.observability.middleware import RequestTelemetry
 from app.remote_rendering import RemoteRenderRunner
+from app.render_identity import ArtifactManifest, RenderEnvironment, RenderIdentity, VideoVerification
 from app.render_tasks import _busy_retry_countdown
 from app.rendering import RenderManager, _ActiveJob
 from app.retrieval.knowledge import KnowledgeIndex, KnowledgeRecord
@@ -481,3 +482,82 @@ def test_redis_rate_limiter_lua_clock_unique_member_non_blocking_and_backoff() -
     assert fail_count == 1  # Redis probed only once during backoff window
     assert r1 is None and r2 is None
     assert r3 is not None and r3 > 0  # In-process fallback enforced limit=2
+
+
+def test_render_manager_publish_output_routes_through_set_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("MANIM_STUDIO_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    db.engine_for_url()
+
+    manager = RenderManager(queue_mode="local")
+    job_id = str(uuid4())
+    job_dir = manager._job_dir(job_id)
+    job_dir.mkdir(parents=True)
+    output_path = job_dir / "output.mp4"
+    output_bytes = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2048
+    output_path.write_bytes(output_bytes)
+    now = datetime.now(UTC)
+    with db.session_scope() as session:
+        session.add(
+            RenderJobRecord(
+                id=job_id,
+                status="running",
+                quality="preview",
+                created_at=now,
+                updated_at=now,
+                request_data={"renderProfile": {"quality": "preview"}, "renderStage": "verifying", "renderAttempts": 1},
+                cancel_requested=False,
+                logs_path=str(job_dir / "render.log"),
+            )
+        )
+
+    manifest = ArtifactManifest(
+        jobId=job_id,
+        identity=RenderIdentity(
+            sourceHash="a" * 64,
+            compilerVersion="test-compiler",
+            renderProfile={"quality": "preview"},
+            environment=RenderEnvironment(
+                fingerprint="c" * 64,
+                engineVersion="0.21.0",
+                dependencies={"python": "3.13", "manim": "0.21.0"},
+                resources={},
+                cacheable=True,
+                findings=[],
+            ),
+        ),
+        startedAt=now,
+        completedAt=now,
+        artifact=str(output_path),
+        verification=VideoVerification(
+            sha256="b" * 64,
+            sizeBytes=len(output_bytes),
+            codec="h264",
+            width=320,
+            height=180,
+            frameRate="12/1",
+            duration=0.5,
+            decoded=True,
+        ),
+        environmentStable=True,
+    )
+
+    observed: list[tuple[str, bool]] = []
+    real_set_status = manager._set_status
+
+    def spy_set_status(*args, **kwargs):
+        job = real_set_status(*args, **kwargs)
+        if job is not None:
+            observed.append((job.stage, job.has_manifest))
+        return job
+
+    with patch.object(manager, "_set_status", side_effect=spy_set_status):
+        completed = manager._publish_output(job_id, output_path, manifest)
+
+    assert completed is not None
+    assert completed.status == "succeeded"
+    assert completed.stage == "completed"
+    assert completed.has_manifest is True
+    assert observed == [("completed", True)]

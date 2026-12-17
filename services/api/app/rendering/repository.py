@@ -99,7 +99,7 @@ class RenderRepository:
         from .. import rendering as rendering_pkg
 
         with rendering_pkg.session_scope() as session:
-            return self.replay(session, submission)
+            return self.manager._replay(session, submission)
 
     def replay(self, session: Session, submission: RenderSubmission) -> RenderJob | None:
         row = session.execute(
@@ -112,14 +112,14 @@ class RenderRepository:
         request_hash, job = row
         if request_hash != submission.request_hash:
             raise RenderSubmissionConflict("This Idempotency-Key was already used with a different render request.")
-        return self.job_from_record(job)
+        return self.manager._job_from_record(job)
 
     def read_job(self, job_id: str) -> RenderJob | None:
         from .. import rendering as rendering_pkg
 
         with rendering_pkg.session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
-            return self.job_from_record(record) if record is not None else None
+            return self.manager._job_from_record(record) if record is not None else None
 
     def cancel_requested(self, job_id: str) -> bool:
         from .. import rendering as rendering_pkg
@@ -173,7 +173,7 @@ class RenderRepository:
                 .execution_options(synchronize_session=False)
             )
             session.refresh(record)
-            return self.job_from_record(record)
+            return self.manager._job_from_record(record)
 
     def begin_attempt(self, job_id: str) -> RenderJob | None:
         from .. import rendering as rendering_pkg
@@ -235,7 +235,7 @@ class RenderRepository:
             if not changed or failed:
                 return None
             session.refresh(record)
-            return self.job_from_record(record)
+            return self.manager._job_from_record(record)
 
     def publish_output(self, job_id: str, output_path: Path, manifest: ArtifactManifest) -> RenderJob | None:
         from .. import rendering as rendering_pkg
@@ -250,7 +250,7 @@ class RenderRepository:
                     ensure_storage_space(session, record.owner_id, manifest.verification.size_bytes)
                 session.refresh(record, with_for_update=True)
                 if record.cancel_requested or record.status != "running":
-                    return self.job_from_record(record)
+                    return self.manager._job_from_record(record)
                 deadline = record.request_data.get("renderBudgetDeadline")
                 if deadline and datetime.fromisoformat(deadline) <= datetime.now(UTC):
                     raise CandidateRenderBudgetExceeded(_CANDIDATE_BUDGET_MESSAGE)
@@ -262,7 +262,7 @@ class RenderRepository:
                 persisted.append(
                     self.manager.artifact_store.persist_file(manifest_path, f"renders/{job_id}/manifest.json", "application/json")
                 )
-                completed = self.set_status(
+                completed = self.manager._set_status(
                     job_id,
                     "succeeded",
                     "Render completed and the MP4 artifact was verified.",
@@ -299,7 +299,7 @@ class RenderRepository:
                 .where(RenderJobRecord.project_id == project_id)
                 .order_by(RenderJobRecord.created_at.desc())
             ).all()
-            return [self.job_from_record(record) for record in records]
+            return [self.manager._job_from_record(record) for record in records]
 
     def logs(self, job_id: str) -> str | None:
         from .. import rendering as rendering_pkg
@@ -377,7 +377,7 @@ class RenderRepository:
                         if active.future and active.future.cancel():
                             record.message = "Render cancelled before it started."
                             self.manager.active.pop(job_id, None)
-                response = self.job_from_record(record)
+                response = self.manager._job_from_record(record)
         if task_id and self.manager.queue_mode == "celery":
             try:
                 from ..celery_app import celery_app
