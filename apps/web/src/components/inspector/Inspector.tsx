@@ -1,14 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleHelp, Clock3, ExternalLink, LoaderCircle, Plus } from 'lucide-react';
-import { useStudio } from '../../store';
+import { getComponentById, useStudio } from '../../store';
 import type { NodeExplanation, StudioNode, ValidationIssue } from '../../types';
 import { animationGroupOwners, isTimelineAnimation } from '../../connectionValidation';
 import { ParameterField } from './ParameterFields';
 import { groupParameters, parameterPresentation } from '../../parameterEditing';
-import { accentClass, blockIcon } from '../../blockVisuals';
+import { accentClass } from '../../blockVisuals';
+import { BlockIcon } from '../BlockIcon';
 import { compatiblePort, pendingLinkFor, showWithOptions } from '../../connectionSuggestions';
 
 const HELP_KEY = 'manim-studio.parameter-help';
+
+export function isHttpCitationUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, explanation, onExplain }: { node: StudioNode; issue?: ValidationIssue; onAddTimeline: () => void; canExplain: boolean; explaining: boolean; explanation: NodeExplanation | null; onExplain: () => void }) {
   const updateParameter = useStudio((state) => state.updateParameter);
@@ -19,11 +31,10 @@ export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, 
     field?.scrollIntoView({ block: 'nearest' });
     field?.focus({ preventScroll: true });
   }, [issue]);
-  const component = useStudio((state) => state.components.find((item) => item.id === node.data.componentId));
+  const component = useStudio((state) => getComponentById(state.components, node.data.componentId));
   // A joined string keeps the selector stable between renders.
   const connected = useStudio((state) => state.edges.filter((edge) => edge.target === node.id).map((edge) => edge.targetHandle ?? '').sort().join('|'));
   const presentation = component?.presentation;
-  const Icon = blockIcon(presentation?.icon, node.data.category);
   const specs = component?.parameters ?? {};
   const groups = groupParameters(specs, presentation, node.data.parameters, new Set(connected ? connected.split('|') : []));
   const [showHelp, setShowHelp] = useState(() => {
@@ -46,10 +57,14 @@ export function Inspector({ node, issue, onAddTimeline, canExplain, explaining, 
     return state.nodes.find((candidate) => candidate.id === owner)?.data.name;
   });
   return <div className="inspector-content">
-    <div className="inspector-title"><span className={`inspector-icon ${accentClass(node.data.category)}`}><Icon size={15} /></span><div><strong>{node.data.name}</strong><small>{node.data.componentId}</small></div></div>
+    <div className="inspector-title"><span className={`inspector-icon ${accentClass(node.data.category)}`}><BlockIcon token={presentation?.icon} category={node.data.category} size={15} /></span><div><strong>{node.data.name}</strong><small>{node.data.componentId}</small></div></div>
     <p className="inspector-description">{node.data.description}</p>
     <div className="explain-action"><button className="button button-quiet compact" disabled={!canExplain || explaining} title={canExplain ? 'Explain this block and its current values' : 'Configure an LLM provider on the API server to enable explanations'} onClick={onExplain}>{explaining ? <LoaderCircle className="spin" size={13} /> : <CircleHelp size={13} />}{explaining ? 'Explaining' : 'Explain with AI'}</button>{!canExplain && <small>LLM unavailable</small>}</div>
-    {explanation && <section className="node-explanation" aria-label="AI node explanation"><p>{explanation.explanation}</p>{explanation.parameterNotes.length > 0 && <div className="explanation-notes">{explanation.parameterNotes.map((note) => <div key={note.parameter}><strong>{note.parameter.replaceAll('_', ' ')}</strong><span>{note.note}</span></div>)}</div>}{explanation.caveats.length > 0 && <ul>{explanation.caveats.map((caveat, index) => <li key={`${index}-${caveat}`}>{caveat}</li>)}</ul>}{explanation.evidence.length > 0 && <div className="explanation-sources"><span>GROUNDED IN</span>{explanation.evidence.map((item) => <a key={item.recordId} href={item.sourceUrl} target="_blank" rel="noreferrer">{item.sourceTitle}<ExternalLink size={10} /></a>)}</div>}</section>}
+    {explanation && <section className="node-explanation" aria-label="AI node explanation"><p>{explanation.explanation}</p>{explanation.parameterNotes.length > 0 && <div className="explanation-notes">{explanation.parameterNotes.map((note) => <div key={note.parameter}><strong>{note.parameter.replaceAll('_', ' ')}</strong><span>{note.note}</span></div>)}</div>}{explanation.caveats.length > 0 && <ul>{explanation.caveats.map((caveat, index) => <li key={`${index}-${caveat}`}>{caveat}</li>)}</ul>}{explanation.evidence.length > 0 && <div className="explanation-sources"><span>GROUNDED IN</span>{explanation.evidence.map((item) => (
+      isHttpCitationUrl(item.sourceUrl)
+        ? <a key={item.recordId} href={item.sourceUrl.trim()} target="_blank" rel="noreferrer">{item.sourceTitle}<ExternalLink size={10} /></a>
+        : <span key={item.recordId} className="explanation-source-text" title={item.sourceUrl}>{item.sourceTitle}</span>
+    ))}</div>}</section>}
     {objectLink && showWith.length > 0 && <div className="show-with" role="group" aria-label="Show this block">
       <span>Not in the video yet. Show it with</span>
       {showWith.map((animation) => {

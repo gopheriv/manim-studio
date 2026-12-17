@@ -14,10 +14,14 @@ export default tseslint.config(
     },
     plugins: { 'react-hooks': reactHooks },
     rules: {
-      // Correctness gates: hook order and unused code fail the build.
+      // React 19 & hooks correctness gates: zero warnings tolerated.
       'react-hooks/rules-of-hooks': 'error',
-      // Dependency arrays are reviewed by hand; several effects intentionally omit stable refs.
-      'react-hooks/exhaustive-deps': 'warn',
+      'react-hooks/exhaustive-deps': 'error',
+      'react-hooks/refs': 'error',
+      'react-hooks/immutability': 'error',
+      'react-hooks/purity': 'error',
+      'react-hooks/static-components': 'error',
+      'react-hooks/set-state-in-render': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },
   },

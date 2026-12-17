@@ -1,12 +1,11 @@
 import { AlertCircle, ArrowDownToLine, HardDrive, History as HistoryIcon, LoaderCircle, Terminal, Trash2 } from 'lucide-react';
-import { api } from '../../api';
 import { renderStageLabel } from '../../sceneOutputs';
 import type { AccountStorage, RenderJob, StoredRender } from '../../types';
-import { useQueryWrapper } from '../../workspace/queries';
+import { useStudioQuerySceneRevisions } from '../../workspace/queries';
 import { formatBytes } from './AssetsPanel';
 
 export function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projectId: string; sceneId: string; updatedAt: string }) {
-  const query = useQueryWrapper(['scene-revisions', projectId, sceneId, updatedAt], () => api.sceneRevisions(projectId, sceneId), 15_000, true);
+  const query = useStudioQuerySceneRevisions(projectId, sceneId, updatedAt);
   if (query.isError) return <p className="revision-history" role="status">Could not load saved scene revisions.</p>;
   if (!query.data?.length) return null;
   return <details className="revision-history" open>

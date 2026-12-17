@@ -3,7 +3,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { BLOCK_CATEGORIES, BLOCK_ICONS, accentClass, accentColor, blockIcon } from './blockVisuals';
 
-const styles = readFileSync(fileURLToPath(new URL('./styles.css', import.meta.url)), 'utf8');
+function readStylesWithImports(entryUrl: URL): string {
+  const source = readFileSync(fileURLToPath(entryUrl), 'utf8');
+  return source.replace(/@import\s+['"](\.[^'"]+)['"];/g, (_match, relativePath: string) =>
+    readStylesWithImports(new URL(relativePath, entryUrl)),
+  );
+}
+
+const styles = readStylesWithImports(new URL('./styles.css', import.meta.url));
 
 describe('block visuals', () => {
   it('maps every icon token to a distinct component for the common shapes', () => {

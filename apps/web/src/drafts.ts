@@ -1,5 +1,6 @@
 import type { ProjectDocument } from './types';
 import { browserAccountId } from './api';
+import { isValidWorkspaceDraft } from './workspace/projectValidation';
 
 const DRAFT_PREFIX = 'manim-studio.workspace-draft.v1:';
 const ACTIVE_DRAFT_KEY = 'manim-studio.active-workspace-draft.v1';
@@ -48,8 +49,8 @@ export function readWorkspaceDraft(key: string, storage?: Storage): WorkspaceDra
   try {
     const raw = resolveStorage(storage)?.getItem(storageKey(key));
     if (!raw) return null;
-    const value = JSON.parse(raw) as WorkspaceDraft;
-    if (value.key !== key || !value.project || !value.project.graph || !value.project.scene) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!isValidWorkspaceDraft(value, key)) return null;
     return value;
   } catch {
     return null;

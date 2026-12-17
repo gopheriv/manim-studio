@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toProjectDocument, useStudio } from './store';
+import { componentMapFor, getComponentById, toProjectDocument, useStudio } from './store';
 import type { ComponentDefinition } from './types';
 
 function component(id: string, name: string, category: string, kind: string,
@@ -284,5 +284,22 @@ describe('studio graph state', () => {
     expect(useStudio.getState().nodes).toHaveLength(2);
     expect(useStudio.getState().nodes[1].id).not.toBe(nodeId);
     expect(useStudio.getState().nodes[1].position).toEqual({ x: 46, y: 56 });
+  });
+
+  it('caches component catalog lookups per array reference and resets parameter merge state on loadProject', () => {
+    const list = [circle, create];
+    const map1 = componentMapFor(list);
+    const map2 = componentMapFor(list);
+    expect(map1).toBe(map2);
+    expect(getComponentById(list, 'geometry.circle')).toBe(circle);
+    expect(getComponentById(list, 'missing.block')).toBeUndefined();
+
+    const nodeId = useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    useStudio.getState().updateParameter(nodeId, 'radius', 2);
+    expect(useStudio.getState().lastParameterEdit?.key).toBe(`${nodeId}::radius`);
+
+    const doc = toProjectDocument(useStudio.getState(), 'Saved');
+    useStudio.getState().loadProject(doc);
+    expect(useStudio.getState().lastParameterEdit).toBeNull();
   });
 });

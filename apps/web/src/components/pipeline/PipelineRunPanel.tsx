@@ -1,19 +1,10 @@
 import { AlertCircle, Check, CircleDashed, LoaderCircle, X } from 'lucide-react';
-import type { ClaimOutcome, LessonProblem, LessonStatus, PipelineClaim, PipelineRun, PipelineStage, TwinFinding } from '../../types';
+import type { ClaimOutcome, LessonProblem, LessonStatus, PipelineClaim, PipelineRun, TwinFinding } from '../../types';
+import { isPipelineActive, PIPELINE_STAGES } from '../../workspace/pipelineStatus';
 
-const STAGES: { id: PipelineStage; label: string }[] = [
-  { id: 'storyboarding', label: 'Storyboard' },
-  { id: 'lowering', label: 'Build blocks' },
-  { id: 'validating', label: 'Compile & verify' },
-  { id: 'simulating', label: 'Visual twin' },
-  { id: 'rendering_preview', label: 'Preview render' },
-  { id: 'inspecting', label: 'Vision check' },
-];
-const ACTIVE = new Set(['created', 'retrieving', 'proposing', 'validating', 'repairing', ...STAGES.map((stage) => stage.id)]);
+export { isPipelineActive };
 
-export function isPipelineActive(status: string): boolean {
-  return ACTIVE.has(status);
-}
+const STAGES = PIPELINE_STAGES;
 
 function stageState(run: PipelineRun, index: number): 'done' | 'active' | 'pending' | 'failed' {
   const current = STAGES.findIndex((stage) => stage.id === run.pipeline?.stage);

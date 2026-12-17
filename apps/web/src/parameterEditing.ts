@@ -1,4 +1,5 @@
 import type { BlockPresentation, ParameterDefinition, ParameterPresentation } from './types';
+import { deepEqual } from './utils/deepEqual';
 
 /** Pure editing logic for block parameters: presentation fallbacks, list and table operations, parsing and formatting. */
 
@@ -50,7 +51,7 @@ export function groupParameters(
 }
 
 export function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return deepEqual(left, right);
 }
 
 // -- limits ---------------------------------------------------------------------------------------------------------

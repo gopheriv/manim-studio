@@ -1,0 +1,82 @@
+:root {
+  color-scheme: dark;
+  font-family: var(--sans);
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+
+  /* Core surfaces */
+  --bg: #090d14;
+  --surface-input: #0c131a;
+  --surface-deep: #0b1118;
+  --panel: #101720;
+  --panel-2: #131c27;
+  --panel-3: #172230;
+  --surface-hover: #141f29;
+  --surface-hover-alt: #1a2531;
+
+  /* Borders */
+  --border: #202c39;
+  --border-soft: #1a2531;
+  --border-subtle: #1d2935;
+  --border-strong: #2a3744;
+  --border-focus: #428c82;
+
+  /* Text hierarchy */
+  --text: #dbe2ea;
+  --text-strong: #e4edf2;
+  --text-secondary: #a4b1bf;
+  --muted: #7b8a9b;
+  --muted-alt: #718193;
+  --faint: #526171;
+
+  /* Brand & semantic accents */
+  --teal: #62d4c4;
+  --teal-deep: #1d9187;
+  --amber: #e3aa70;
+  --purple: #b89ce9;
+  --red: #f08181;
+  --danger-bg: #2b1a1d;
+  --danger-border: #703d42;
+  --danger-text: #ffc0b6;
+  --success-bg: #16241f;
+  --success-border: #315d4d;
+  --success-text: #b6e5d1;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 9px;
+  --radius-panel: 11px;
+
+  /* Typography */
+  --mono: 'DM Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  --sans: 'DM Sans', Inter, ui-sans-serif, system-ui, sans-serif;
+  --display: 'Space Grotesk', 'DM Sans', sans-serif;
+}
+
+/* One accent per block category (see blockVisuals.ts). The key is used because category names are not valid class names. */
+.accent-default { --accent: #9aa8b6; --accent-bg: #1f2a35; }
+.accent-scene { --accent: #8ec2ec; --accent-bg: #1b3040; }
+.accent-geometry { --accent: #69d5c5; --accent-bg: #14352f; }
+.accent-plotting { --accent: #7fd68a; --accent-bg: #173524; }
+.accent-text { --accent: #ba9dec; --accent-bg: #2a2340; }
+.accent-algebra { --accent: #d9a1e6; --accent-bg: #35223c; }
+.accent-trackers { --accent: #e3cf78; --accent-bg: #37321b; }
+.accent-physics { --accent: #8eaeeb; --accent-bg: #1d2b47; }
+.accent-animation { --accent: #e4ad75; --accent-bg: #38281b; }
+.accent-control { --accent: #e394b0; --accent-bg: #382331; }
+.accent-layout { --accent: #a4b6c9; --accent-bg: #232f3c; }
+.accent-statistics { --accent: #f09a7a; --accent-bg: #3a241c; }
+.accent-networks { --accent: #6fc3e8; --accent-bg: #17303d; }
+.accent-three-d { --accent: #a5a8f2; --accent-bg: #26274b; }
+
+[class*="accent-"] {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.node-accent[class*="accent-"] {
+  background: var(--accent);
+}

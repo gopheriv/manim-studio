@@ -1,6 +1,5 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { loadEnv } from 'vite';
 import { fileURLToPath } from 'node:url';
 
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -45,6 +44,36 @@ export default defineConfig(({ mode }) => {
     plugins: [monacoUsesPinnedDomPurify({ requireInBuild: true }), react()],
     optimizeDeps: {
       rolldownOptions: { plugins: [monacoUsesPinnedDomPurify()] },
+    },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'xyflow',
+                test: /[\\/]node_modules[\\/](@xyflow|d3-|internmap)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'tanstack-query',
+                test: /[\\/]node_modules[\\/]@tanstack[\\/]react-query[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'lucide-icons',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
     },
     server: {
       port: 5173,
