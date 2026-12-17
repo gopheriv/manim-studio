@@ -1,6 +1,8 @@
 """Fail unless every DOMPurify copy in a built web bundle is the pinned version.
 
-    python3 .github/scripts/check_web_dompurify.py ASSETS_DIR 3.5.1
+    python3 .github/scripts/check_web_dompurify.py ASSETS_DIR [EXPECTED_VERSION]
+
+If EXPECTED_VERSION is omitted, it is read from `package.json` (`overrides.dompurify`).
 
 Monaco vendors its own DOMPurify, so an npm override alone does not reach the browser. Minified DOMPurify
 assigns its version right before its `removed` list (`t.version=`3.5.1`,t.removed=[]`); that signature finds
@@ -8,6 +10,7 @@ every copy, whichever chunk it lands in.
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from collections import Counter
@@ -24,8 +27,21 @@ def copies(assets: Path) -> Counter:
     return found
 
 
+def expected_from_package_json() -> str:
+    package_json = Path(__file__).resolve().parents[2] / "package.json"
+    data = json.loads(package_json.read_text(encoding="utf-8"))
+    version = data.get("overrides", {}).get("dompurify")
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError(f"Could not read overrides.dompurify from {package_json}")
+    return version.strip()
+
+
 def main() -> int:
-    assets, expected = Path(sys.argv[1]), sys.argv[2]
+    if len(sys.argv) < 2:
+        print("Usage: check_web_dompurify.py ASSETS_DIR [EXPECTED_VERSION]", file=sys.stderr)
+        return 2
+    assets = Path(sys.argv[1])
+    expected = sys.argv[2] if len(sys.argv) >= 3 else expected_from_package_json()
     found = copies(assets)
     for (name, version), count in sorted(found.items()):
         print(f"DOMPurify {version} in {name} ({count})")

@@ -19,6 +19,9 @@ jobs:
     name: Private renderer round trip
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      DOCKER_BUILDKIT: '1'
+      COMPOSE_DOCKER_CLI_BUILD: '1'
     steps:
       - uses: actions/checkout@v6
       - name: Build, start the renderer and render through a remote-mode editor

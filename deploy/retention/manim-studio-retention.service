@@ -5,13 +5,19 @@
 #   Preview first: ${MONITOR_COMPOSE} exec -T api python -m app.retention --dry-run
 [Unit]
 Description=Manim Studio retention sweep
-Wants=docker.service
+Requires=docker.service
 After=docker.service
+ConditionPathExists=/etc/manim-studio/monitor.env
 
 [Service]
 Type=oneshot
 EnvironmentFile=/etc/manim-studio/monitor.env
 ExecStart=/bin/sh -c '${MONITOR_COMPOSE} exec -T api python -m app.retention'
+Nice=10
+IOSchedulingClass=idle
 TimeoutStartSec=900
 NoNewPrivileges=yes
 PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

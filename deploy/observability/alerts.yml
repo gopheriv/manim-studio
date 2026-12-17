@@ -1,0 +1,78 @@
+groups:
+  - name: manim-studio-api
+    rules:
+      - alert: ManimStudioApiDown
+        expr: up{job="manim-studio-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Manim Studio API Prometheus scrape target is down"
+          description: "Prometheus could not scrape http://api:8000/metrics for 2 minutes."
+
+      - alert: ManimStudioHigh5xxRate
+        expr: >
+          sum(rate(manim_studio_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(manim_studio_http_requests_total[5m])), 1e-6) > 0.05
+          and sum(increase(manim_studio_http_requests_total{status=~"5.."}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Elevated HTTP 5xx error rate on Manim Studio API"
+          description: "More than 5% of API requests returned HTTP 5xx over the last 5 minutes."
+
+      - alert: ManimStudioHighApiLatencyP95
+        expr: >
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (
+              rate(manim_studio_http_request_duration_seconds_bucket{route!~"/api/(renders|graphs/preview-frame|ai/.*)"}[5m])
+            )
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency on interactive Manim Studio API route {{ $labels.route }}"
+          description: "p95 latency exceeded 2 seconds for 10 minutes on {{ $labels.route }}."
+
+      - alert: ManimStudioBrokerDispatchFailures
+        expr: sum(increase(manim_studio_stage_duration_seconds_count{stage="broker_dispatch",outcome="error"}[15m])) >= 3
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Manim Studio API failed to dispatch renders to Celery/Redis"
+          description: "At least 3 broker_dispatch stage errors occurred in the last 15 minutes."
+
+      - alert: ManimStudioNativePreviewFailures
+        expr: sum(increase(manim_studio_stage_duration_seconds_count{stage="native_preview",outcome="error"}[15m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated Manim Studio native preview failures"
+          description: "At least 5 native_preview stage errors occurred in the last 15 minutes."
+
+      # Note: `manim_studio_renders_total` is recorded inside the process that executes renders.
+      # In Compose Celery mode, asynchronous render failures happen in `render-worker` and are monitored
+      # via `deploy/monitor/` (`monitor_hosted.py` querying PostgreSQL `render_jobs`). This rule covers
+      # API instances running with `MANIM_STUDIO_RENDER_QUEUE=local`.
+      - alert: ManimStudioLocalRenderFailuresHigh
+        expr: sum(increase(manim_studio_renders_total{outcome="failed"}[1h])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated in-process Manim Studio render failures"
+          description: "At least 5 local in-process render attempts failed over the last hour."
+
+      - alert: ManimStudioAdmissionRejectionsSpike
+        expr: sum by (reason) (rate(manim_studio_admission_rejections_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained admission rejections ({{ $labels.reason }})"
+          description: "More than 0.5 requests/sec were rejected for reason={{ $labels.reason }} over 5 minutes."

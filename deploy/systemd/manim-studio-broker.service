@@ -9,6 +9,7 @@
 Description=Manim Studio render sandbox broker
 Requires=docker.service
 After=docker.service
+ConditionPathExists=/etc/manim-studio/broker.env
 
 [Service]
 Type=simple
@@ -19,6 +20,9 @@ ExecStartPre=/usr/bin/rm -f /run/manim-studio/sandbox.sock
 ExecStart=/usr/bin/python3 ${MANIM_STUDIO_CHECKOUT}/services/api/app/sandbox_transport.py serve /run/manim-studio/sandbox.sock ${MANIM_STUDIO_RENDER_IMAGE_ID}
 Restart=always
 RestartSec=2
+UMask=0027
+MemoryMax=512M
+TasksMax=256
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full

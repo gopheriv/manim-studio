@@ -1,0 +1,5 @@
+# Optional HSTS snippet for a public production HTTPS hostname (NEVER mount on localhost or disposable self-signed
+# stacks, because HSTS pins the browser to HTTPS across ports on localhost).
+# Mount into /etc/nginx/snippets/optional-hsts.conf so it is included on every response location:
+#   - ./deploy/nginx-hsts.conf.example:/etc/nginx/snippets/optional-hsts.conf:ro
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;

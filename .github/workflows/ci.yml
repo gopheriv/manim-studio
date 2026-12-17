@@ -29,10 +29,13 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint and typecheck
+    name: Lint, static config and PR security checks
     if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
+      TRIVY_VERSION: v0.77.0
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -44,12 +47,119 @@ jobs:
           version: '0.11.6'
       - name: Install Node dependencies
         run: npm ci
-      - name: Ruff (backend)
-        run: uvx ruff@0.15.20 check services/api
+      - name: Ruff (backend, deploy and CI scripts)
+        run: uvx ruff@0.15.20 check services/api deploy/windows .github/scripts
       - name: ESLint (frontend)
         run: npm run lint
       - name: TypeScript
         run: npm run typecheck
+      - name: Production frontend build
+        run: npm run build
+      - name: Verify pinned DOMPurify in built web bundle
+        run: python3 .github/scripts/check_web_dompurify.py apps/web/dist/assets
+      - name: Audit runtime npm dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Validate Docker Compose overlays
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.observability.yml config --quiet
+          POSTGRES_PASSWORD=ci-check MANIM_STUDIO_DB_APP_PASSWORD=ci-check \
+            MANIM_STUDIO_PUBLIC_ORIGIN=https://ci.example \
+            MANIM_STUDIO_SANDBOX_DIR=/tmp/ci-sandbox MANIM_STUDIO_TLS_DIR=/tmp/ci-tls \
+            docker compose -f docker-compose.yml -f docker-compose.hosted.yml config --quiet
+          POSTGRES_PASSWORD=ci-check MANIM_STUDIO_DB_APP_PASSWORD=ci-check \
+            MANIM_STUDIO_RENDERER_BIND=100.64.0.1 MANIM_STUDIO_RENDERER_TOKEN=ci-check \
+            docker compose -f docker-compose.yml -f docker-compose.renderer.yml config --quiet
+      - name: Validate nginx configuration syntax
+        run: |
+          mkdir -p "$RUNNER_TEMP/nginx-tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -keyout "$RUNNER_TEMP/nginx-tls/site.key" -out "$RUNNER_TEMP/nginx-tls/site.crt" 2>/dev/null
+          docker run --rm --add-host api:127.0.0.1 \
+            -v "$PWD/deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/deploy/nginx-security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro" \
+            -v "$PWD/deploy/nginx-hosted.conf:/etc/nginx/manim-studio-listeners/hosted.conf:ro" \
+            -v "$RUNNER_TEMP/nginx-tls:/etc/manim-studio/tls:ro" \
+            nginx:1.30.8-alpine3.24-slim nginx -t
+      - name: Scan repository lockfiles and secrets for critical issues
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          skip-dirs: node_modules,apps/web/node_modules,apps/web/dist
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+  unit-fast:
+    name: Fast unit, deploy-config and PostgreSQL migration checks
+    if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_DB: manim_studio_ci
+          POSTGRES_USER: manim
+          POSTGRES_PASSWORD: ci-owner-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U manim -d manim_studio_ci"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.11.6'
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+      - name: Install Cairo and Pango build headers (no TeX Live)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libcairo2-dev libpango1.0-dev
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Install locked Python dependencies
+        working-directory: services/api
+        run: |
+          uv sync --frozen
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Frontend unit tests
+        run: npm test
+      - name: Fast backend hardening, deploy and database tests
+        working-directory: services/api
+        run: |
+          python -m pytest \
+            tests/test_deploy_config.py \
+            tests/test_database.py \
+            tests/test_readiness.py \
+            tests/test_hosted_controls.py \
+            tests/test_startup_and_controls_hardening.py \
+            tests/test_ai_quota_hardening.py \
+            tests/test_storage_integrity_hardening.py \
+            tests/test_challenger_regressions.py \
+            tests/test_modernization.py
+      - name: PostgreSQL 18 Alembic upgrade/downgrade and role provisioning round-trip
+        working-directory: services/api
+        env:
+          DATABASE_URL: postgresql+psycopg://manim:ci-owner-password@127.0.0.1:5432/manim_studio_ci
+          MANIM_STUDIO_AUTO_CREATE_SCHEMA: 'false'
+          MANIM_STUDIO_DB_APP_ROLE: manim_app
+          MANIM_STUDIO_DB_APP_PASSWORD: ci-app-password
+        run: |
+          python -m alembic upgrade head
+          python -m alembic downgrade base
+          python -m app.provision_database
 
   test:
     name: Unit, backend and smoke browser tests
@@ -192,6 +302,9 @@ jobs:
     if: ${{ !inputs.hosted || inputs.hosted == 'none' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      DOCKER_BUILDKIT: '1'
+      COMPOSE_DOCKER_CLI_BUILD: '1'
     steps:
       - uses: actions/checkout@v6
       - name: Build images and verify render recovery in the Linux Compose stack
@@ -206,6 +319,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      DOCKER_BUILDKIT: '1'
+      COMPOSE_DOCKER_CLI_BUILD: '1'
       # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
       TRIVY_VERSION: v0.77.0
     steps:
@@ -300,6 +415,8 @@ jobs:
     runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 150
     env:
+      DOCKER_BUILDKIT: '1'
+      COMPOSE_DOCKER_CLI_BUILD: '1'
       MANIM_STUDIO_E2E_HOSTED_URL: https://localhost:8453
       MANIM_STUDIO_E2E_HOSTED_AI: enabled
       MANIM_STUDIO_E2E_LOCAL_CERT: '1'

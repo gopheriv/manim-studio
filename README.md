@@ -14,9 +14,9 @@ Manim Studio is a mathematical animation workspace built around Manim Community 
 - Local ManimCE rendering uses an asynchronous in-process queue. Docker Compose switches to Celery/Redis and a separate non-root renderer container with no external network route. Both modes use per-job directories, a 240-second timeout, process cleanup, cancellation, retained logs, and MP4 signature verification.
 - Project/job metadata is stored in SQLite locally or PostgreSQL in Compose. Generated source, logs, verified videos, and artifact manifests use per-job folders under the persistent data directory. Manifests record source and IR hashes, environment fingerprints, selected render settings, and output verification. Preview reuse checks these dependencies and the cached video's content hash.
 - Retrieval combines BM25 with curated math/animation synonyms over attributed Manim documentation records, registry components, verified examples, validated fixes, and user-saved graph templates. Saved templates can be inserted into the active scene; their nodes and timeline are rekeyed and appended. When configured, OpenAI embeddings and Qdrant add dense retrieval with rank fusion; saved-template text is embedded only after explicit reindex. Graph generation, repair, and node explanations are disabled until an LLM provider and model are configured.
-- GitHub Actions installs the pinned application, Manim, LaTeX, FFmpeg, and Playwright dependencies, then runs frontend tests, backend tests, the production build, and a real browser render/download/decode smoke test.
+- GitHub Actions runs fast PR quality gates (`lint` with Ruff, ESLint, TypeScript, production build + DOMPurify check, runtime `npm audit`, Compose/Nginx validation, and Trivy lockfile/secret scan; `unit-fast` with Vitest, hardening tests, and PostgreSQL 18 Alembic round-trip) alongside full Manim/LaTeX/FFmpeg/Playwright smoke tests and Docker Compose render recovery.
 
-See [catalog verification](docs/CATALOG_VERIFICATION.md) for the count by family, example proofs, and retrieval results. The [intelligence engine baseline](docs/INTELLIGENCE_ENGINE_BASELINE.md) records the versioned IR, proposal review, temporal scheduling, and source mapping. See [implementation status](docs/IMPLEMENTATION_PLAN.md), [architecture](docs/ARCHITECTURE.md), and [security notes](docs/SECURITY.md) for the rest of the system.
+See [developer workflow & onboarding](docs/DEVELOPMENT.md) for local setup, unified root scripts, and Windows-without-LaTeX workflows (including [Google Colab GPU/TeX offloading](docs/COLAB_GUIDE.md) and [`notebooks/`](notebooks/README.md)). See [catalog verification](docs/CATALOG_VERIFICATION.md) for the count by family, example proofs, and retrieval results. The [intelligence engine baseline](docs/INTELLIGENCE_ENGINE_BASELINE.md) records the versioned IR, proposal review, temporal scheduling, and source mapping. See [implementation status](docs/IMPLEMENTATION_PLAN.md), [architecture](docs/ARCHITECTURE.md), and [security notes](docs/SECURITY.md) for the rest of the system.
 
 ## Requirements
 
@@ -74,42 +74,38 @@ npm run dev
 
 ## Tests and build checks
 
+From the repository root, use the unified npm scripts (use `npm.cmd` in PowerShell if script execution policy restricts `.ps1`):
+
 ```powershell
-cd services/api
-uv sync
-uv run pytest
-uv run ruff check .
-cd ..\..
-npm ci
-npx playwright install chromium
-npm run lint
-npm test
-npm run typecheck
-npm run build
-npm run e2e
-cd services/api
-uv run python -m app.catalog.release
+npm run check          # lint:all, typecheck, test:web, test:deploy, build, dompurify:check
+npm run test:api:fast  # fast TeX-free backend suite (22 unit/IR/hardening/deploy/ops suites; ~35s on Windows)
+npm run test:api       # full backend suite (requires local LaTeX + dvisvgm)
+npm run e2e:smoke      # Playwright real-render smoke suite
+npm run e2e            # full Playwright suite
+npm run catalog:release
 ```
+
+On Windows machines without local LaTeX/`dvisvgm`, run `npm run test:api:fast` locally and use either Docker Compose, a [private Linux renderer](docs/private-renderer.md), or the [Google Colab guide](docs/COLAB_GUIDE.md) ([`notebooks/01_colab_remote_renderer.ipynb`](notebooks/01_colab_remote_renderer.ipynb) and [`notebooks/02_mathtex_catalog_test_runner.ipynb`](notebooks/02_mathtex_catalog_test_runner.ipynb)) for full MathTex renders and catalog verification. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the complete script table and developer workflow.
 
 To change a backend dependency, edit `services/api/pyproject.toml` and run `uv lock`. If you need a plain requirements file for another tool, run `uv export --frozen --no-dev -o requirements.txt` from `services/api`.
 
-`python -m app.catalog.release` fails if any block is missing editor presentation (an icon, a node-card summary, and a label, help text, group and control for every parameter). It reports the block count but does not require one. After changing a block, run `uv run python -m app.catalog.docs` to regenerate [docs/BLOCKS.md](docs/BLOCKS.md).
+`npm run catalog:release` (`python -m app.catalog.release`) fails if any block is missing editor presentation (an icon, a node-card summary, and a label, help text, group and control for every parameter). It reports the block count but does not require one. After changing a block, run `npm run docs:blocks` to regenerate [docs/BLOCKS.md](docs/BLOCKS.md).
 
-The backend suite validates, compiles, and executes a fixture for every registry entry. It also tests timeline and scene behavior, project storage, retrieval, AI provider contracts, and real render jobs. The Playwright suite starts the API and web app with temporary project data, authors and reopens lessons in Chromium, and checks still previews and downloaded MP4s with FFmpeg. GitHub Actions runs four jobs. `lint` runs Ruff, ESLint and TypeScript in about a minute. `test` runs the unit and backend suites, the production build, the browser smoke set (`npm run e2e:smoke`: parabola render and MP4 download, draft recovery, AI review) and the proposal and vision fixture specs. `e2e-full` runs the whole Playwright suite (about an hour) nightly and on pushes to `main` and tags, not on pull requests. `compose-render-recovery` builds the Docker images and exercises Celery render recovery. Tagged releases with fewer than 300 qualifying blocks are rejected.
+The backend suite validates, compiles, and executes a fixture for every registry entry. It also tests timeline and scene behavior, project storage, retrieval, AI provider contracts, deploy invariants, and real render jobs. The Playwright suite starts the API and web app with temporary project data, authors and reopens lessons in Chromium, and checks still previews and downloaded MP4s with FFmpeg. GitHub Actions runs on pushes to `main`, release tags, pull requests, and manual dispatches (no scheduled triggers): `lint` (Ruff, ESLint, TypeScript, production build + DOMPurify check, `npm audit`, Compose/Nginx validation, and Trivy repo scan), `unit-fast` (Vitest, hardening/deploy tests, and PostgreSQL 18 Alembic upgrade/downgrade round-trip), `test` (full backend suite + Playwright smoke and AI/vision fixtures), `compose-render-recovery` (Linux Docker Compose build + Celery recovery), plus `e2e-full` and `image-scan` on pushes/tags/manual runs, and hosted release gates on release tags and manual dispatches. Tagged releases with fewer than 300 qualifying blocks are rejected.
 
 Editor shortcuts: `Ctrl/Cmd+Z` undo, `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y` redo, `Ctrl/Cmd+C` copy selected nodes, `Ctrl/Cmd+V` paste, `Ctrl/Cmd+D` duplicate, `Ctrl/Cmd+S` save, and `Ctrl/Cmd+Enter` compile. Text inputs keep their normal undo/copy/paste behavior.
 
 ## Docker Compose
 
-With Docker Compose installed, run `docker compose up --build` and open <http://localhost:5173>. Compose starts PostgreSQL, Redis, Qdrant, the API, a Celery render worker, and the web front door. The web image serves the production `npm run build` bundle from an unprivileged nginx (`deploy/nginx.conf`) that proxies `/api` to the API; it does not run the Vite dev server. The API port is published on `127.0.0.1:8000` only, for local debugging. Alembic migrations run before the API and worker start. Project/job metadata and artifacts use persistent volumes. The API can reach Qdrant and has outbound access for configured OpenAI calls. A local Ollama server can be reached through the configured host-gateway URL. The renderer shares only the internal service network and has no external network route. API and worker containers run as non-root, drop Linux capabilities, enable `no-new-privileges`, use read-only container roots, and apply process and memory limits.
+With Docker Compose installed, run `docker compose up --build` and open <http://localhost:5173>. Compose starts PostgreSQL, Redis, Qdrant, the API, a Celery render worker, and the web front door. `Dockerfile.api` uses a multi-stage build so compilers and `-dev` headers never ship in the runtime image. The web image serves the production `npm run build` bundle from an unprivileged nginx (`deploy/nginx.conf` + `deploy/nginx-security-headers.conf`) that proxies `/api` to the API and blocks external access to `/metrics`; it does not run the Vite dev server. Optional overlays support local reload (`docker-compose.dev.yml`), internal Prometheus metrics scraping (`docker-compose.observability.yml`), invite-only hosted HTTPS (`docker-compose.hosted.yml`), and an isolated tailnet renderer (`docker-compose.renderer.yml`). The API port is published on `127.0.0.1:8000` only, for local debugging. Alembic migrations run before the API and worker start. Project/job metadata and artifacts use persistent volumes. The API can reach Qdrant and has outbound access for configured OpenAI calls. A local Ollama server can be reached through the configured host-gateway URL (disabled in hosted and renderer overlays). The renderer shares only the internal service network and has no external network route. API and worker containers run as non-root, drop Linux capabilities, enable `no-new-privileges`, use read-only container roots, and apply CPU, process, and memory limits.
 
 On a Linux Docker daemon with Compose 2.24.4 or later, run `python3 services/api/scripts/verify_compose_rendering.py` to exercise render recovery. The script creates a disposable Compose project on a loopback port, restarts Redis with a queued render, interrupts a Celery prefork child, and verifies both downloaded MP4s. It removes that test project's containers and volumes on exit. The Linux CI job runs the same command.
 
 ## Configuration
 
-For invite-only hosting with browser accounts and per-job containers, use the [hosted beta deployment guide](docs/HOSTED_BETA.md).
+For invite-only hosting with browser accounts and per-job containers, use the [hosted beta deployment guide](docs/HOSTED_BETA.md). For offloading renders to a second Linux machine or Google Colab, see [private renderer](docs/private-renderer.md) and the [Google Colab guide](docs/COLAB_GUIDE.md).
 
-Copy `.env.example` to `.env` for local overrides. The API reads:
+Copy `.env.example` to `.env` for local overrides. All backend settings are typed and validated in `services/api/app/config.py` (`StudioSettings`); `.env.example` lists every supported key (including database pool tuning, `MANIM_STUDIO_LOG_FORMAT`/`MANIM_STUDIO_LOG_LEVEL`, `MANIM_STUDIO_CORS_ORIGINS`, `MANIM_STUDIO_REDIS_RATE_LIMITS`, `MANIM_STUDIO_CELERY_MAX_TASKS_PER_CHILD`, hosted quotas, retention windows, and remote-renderer settings). Key variables:
 
 - `MANIM_STUDIO_DATA_DIR` — project, render-job, logs, and local artifacts directory.
 - `MANIM_STUDIO_ARTIFACT_STORE` — `local` (default) or `s3`. S3 mode uploads verified MP4 files and streams them from object storage through the API.
@@ -127,7 +123,7 @@ Copy `.env.example` to `.env` for local overrides. The API reads:
 - Create animation runs use `MANIM_STUDIO_PIPELINE_REPAIR_ROUNDS` (2, at most 4 per stage) and `MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS` (1800) and run on `MANIM_STUDIO_PIPELINE_WORKERS` (2) background threads. Vision review in the pipeline uses `MANIM_STUDIO_VISION_MODEL` when set, otherwise the resolved OpenAI model. `MANIM_STUDIO_PIPELINE_VISION=off` stops sending preview frames.
 - `MANIM_STUDIO_VISION_PROVIDER` and `MANIM_STUDIO_VISION_MODEL` enable optional review from **Visual checks** after an export. Choose `openai` or `ollama` and a model that supports multiple input images and structured output. OpenAI uses the server's `OPENAI_API_KEY`. Ollama uses `MANIM_STUDIO_OLLAMA_URL`. Leave the vision model empty to disable new requests. Clicking **Send frames for review** shares up to four decoded images, their sample and block context, and the optional objective with the configured provider.
 - `MANIM_STUDIO_CODEX_CLI` and `MANIM_STUDIO_CODEX_TIMEOUT_SECONDS` — optional path to the Codex executable and its request timeout (default `300` seconds). Codex runs with ephemeral session files, a read-only sandbox, and an empty temporary working directory.
-- `MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS` sets the shared output allowance for tracked OpenAI and Ollama generation and repair. It defaults to `4600`. The run status reports charged allowance and provider token counts.
+- `MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS` sets the shared output allowance for tracked OpenAI and Ollama generation and repair. It defaults to `60000` when reasoning effort is enabled and `4600` without reasoning. The run status reports charged allowance and provider token counts.
 - `MANIM_STUDIO_PROPOSAL_COST_LIMIT_USD` enables a shared cost ceiling for tracked OpenAI Responses calls. Set both `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to the rates for the configured model. The provider must support input-token counting. [Budget API](docs/API.md#versioned-scene-and-proposal-endpoints)
 - `MANIM_STUDIO_CANDIDATE_RENDER_SECONDS` sets the time budget for a linked proposal render, including video verification and visual checks. It defaults to `240`. Worker recovery keeps the original deadline.
 - `MANIM_STUDIO_OPENAI_BASE_URL` — optional OpenAI-compatible Responses API base URL (default `https://api.openai.com/v1`).

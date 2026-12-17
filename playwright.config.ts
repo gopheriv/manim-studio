@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const apiPort = Number(process.env.MANIM_STUDIO_E2E_API_PORT ?? 8010);
 const webPort = Number(process.env.MANIM_STUDIO_E2E_WEB_PORT ?? 5174);
@@ -14,6 +15,12 @@ const visionUrl = `http://127.0.0.1:${visionPort}`;
 const proposalFixture = process.env.MANIM_STUDIO_E2E_PROPOSALS === '1';
 const proposalPort = Number(process.env.MANIM_STUDIO_E2E_PROPOSAL_PORT ?? 8023);
 const proposalUrl = `http://127.0.0.1:${proposalPort}`;
+
+const venvPython = process.platform === 'win32'
+  ? resolve('services/api/.venv/Scripts/python.exe')
+  : resolve('services/api/.venv/bin/python');
+const apiPython = process.env.MANIM_STUDIO_E2E_PYTHON
+  ?? (existsSync(venvPython) ? JSON.stringify(venvPython) : 'python');
 
 export default defineConfig({
   testDir: './e2e',
@@ -36,7 +43,7 @@ export default defineConfig({
     ...(visionFixture ? [{ command: `node e2e/fixtures/vision-provider.mjs ${visionPort}`, url: `${visionUrl}/health`, timeout: 10_000 }] : []),
     ...(proposalFixture ? [{ command: `node e2e/fixtures/proposal-provider.mjs ${proposalPort}`, url: `${proposalUrl}/health`, timeout: 10_000 }] : []),
     {
-      command: `python -m uvicorn app.main:app --host 127.0.0.1 --port ${apiPort}`,
+      command: `${apiPython} -m uvicorn app.main:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: 'services/api',
       url: `${apiUrl}/api/health`,
       timeout: 120_000,
