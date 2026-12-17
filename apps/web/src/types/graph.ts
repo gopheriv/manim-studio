@@ -92,6 +92,23 @@ export type TimelineEvent = {
   easing?: 'linear' | 'smooth' | 'ease_in_sine' | 'ease_out_sine' | 'ease_in_out_sine';
 };
 
+export type AudioClipKind = 'voiceover' | 'music' | 'sfx';
+
+export type AudioClip = {
+  id: string;
+  label: string;
+  kind: AudioClipKind;
+  assetId: string;
+  start: number;
+  trimStart: number;
+  duration: number;
+  volume: number;
+  fadeIn: number;
+  fadeOut: number;
+  muted: boolean;
+  captionText?: string | null;
+};
+
 export type SceneConfig = {
   background: string;
   quality: 'preview' | 'production';
@@ -124,6 +141,7 @@ export type SceneDocument = {
   name: string;
   graph: ProjectGraph;
   timeline: TimelineEvent[];
+  audioTracks?: AudioClip[];
   rendererConfig: SceneConfig;
   createdAt: string;
   updatedAt: string;
@@ -143,6 +161,7 @@ export type ProjectDocument = {
   name: string;
   graph: ProjectGraph;
   timeline: TimelineEvent[];
+  audioTracks?: AudioClip[];
   scene: SceneConfig;
   scenes?: SceneDocument[];
   activeSceneId?: string | null;

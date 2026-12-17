@@ -1,5 +1,5 @@
 import '@xyflow/react/dist/style.css';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { Activity, AlertCircle, ClipboardPaste, Copy, Gauge, LoaderCircle, Redo2, Shapes, Undo2, X } from 'lucide-react';
 import { GraphCanvas } from './components/canvas/GraphCanvas';
@@ -41,6 +41,7 @@ export {
 } from './workspace/recovery';
 
 const EMPTY_SCENES: SceneDocument[] = [];
+const RendererSettingsDialog = lazy(() => import('./components/renderer/RendererSettingsDialog'));
 
 function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const { screenToFlowPosition } = useReactFlow();
@@ -50,6 +51,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const nodes = useStudio((state) => state.nodes);
   const edges = useStudio((state) => state.edges);
   const timeline = useStudio((state) => state.timeline);
+  const audioTracks = useStudio((state) => state.audioTracks);
   const scene = useStudio((state) => state.scene);
   const currentProject = useStudio((state) => state.project);
   const dirty = useStudio((state) => state.dirty);
@@ -62,6 +64,9 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const setSelectedNodeId = useStudio((state) => state.setSelectedNodeId);
   const addNode = useStudio((state) => state.addNode);
   const setTimeline = useStudio((state) => state.setTimeline);
+  const addAudioClip = useStudio((state) => state.addAudioClip);
+  const updateAudioClip = useStudio((state) => state.updateAudioClip);
+  const removeAudioClip = useStudio((state) => state.removeAudioClip);
   const setScene = useStudio((state) => state.setScene);
   const removeNodes = useStudio((state) => state.removeNodes);
 
@@ -69,6 +74,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const [dockTab, setDockTab] = useState<DockTab>('Timeline');
   const [message, setMessage] = useState<WorkspaceMessage | null>(null);
   const [busy, setBusy] = useState<BusyAction>(null);
+  const [rendererSettingsOpen, setRendererSettingsOpen] = useState(false);
 
   const { panelSizes, resizePanelTo } = usePanelLayout();
   const lesson = useParabolaLesson({ currentProjectId: currentProject?.id });
@@ -268,6 +274,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         renderActive={rendering.renderActive}
         renderUnavailable={renderUnavailable}
         sceneExport={sceneExport}
+        rendererBackend={rendering.rendererBackend}
         remoteRenderer={remoteRenderer}
         health={rendering.healthQuery.data}
         examples={lifecycle.examplesQuery.data ?? []}
@@ -288,6 +295,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         onSave={() => void lifecycle.save()}
         onCompile={() => void rendering.compile()}
         onRender={() => void rendering.render()}
+        onOpenRendererSettings={() => setRendererSettingsOpen(true)}
       />
 
       <ToastBanner message={message} onDismiss={() => setMessage(null)} />
@@ -404,6 +412,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             renderStale={rendering.renderStale}
             renderUnavailable={renderUnavailable}
             renderBlocked={renderBlocked}
+            rendererBackend={rendering.rendererBackend}
+            remoteRenderer={remoteRenderer}
             busy={busy}
             sceneExport={sceneExport}
             finalExport={finalExport}
@@ -423,6 +433,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             onRepairVisualFinding={(index) => void ai.repairVisualFinding(index)}
             onRender={() => void rendering.render()}
             onRenderFinal={() => void rendering.render({ quality: 'production' })}
+            onOpenRendererSettings={() => setRendererSettingsOpen(true)}
           />
 
           <section className="properties-panel panel">
@@ -463,10 +474,17 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         nodes={nodes}
         edges={edges}
         timeline={timeline}
+        audioTracks={audioTracks}
+        projectName={lifecycle.projectName}
         selectedNodeId={selectedNodeId}
         playheadTime={playheadTime}
         onPlayheadChange={setPlayheadTime}
         onTimelineChange={setTimeline}
+        onAddAudioClip={addAudioClip}
+        onUpdateAudioClip={updateAudioClip}
+        onRemoveAudioClip={removeAudioClip}
+        onAssetCreated={lifecycle.registerProjectAsset}
+        onMessage={setMessage}
         onSelectNode={setSelectedNodeId}
         onDeleteTimelineEvent={deleteTimelineEvent}
         focusedIssue={diagnostics.focusedIssue}
@@ -551,6 +569,25 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         onClose={() => lifecycle.setSaveTemplateOpen(false)}
         onSave={lifecycle.saveTemplate}
       />
+
+      <Suspense fallback={null}>
+        <RendererSettingsDialog
+          open={rendererSettingsOpen}
+          renderer={renderer}
+          health={rendering.healthQuery.data}
+          selectedBackend={rendering.rendererBackend}
+          onClose={() => setRendererSettingsOpen(false)}
+          onSaved={(updated, backend) => {
+            rendering.setRendererBackend(updated ? null : backend);
+            setMessage({
+              kind: 'success',
+              text: updated
+                ? `Renderer updated: ${updated.mode === 'remote' ? (updated.name ?? 'Remote') : 'Local'} · ${backend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'}.`
+                : `Session render backend set to ${backend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'}.`,
+            });
+          }}
+        />
+      </Suspense>
     </div>
   );
 }

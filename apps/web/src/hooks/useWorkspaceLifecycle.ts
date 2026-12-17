@@ -72,6 +72,7 @@ export function useWorkspaceLifecycle({
   const nodes = useStudio((state) => state.nodes);
   const edges = useStudio((state) => state.edges);
   const timeline = useStudio((state) => state.timeline);
+  const audioTracks = useStudio((state) => state.audioTracks);
   const scene = useStudio((state) => state.scene);
   const currentProject = useStudio((state) => state.project);
   const dirty = useStudio((state) => state.dirty);
@@ -223,7 +224,7 @@ export function useWorkspaceLifecycle({
     if (!booted) return;
     const timeout = window.setTimeout(persistCurrentDraft, 250);
     return () => window.clearTimeout(timeout);
-  }, [booted, nodes, edges, timeline, scene, currentProject, dirty, projectName, persistCurrentDraft]);
+  }, [booted, nodes, edges, timeline, audioTracks, scene, currentProject, dirty, projectName, persistCurrentDraft]);
 
   useEffect(() => {
     const flushDraft = () => persistCurrentDraft();
@@ -391,6 +392,20 @@ export function useWorkspaceLifecycle({
     setMessage,
     setProjectName,
   ]);
+
+  const registerProjectAsset = useCallback((asset: ProjectAsset) => {
+    const projectId = useStudio.getState().project?.id;
+    if (!projectId) return;
+    const previous = queryClient.getQueryData<ProjectAsset[]>(queryKeys.projectAssets(projectId))
+      ?? useStudio.getState().project?.assets
+      ?? [];
+    const nextAssets = previous.some((item) => item.id === asset.id) ? previous : [...previous, asset];
+    queryClient.setQueryData(queryKeys.projectAssets(projectId), nextAssets);
+    useStudio.setState((state) => (
+      state.project?.id === projectId ? { project: { ...state.project, assets: nextAssets } } : {}
+    ));
+    void queryClient.invalidateQueries({ queryKey: queryKeys.accountStorage });
+  }, [queryClient]);
 
   const uploadAsset = useCallback(async (file: File) => {
     const projectId = useStudio.getState().project?.id;
@@ -582,6 +597,7 @@ export function useWorkspaceLifecycle({
         name: `${example.name} (editable copy)`,
         graph: structuredClone(example.graph),
         timeline: structuredClone(example.timeline),
+        audioTracks: structuredClone(example.audioTracks ?? []),
         scenes: [],
         activeSceneId: null,
         assets: [],
@@ -705,6 +721,7 @@ export function useWorkspaceLifecycle({
     insertTemplate,
     removeTemplate,
     createScene,
+    registerProjectAsset,
     uploadAsset,
     deleteAsset,
     renameScene,

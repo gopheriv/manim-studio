@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, Clock3, Plus, X } from 'lucide-react';
+import { AlertCircle, Clock3, Plus, Volume2, VolumeX, X } from 'lucide-react';
 import { animationGroupOwners, isTimelineAnimation } from '../../connectionValidation';
 import { getTimelineView, playheadPercent, timelinePercent } from '../../timeline';
-import type { StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from '../../types';
+import type { AudioClip, StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from '../../types';
 
 export function TimelineEditor({
   nodes,
   edges,
   events,
+  audioTracks = [],
   issue,
   selectedNodeId,
   playheadTime,
@@ -15,10 +16,12 @@ export function TimelineEditor({
   onChange,
   onSelect,
   onDelete,
+  onOpenAudio,
 }: {
   nodes: StudioNode[];
   edges: StudioEdge[];
   events: TimelineEvent[];
+  audioTracks?: AudioClip[];
   issue?: ValidationIssue;
   selectedNodeId: string | null;
   playheadTime: number;
@@ -26,8 +29,13 @@ export function TimelineEditor({
   onChange: (events: TimelineEvent[]) => void;
   onSelect: (id: string | null) => void;
   onDelete: (id: string) => void;
+  onOpenAudio?: () => void;
 }) {
-  const totalDuration = Math.max(4, ...events.map((event) => event.start + event.duration));
+  const totalDuration = Math.max(
+    4,
+    ...events.map((event) => event.start + event.duration),
+    ...audioTracks.map((clip) => clip.start + clip.duration),
+  );
   const [zoomFactor, setZoomFactor] = useState(1);
   const diagnosticControl = useRef<HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>(null);
   const setDiagnosticControl = useCallback((element: HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null) => {
@@ -206,10 +214,47 @@ export function TimelineEditor({
             <Clock3 size={15} /> Add an animation block to create your first timeline track.
           </div>
         )}
+
+        {audioTracks.map((clip) => (
+          <div className={`timeline-row audio-track-row ${clip.muted ? 'audio-muted' : ''}`} key={`audio-${clip.id}`}>
+            <button
+              className="timeline-row-label"
+              onClick={() => onOpenAudio?.()}
+              title="Open Audio Studio to edit this clip"
+            >
+              {clip.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+              {clip.label}
+            </button>
+            <div className="timeline-track">
+              <i className="timeline-playhead" style={{ left: `${playheadPosition}%` }} />
+              <button
+                className={`timeline-clip clip-audio kind-${clip.kind}`}
+                style={{
+                  left: `${timelinePercent(clip.start, viewStart, visibleDuration)}%`,
+                  width: `${Math.max(1.4, (clip.duration / visibleDuration) * 100)}%`,
+                }}
+                onClick={() => onOpenAudio?.()}
+                title={`${clip.label} (${clip.kind}): ${clip.start.toFixed(1)}s–${(clip.start + clip.duration).toFixed(1)}s`}
+              >
+                <span>{clip.label}</span>
+                <small>{clip.duration.toFixed(1)}s</small>
+              </button>
+            </div>
+            <div className="timeline-audio-meta">
+              <span>{clip.kind}</span>
+              <span>{Math.round(clip.volume * 100)}%</span>
+              {clip.captionText && <span className="timeline-cc-tag">CC</span>}
+            </div>
+          </div>
+        ))}
       </div>
 
       <div className="timeline-foot">
-        <span>{events.length} event{events.length === 1 ? '' : 's'} · 0–{duration.toFixed(1)}s</span>
+        <span>
+          {events.length} event{events.length === 1 ? '' : 's'}
+          {audioTracks.length > 0 ? ` · ${audioTracks.length} audio` : ''}
+          {' · '}0–{duration.toFixed(1)}s
+        </span>
         <label className="timeline-playhead-control">
           <span>{playheadTime.toFixed(2)}s</span>
           <input

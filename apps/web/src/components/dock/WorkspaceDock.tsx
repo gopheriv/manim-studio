@@ -8,11 +8,13 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { browserWorkspace } from '../../api';
 import { sameSceneRevision, type SceneRevisionIdentity } from '../../sceneRevision';
 import type {
   AccountStorage,
+  AudioClip,
   ComponentDefinition,
   GraphProposalReview,
   HealthStatus,
@@ -30,10 +32,11 @@ import type {
   TimelineEvent,
   ValidationIssue,
 } from '../../types';
-import { DOCK_TABS, type BusyAction, type DockTab } from '../../workspace/types';
+import { DOCK_TABS, type BusyAction, type DockTab, type WorkspaceMessage } from '../../workspace/types';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { TimelineEditor } from '../timeline/TimelineEditor';
 import { AssetsPanel } from './AssetsPanel';
+import { AudioPanel } from './AudioPanel';
 import { CodePanel } from './CodePanel';
 import { RenderHistoryPanel, SceneRevisionHistory, StoragePanel, storedRenderLabel } from './HistoryPanels';
 import { LogsPanel } from './LogsPanel';
@@ -49,10 +52,17 @@ export type WorkspaceDockProps = {
   nodes: StudioNode[];
   edges: StudioEdge[];
   timeline: TimelineEvent[];
+  audioTracks: AudioClip[];
+  projectName: string;
   selectedNodeId: string | null;
   playheadTime: number;
   onPlayheadChange: (time: number) => void;
   onTimelineChange: (timeline: TimelineEvent[]) => void;
+  onAddAudioClip: (clip: AudioClip) => void;
+  onUpdateAudioClip: (clipId: string, patch: Partial<AudioClip>) => void;
+  onRemoveAudioClip: (clipId: string) => void;
+  onAssetCreated: (asset: ProjectAsset) => void;
+  onMessage: (message: WorkspaceMessage | null) => void;
   onSelectNode: (id: string | null) => void;
   onDeleteTimelineEvent: (id: string) => void;
   focusedIssue: ValidationIssue | undefined;
@@ -123,6 +133,7 @@ export type WorkspaceDockProps = {
 function tabIcon(tab: DockTab) {
   switch (tab) {
     case 'Timeline': return <Clock3 size={14} />;
+    case 'Audio': return <Volume2 size={14} />;
     case 'History': return <HistoryIcon size={14} />;
     case 'Assets': return <FilePlus2 size={14} />;
     case 'Code': return <Code2 size={14} />;
@@ -138,10 +149,17 @@ export function WorkspaceDock({
   nodes,
   edges,
   timeline,
+  audioTracks,
+  projectName,
   selectedNodeId,
   playheadTime,
   onPlayheadChange,
   onTimelineChange,
+  onAddAudioClip,
+  onUpdateAudioClip,
+  onRemoveAudioClip,
+  onAssetCreated,
+  onMessage,
   onSelectNode,
   onDeleteTimelineEvent,
   focusedIssue,
@@ -224,6 +242,7 @@ export function WorkspaceDock({
             >
               {tabIcon(tab)}
               {tab}
+              {tab === 'Audio' && audioTracks.length > 0 && <span className="tab-state-dot" />}
               {tab === 'Code' && compiledCode && <span className="tab-state-dot" />}
             </button>
           ))}
@@ -234,6 +253,11 @@ export function WorkspaceDock({
             <button className="icon-button" onClick={() => onTimelineChange([])} title="Clear timeline">
               <Trash2 size={14} />
             </button>
+          )}
+          {dockTab === 'Audio' && (
+            <span className="retrieval-badge">
+              {audioTracks.length} AUDIO TRACK{audioTracks.length === 1 ? '' : 'S'}
+            </span>
           )}
           {dockTab === 'History' && (
             <button className="text-button" onClick={onRefreshHistory}>
@@ -268,6 +292,7 @@ export function WorkspaceDock({
               nodes={nodes}
               edges={edges}
               events={timeline}
+              audioTracks={audioTracks}
               issue={focusedIssue?.code.startsWith('timeline.') ? focusedIssue : undefined}
               selectedNodeId={selectedNodeId}
               playheadTime={playheadTime}
@@ -275,6 +300,22 @@ export function WorkspaceDock({
               onChange={onTimelineChange}
               onSelect={onSelectNode}
               onDelete={onDeleteTimelineEvent}
+              onOpenAudio={() => onDockTabChange('Audio')}
+            />
+          )}
+
+          {dockTab === 'Audio' && (
+            <AudioPanel
+              projectId={currentProject?.id ?? null}
+              projectName={projectName}
+              assets={assets}
+              audioTracks={audioTracks}
+              playheadTime={playheadTime}
+              onAddClip={onAddAudioClip}
+              onUpdateClip={onUpdateAudioClip}
+              onRemoveClip={onRemoveAudioClip}
+              onAssetCreated={onAssetCreated}
+              onMessage={onMessage}
             />
           )}
 

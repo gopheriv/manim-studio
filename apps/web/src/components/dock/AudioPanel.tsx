@@ -1,0 +1,584 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+  AudioLines,
+  Captions,
+  Download,
+  LoaderCircle,
+  Mic,
+  Plus,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { api } from '../../api';
+import type { AudioClip, AudioClipKind, ProjectAsset } from '../../types';
+import { fileSlug } from '../../workspace/projectDocuments';
+import { useStudioQueryAudioCapabilities } from '../../workspace/queries';
+import { downloadSubtitles } from '../../workspace/subtitles';
+import type { WorkspaceMessage } from '../../workspace/types';
+
+export type AudioPanelProps = {
+  projectId: string | null;
+  projectName: string;
+  assets: ProjectAsset[];
+  audioTracks: AudioClip[];
+  playheadTime: number;
+  onAddClip: (clip: AudioClip) => void;
+  onUpdateClip: (clipId: string, patch: Partial<AudioClip>) => void;
+  onRemoveClip: (clipId: string) => void;
+  onAssetCreated: (asset: ProjectAsset) => void;
+  onMessage: (message: WorkspaceMessage | null) => void;
+};
+
+function isAudioAsset(asset: ProjectAsset): boolean {
+  return asset.mediaType.startsWith('audio/') || /\.(wav|mp3|ogg|m4a|flac|aac|webm)$/i.test(asset.name);
+}
+
+export function AudioPanel({
+  projectId,
+  projectName,
+  assets,
+  audioTracks,
+  playheadTime,
+  onAddClip,
+  onUpdateClip,
+  onRemoveClip,
+  onAssetCreated,
+  onMessage,
+}: AudioPanelProps) {
+  const capabilitiesQuery = useStudioQueryAudioCapabilities();
+  const capabilities = capabilitiesQuery.data;
+
+  const [scriptText, setScriptText] = useState('');
+  const [label, setLabel] = useState('');
+  const [startTime, setStartTime] = useState(0);
+  const [provider, setProvider] = useState<'auto' | 'local' | 'openai'>('auto');
+  const [selectedVoice, setSelectedVoice] = useState('');
+  const [speed, setSpeed] = useState(1.0);
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const [attachingAssetId, setAttachingAssetId] = useState('');
+  const [peaksByAsset, setPeaksByAsset] = useState<Record<string, number[]>>({});
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const audioAssets = useMemo(() => assets.filter(isAudioAsset), [assets]);
+
+  const effectiveProvider = useMemo<'openai' | 'local' | null>(() => {
+    if (!capabilities) return null;
+    if (provider === 'openai') return capabilities.providers.openai.available ? 'openai' : null;
+    if (provider === 'local') return capabilities.providers.local.available ? 'local' : null;
+    return capabilities.defaultProvider;
+  }, [capabilities, provider]);
+
+  const availableVoices = useMemo(() => {
+    if (!capabilities || !effectiveProvider) return [];
+    return capabilities.providers[effectiveProvider].voices;
+  }, [capabilities, effectiveProvider]);
+
+  const activeVoice = availableVoices.includes(selectedVoice) ? selectedVoice : (availableVoices[0] ?? '');
+
+  // Lazily probe waveform peaks for any attached clip whose peaks are not cached yet.
+  useEffect(() => {
+    if (!projectId) return;
+    const missingAssetIds = Array.from(
+      new Set(audioTracks.map((clip) => clip.assetId).filter((id) => !peaksByAsset[id])),
+    );
+    if (!missingAssetIds.length) return;
+
+    let cancelled = false;
+    void Promise.all(
+      missingAssetIds.map(async (assetId) => {
+        try {
+          const probe = await api.probeAudioAsset(projectId, assetId);
+          return [assetId, probe.peaks] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const entries = results.filter((item): item is readonly [string, number[]] => item !== null);
+      if (!entries.length) return;
+      setPeaksByAsset((prev) => {
+        const next = { ...prev };
+        for (const [assetId, peaks] of entries) {
+          next[assetId] = peaks;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [audioTracks, peaksByAsset, projectId]);
+
+  const sortedClips = useMemo(
+    () => audioTracks.slice().sort((left, right) => left.start - right.start || left.id.localeCompare(right.id)),
+    [audioTracks],
+  );
+
+  const hasCaptions = useMemo(
+    () => audioTracks.some((clip) => !clip.muted && Boolean(clip.captionText?.trim())),
+    [audioTracks],
+  );
+
+  const handleSynthesize = async () => {
+    if (!projectId) {
+      onMessage({ kind: 'error', text: 'Save the project before generating voiceovers.' });
+      return;
+    }
+    const text = scriptText.trim();
+    if (!text) return;
+    setSynthesizing(true);
+    onMessage(null);
+    try {
+      const response = await api.synthesizeVoiceover(projectId, {
+        text,
+        label: label.trim() || null,
+        start: Math.max(0, startTime),
+        provider,
+        voice: activeVoice || null,
+        speed,
+        volume: 1.0,
+        kind: 'voiceover',
+      });
+      onAssetCreated(response.asset);
+      setPeaksByAsset((prev) => ({ ...prev, [response.asset.id]: response.probe.peaks }));
+      onAddClip(response.clip);
+      setScriptText('');
+      setLabel('');
+      setStartTime(Number((response.clip.start + response.clip.duration + 0.25).toFixed(2)));
+      onMessage({
+        kind: 'success',
+        text: `Generated ${response.probe.duration.toFixed(1)}s voiceover (${response.provider}) and added it at ${response.clip.start.toFixed(1)}s.`,
+      });
+    } catch (error) {
+      onMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'Voiceover synthesis failed.',
+      });
+    } finally {
+      setSynthesizing(false);
+    }
+  };
+
+  const handleUploadAudioFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!projectId) {
+      onMessage({ kind: 'error', text: 'Save the project before uploading audio files.' });
+      return;
+    }
+    setUploadingAudio(true);
+    onMessage(null);
+    try {
+      const uploaded = await api.uploadAsset(projectId, file);
+      onAssetCreated(uploaded);
+      const probe = await api.probeAudioAsset(projectId, uploaded.id);
+      setPeaksByAsset((prev) => ({ ...prev, [uploaded.id]: probe.peaks }));
+      const clip: AudioClip = {
+        id: crypto.randomUUID(),
+        label: uploaded.name.replace(/\.[^.]+$/, ''),
+        kind: 'music',
+        assetId: uploaded.id,
+        start: Number(Math.max(0, playheadTime).toFixed(2)),
+        trimStart: 0,
+        duration: Number(probe.duration.toFixed(3)),
+        volume: 0.7,
+        fadeIn: 0.2,
+        fadeOut: 0.4,
+        muted: false,
+        captionText: null,
+      };
+      onAddClip(clip);
+      onMessage({ kind: 'success', text: `Uploaded and attached ${uploaded.name} (${probe.duration.toFixed(1)}s).` });
+    } catch (error) {
+      onMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'Audio upload or probing failed.',
+      });
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
+  const handleAttachExistingAsset = async () => {
+    if (!projectId || !attachingAssetId) return;
+    const asset = audioAssets.find((item) => item.id === attachingAssetId);
+    if (!asset) return;
+    setUploadingAudio(true);
+    try {
+      const probe = await api.probeAudioAsset(projectId, asset.id);
+      setPeaksByAsset((prev) => ({ ...prev, [asset.id]: probe.peaks }));
+      onAddClip({
+        id: crypto.randomUUID(),
+        label: asset.name.replace(/\.[^.]+$/, ''),
+        kind: 'voiceover',
+        assetId: asset.id,
+        start: Number(Math.max(0, playheadTime).toFixed(2)),
+        trimStart: 0,
+        duration: Number(probe.duration.toFixed(3)),
+        volume: 1.0,
+        fadeIn: 0,
+        fadeOut: 0,
+        muted: false,
+        captionText: null,
+      });
+      setAttachingAssetId('');
+      onMessage({ kind: 'success', text: `Attached ${asset.name} at ${playheadTime.toFixed(1)}s.` });
+    } catch (error) {
+      onMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not probe audio asset.' });
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
+  const handleExportSubtitles = (format: 'srt' | 'vtt') => {
+    const ok = downloadSubtitles(audioTracks, format, fileSlug(projectName));
+    if (!ok) {
+      onMessage({ kind: 'error', text: 'Add caption text to at least one unmuted audio clip first.' });
+    }
+  };
+
+  return (
+    <div className="audio-panel">
+      <div className="audio-studio-column">
+        <div className="audio-section-head">
+          <strong><Mic size={13} /> Voiceover Studio (TTS)</strong>
+          <span className="audio-cap-pill">
+            {capabilities?.providers.local.available
+              ? `Local voice (${capabilities.providers.local.engine ?? 'ready'})`
+              : capabilities?.providers.openai.available
+                ? 'OpenAI TTS'
+                : 'No TTS engine'}
+          </span>
+        </div>
+
+        {!projectId && (
+          <div className="audio-save-hint">
+            Save this project first to generate voiceovers or upload audio tracks.
+          </div>
+        )}
+
+        <div className="audio-tts-form">
+          <textarea
+            aria-label="Voiceover script"
+            rows={2}
+            maxLength={2000}
+            value={scriptText}
+            onChange={(event) => setScriptText(event.target.value)}
+            placeholder="Write narration to synthesize into an audio clip and auto-generate captions…"
+          />
+
+          <div className="audio-tts-controls">
+            <label>
+              <span>Label</span>
+              <input
+                aria-label="Clip label"
+                maxLength={120}
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                placeholder="Intro narration"
+              />
+            </label>
+
+            <label className="audio-start-field">
+              <span>Start (s)</span>
+              <div className="audio-inline-input">
+                <input
+                  aria-label="Voiceover start seconds"
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={startTime}
+                  onChange={(event) => setStartTime(Math.max(0, Number(event.target.value) || 0))}
+                />
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setStartTime(Number(playheadTime.toFixed(2)))}
+                  title="Set start to current timeline playhead"
+                >
+                  Use playhead ({playheadTime.toFixed(1)}s)
+                </button>
+              </div>
+            </label>
+
+            <label>
+              <span>Engine</span>
+              <select
+                aria-label="TTS provider"
+                value={provider}
+                onChange={(event) => setProvider(event.target.value as 'auto' | 'local' | 'openai')}
+              >
+                <option value="auto">Auto</option>
+                <option value="local" disabled={!capabilities?.providers.local.available}>
+                  Local Voice
+                </option>
+                <option value="openai" disabled={!capabilities?.providers.openai.available}>
+                  OpenAI TTS
+                </option>
+              </select>
+            </label>
+
+            <label>
+              <span>Voice</span>
+              <select
+                aria-label="TTS voice"
+                value={activeVoice}
+                disabled={!availableVoices.length}
+                onChange={(event) => setSelectedVoice(event.target.value)}
+              >
+                {availableVoices.length ? (
+                  availableVoices.map((voice) => (
+                    <option key={voice} value={voice}>{voice}</option>
+                  ))
+                ) : (
+                  <option value="">Unavailable</option>
+                )}
+              </select>
+            </label>
+
+            <label className="audio-speed-field">
+              <span>Speed {speed.toFixed(2)}×</span>
+              <input
+                aria-label="Speech speed"
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.05}
+                value={speed}
+                onChange={(event) => setSpeed(Number(event.target.value))}
+              />
+            </label>
+
+            <button
+              type="button"
+              className="button button-save compact"
+              disabled={!projectId || !scriptText.trim() || !effectiveProvider || synthesizing}
+              onClick={() => void handleSynthesize()}
+            >
+              {synthesizing ? <LoaderCircle size={13} className="spin" /> : <Mic size={13} />}
+              {synthesizing ? 'Synthesizing…' : 'Generate voiceover'}
+            </button>
+          </div>
+        </div>
+
+        <div className="audio-toolbar">
+          <div className="audio-toolbar-group">
+            <button
+              type="button"
+              className="button button-outline compact"
+              disabled={!projectId || uploadingAudio}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploadingAudio ? <LoaderCircle size={13} className="spin" /> : <Upload size={13} />}
+              Upload audio
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac,.aac"
+              hidden
+              onChange={(event) => void handleUploadAudioFile(event)}
+            />
+
+            {audioAssets.length > 0 && (
+              <div className="audio-attach-group">
+                <select
+                  aria-label="Attach uploaded audio asset"
+                  value={attachingAssetId}
+                  onChange={(event) => setAttachingAssetId(event.target.value)}
+                >
+                  <option value="">Attach existing audio…</option>
+                  {audioAssets.map((asset) => (
+                    <option key={asset.id} value={asset.id}>{asset.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={!attachingAssetId || uploadingAudio}
+                  onClick={() => void handleAttachExistingAsset()}
+                >
+                  <Plus size={12} /> Attach
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="audio-toolbar-group">
+            <button
+              type="button"
+              className="text-button"
+              disabled={!hasCaptions}
+              onClick={() => handleExportSubtitles('srt')}
+              title="Download SubRip (.srt) captions for all unmuted clips with caption text"
+            >
+              <Download size={12} /> Export SRT
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={!hasCaptions}
+              onClick={() => handleExportSubtitles('vtt')}
+              title="Download WebVTT (.vtt) captions for all unmuted clips with caption text"
+            >
+              <Captions size={12} /> Export VTT
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="audio-mixer-column">
+        <div className="audio-section-head">
+          <strong><AudioLines size={13} /> Audio Tracks ({sortedClips.length})</strong>
+          <small>Muxed into MP4 with FFmpeg AAC during render</small>
+        </div>
+
+        {sortedClips.length === 0 ? (
+          <div className="audio-empty">
+            No audio clips attached yet. Generate a voiceover or upload background music to sync with your scene.
+          </div>
+        ) : (
+          <div className="audio-clip-list">
+            {sortedClips.map((clip) => {
+              const peaks = peaksByAsset[clip.assetId];
+              return (
+                <div key={clip.id} className={`audio-clip-card ${clip.muted ? 'muted' : ''}`}>
+                  <div className="audio-clip-header">
+                    <select
+                      aria-label={`Clip kind for ${clip.label}`}
+                      value={clip.kind}
+                      onChange={(event) => onUpdateClip(clip.id, { kind: event.target.value as AudioClipKind })}
+                    >
+                      <option value="voiceover">Voiceover</option>
+                      <option value="music">Music</option>
+                      <option value="sfx">SFX</option>
+                    </select>
+                    <input
+                      aria-label={`Clip name ${clip.label}`}
+                      className="audio-clip-title"
+                      value={clip.label}
+                      maxLength={120}
+                      onChange={(event) => onUpdateClip(clip.id, { label: event.target.value })}
+                    />
+                    <span className="audio-clip-duration">
+                      {clip.start.toFixed(1)}s–{(clip.start + clip.duration).toFixed(1)}s ({clip.duration.toFixed(1)}s)
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-button tiny-button"
+                      aria-label={clip.muted ? `Unmute ${clip.label}` : `Mute ${clip.label}`}
+                      title={clip.muted ? 'Unmute clip' : 'Mute clip'}
+                      onClick={() => onUpdateClip(clip.id, { muted: !clip.muted })}
+                    >
+                      {clip.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button tiny-button"
+                      aria-label={`Remove ${clip.label}`}
+                      title="Remove audio clip"
+                      onClick={() => onRemoveClip(clip.id)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+
+                  {peaks && peaks.length > 0 && (
+                    <div className="audio-waveform" aria-hidden="true">
+                      {peaks.map((peak, index) => (
+                        <span
+                          key={index}
+                          className={`waveform-bar kind-${clip.kind}`}
+                          style={{ height: `${Math.max(10, Math.round(peak * 100))}%` }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="audio-clip-controls">
+                    <label>
+                      Start
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.1}
+                        value={clip.start}
+                        onChange={(event) => onUpdateClip(clip.id, { start: Math.max(0, Number(event.target.value) || 0) })}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => onUpdateClip(clip.id, { start: Number(playheadTime.toFixed(2)) })}
+                      title="Snap clip start to playhead"
+                    >
+                      Snap
+                    </button>
+                    <label className="audio-vol-field">
+                      Vol {Math.round(clip.volume * 100)}%
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        value={clip.volume}
+                        onChange={(event) => onUpdateClip(clip.id, { volume: Number(event.target.value) })}
+                      />
+                    </label>
+                    <label>
+                      Fade in
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.1}
+                        value={clip.fadeIn}
+                        onChange={(event) => onUpdateClip(clip.id, { fadeIn: Math.max(0, Number(event.target.value) || 0) })}
+                      />
+                    </label>
+                    <label>
+                      Fade out
+                      <input
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.1}
+                        value={clip.fadeOut}
+                        onChange={(event) => onUpdateClip(clip.id, { fadeOut: Math.max(0, Number(event.target.value) || 0) })}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="audio-clip-footer">
+                    <input
+                      aria-label={`Caption text for ${clip.label}`}
+                      className="audio-caption-input"
+                      placeholder="Optional caption text for SRT/VTT subtitles…"
+                      value={clip.captionText ?? ''}
+                      onChange={(event) => onUpdateClip(clip.id, { captionText: event.target.value || null })}
+                    />
+                    {projectId && (
+                      <audio
+                        className="audio-clip-player"
+                        controls
+                        preload="none"
+                        src={api.assetUrl(projectId, clip.assetId)}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

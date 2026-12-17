@@ -448,3 +448,36 @@
 .twin-summary .text-button {
   text-align: left;
 }
+
+.engine-status-button {
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 140ms ease, filter 140ms ease;
+}
+
+.engine-status-button:hover {
+  filter: brightness(1.12);
+}
+
+.renderer-pill-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #8eb0be;
+}
+
+.renderer-pill-button:hover {
+  color: #9be8da;
+}
+
+.audio-muxed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #2c6e63;
+  background: #112625;
+  color: #7ee3d2;
+  font: 8px var(--mono);
+}

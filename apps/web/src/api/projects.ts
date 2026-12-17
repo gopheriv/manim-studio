@@ -1,19 +1,35 @@
 import type {
+  AudioCapabilities,
+  AudioProbe,
   ComponentDefinition,
   HealthStatus,
   ProjectAsset,
   ProjectDocument,
+  RendererConfigUpdateRequest,
+  RendererConnectionTestRequest,
+  RendererConnectionTestResponse,
   RenderJob,
   RendererStatus,
   SavedGraphComponent,
   SavedGraphComponentSummary,
   SceneDocument,
+  TtsSynthesizeRequest,
+  TtsSynthesizeResponse,
 } from '../types';
 import { fetchChecked, request } from './client';
 
 export const projectsApi = {
   health: () => request<HealthStatus>('/api/health'),
   renderer: () => request<RendererStatus>('/api/renderer'),
+  updateRendererConfig: (config: RendererConfigUpdateRequest) =>
+    request<RendererStatus>('/api/renderer/config', { method: 'PUT', body: JSON.stringify(config) }),
+  testRendererConnection: (payload: RendererConnectionTestRequest) =>
+    request<RendererConnectionTestResponse>('/api/renderer/test', { method: 'POST', body: JSON.stringify(payload) }),
+  audioCapabilities: () => request<AudioCapabilities>('/api/audio/capabilities'),
+  synthesizeVoiceover: (projectId: string, payload: TtsSynthesizeRequest) =>
+    request<TtsSynthesizeResponse>(`/api/projects/${projectId}/audio/tts`, { method: 'POST', body: JSON.stringify(payload) }),
+  probeAudioAsset: (projectId: string, assetId: string) =>
+    request<AudioProbe>(`/api/projects/${projectId}/assets/${assetId}/probe`),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),
   examples: () => request<ProjectDocument[]>('/api/examples'),

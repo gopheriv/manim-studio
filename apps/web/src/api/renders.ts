@@ -1,10 +1,12 @@
 import type {
+  AudioClip,
   CompileGraphResponse,
   EditorSceneRequest,
   EvaluatedScene,
   GraphProposalReview,
   PreviewFrameResult,
   ProjectGraph,
+  RenderBackend,
   RenderJob,
   RenderLogsResponse,
   RenderManifestResponse,
@@ -24,11 +26,23 @@ export const rendersApi = {
     request<CompileGraphResponse>('/api/graphs/compile', { method: 'POST', body: JSON.stringify(input) }),
   evaluate: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, time: number, signal?: AbortSignal) =>
     request<EvaluatedScene>('/api/graphs/evaluate', { method: 'POST', signal, body: JSON.stringify({ graph, timeline, scene, time }) }),
-  previewFrame: async (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, time: number): Promise<PreviewFrameResult> => {
+  previewFrame: async (
+    graph: ProjectGraph,
+    timeline: TimelineEvent[],
+    scene: SceneConfig,
+    time: number,
+    rendererBackend?: RenderBackend,
+  ): Promise<PreviewFrameResult> => {
     const response = await fetchChecked('/api/graphs/preview-frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ graph, timeline, scene, time }),
+      body: JSON.stringify({
+        graph,
+        timeline,
+        scene,
+        time,
+        ...(rendererBackend ? { rendererBackend } : {}),
+      }),
     });
     return {
       blob: await response.blob(),
@@ -45,11 +59,23 @@ export const rendersApi = {
     revision?: string,
     sceneName?: string,
     approvedRunId?: string,
+    options?: { audioTracks?: AudioClip[]; rendererBackend?: RenderBackend },
   ) => {
     const submission: RequestInit = {
       method: 'POST',
       headers: { 'Idempotency-Key': crypto.randomUUID() },
-      body: JSON.stringify({ projectId, graph, timeline, scene, sceneId, revision, sceneName, approvedRunId }),
+      body: JSON.stringify({
+        projectId,
+        graph,
+        timeline,
+        scene,
+        sceneId,
+        revision,
+        sceneName,
+        approvedRunId,
+        ...(options?.audioTracks?.length ? { audioTracks: options.audioTracks } : {}),
+        ...(options?.rendererBackend ? { rendererBackend: options.rendererBackend } : {}),
+      }),
     };
     try {
       return await request<RenderJob>('/api/renders', submission);
@@ -58,6 +84,7 @@ export const rendersApi = {
       return request<RenderJob>('/api/renders', submission);
     }
   },
+  subtitlesUrl: (jobId: string, format: 'srt' | 'vtt' = 'srt') => `/api/renders/${jobId}/subtitles.${format}`,
   renderJob: (jobId: string) => request<RenderJob>(`/api/renders/${jobId}`),
   deleteRender: (jobId: string) => request<void>(`/api/renders/${jobId}`, { method: 'DELETE' }),
   renderManifest: (jobId: string) => request<RenderManifestResponse>(`/api/renders/${jobId}/manifest`),

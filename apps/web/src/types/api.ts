@@ -1,6 +1,6 @@
 import type { GraphProposalReview } from './ai';
-import type { MathFinding, ProjectGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue } from './graph';
-import type { RenderJob, VisualReport } from './render';
+import type { AudioClip, AudioClipKind, MathFinding, ProjectAsset, ProjectGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue } from './graph';
+import type { RenderBackend, RendererCapabilities, RenderJob, VisualReport } from './render';
 
 export type EditorSceneRequest = {
   graph: ProjectGraph;
@@ -88,4 +88,76 @@ export type ModelCheckResponse = {
   reasoningEffort: string | null;
   source: string;
   detail: string;
+};
+
+export type RendererConfigUpdateRequest = {
+  queueMode: 'local' | 'remote';
+  defaultBackend: RenderBackend;
+  url?: string | null;
+  name?: string | null;
+  token?: string | null;
+  tokenFile?: string | null;
+};
+
+export type RendererConnectionTestRequest = {
+  url: string;
+  name?: string | null;
+  token?: string | null;
+  tokenFile?: string | null;
+};
+
+export type RendererConnectionTestResponse = {
+  online: boolean;
+  available: boolean;
+  compatible: boolean | null;
+  name: string | null;
+  host: string | null;
+  manimCE: string | null;
+  sandbox: 'container' | 'process' | null;
+  latex: boolean | null;
+  backends: RendererCapabilities | null;
+  detail: string | null;
+};
+
+export type AudioProbe = {
+  duration: number;
+  sampleRate?: number | null;
+  channels?: number | null;
+  codec?: string | null;
+  peaks: number[];
+};
+
+export type AudioCapabilities = {
+  ffmpegAvailable: boolean;
+  defaultProvider: 'openai' | 'local' | null;
+  providers: {
+    openai: {
+      available: boolean;
+      voices: string[];
+      model: string;
+    };
+    local: {
+      available: boolean;
+      engine: string | null;
+      voices: string[];
+    };
+  };
+};
+
+export type TtsSynthesizeRequest = {
+  text: string;
+  label?: string | null;
+  start?: number;
+  provider?: 'auto' | 'openai' | 'local';
+  voice?: string | null;
+  speed?: number;
+  volume?: number;
+  kind?: AudioClipKind;
+};
+
+export type TtsSynthesizeResponse = {
+  asset: ProjectAsset;
+  probe: AudioProbe;
+  clip: AudioClip;
+  provider: string;
 };

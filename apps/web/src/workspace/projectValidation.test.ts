@@ -108,4 +108,66 @@ describe('projectValidation', () => {
     expect(isValidBrowserSession({ hosted: false, account: null, csrfToken: null })).toBe(true);
     expect(isValidBrowserSession({ hosted: true, account: { id: 123 }, csrfToken: null })).toBe(false);
   });
+
+  it('accepts optional audioTracks and rejects malformed audio clips', () => {
+    const base = makeValidProject();
+    expect(isValidProjectDocument(base)).toBe(true);
+    expect(isValidProjectDocument({
+      ...base,
+      audioTracks: [
+        {
+          id: 'audio-1',
+          label: 'Intro voiceover',
+          kind: 'voiceover',
+          assetId: 'asset-1',
+          start: 0.5,
+          trimStart: 0,
+          duration: 3.2,
+          volume: 1.0,
+          fadeIn: 0,
+          fadeOut: 0.1,
+          muted: false,
+          captionText: 'Matrices transform space.',
+        },
+      ],
+    })).toBe(true);
+
+    expect(isValidProjectDocument({
+      ...base,
+      audioTracks: [
+        {
+          id: 'bad-1',
+          label: 'Broken clip',
+          kind: 'podcast',
+          assetId: 'asset-1',
+          start: 0,
+          trimStart: 0,
+          duration: 2,
+          volume: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          muted: false,
+        },
+      ],
+    })).toBe(false);
+
+    expect(isValidProjectDocument({
+      ...base,
+      audioTracks: [
+        {
+          id: 'bad-2',
+          label: 'Zero duration',
+          kind: 'sfx',
+          assetId: 'asset-1',
+          start: 0,
+          trimStart: 0,
+          duration: 0,
+          volume: 1,
+          fadeIn: 0,
+          fadeOut: 0,
+          muted: false,
+        },
+      ],
+    })).toBe(false);
+  });
 });

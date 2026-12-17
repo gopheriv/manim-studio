@@ -79,10 +79,10 @@ def _run_tool(name: str, arguments: list[str], environment: dict[str, str]) -> s
     return result.stdout.strip()
 
 
-def capture_environment(code: str) -> RenderEnvironment:
+def capture_environment(code: str, *, renderer: str = "cairo") -> RenderEnvironment:
     environment = renderer_environment()
     findings: list[str] = []
-    dependencies = {"python": sys.version, "platform": platform.platform(), "renderer": "cairo"}
+    dependencies = {"python": sys.version, "platform": platform.platform(), "renderer": renderer}
     resources: dict[str, str] = {}
     for name in ("manim", "numpy", "scipy", "Pillow", "pycairo", "manimpango", "av", "sympy"):
         try:
@@ -209,11 +209,23 @@ class RenderIdentity(StrictModel):
         return canonical_hash(self.model_dump(mode="json", by_alias=True))
 
 
-def render_identity(code: str, *, ir_digest: str | None = None,
-                    profile: dict[str, Any] | None = None, compiler: str | None = None) -> RenderIdentity:
-    return RenderIdentity(irDigest=ir_digest, sourceHash=hashlib.sha256(code.encode("utf-8")).hexdigest(),
-                          compilerVersion=compiler or compiler_version(), renderProfile=profile or {},
-                          environment=capture_environment(code))
+def render_identity(
+    code: str,
+    *,
+    ir_digest: str | None = None,
+    profile: dict[str, Any] | None = None,
+    compiler: str | None = None,
+    renderer: str = "cairo",
+    asset_hashes: dict[str, str] | None = None,
+) -> RenderIdentity:
+    return RenderIdentity(
+        irDigest=ir_digest,
+        sourceHash=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        compilerVersion=compiler or compiler_version(),
+        renderProfile=profile or {},
+        assetHashes=asset_hashes or {},
+        environment=capture_environment(code, renderer=renderer),
+    )
 
 
 class VideoVerification(StrictModel):

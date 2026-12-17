@@ -154,7 +154,8 @@ class RemoteRenderRunner:
         # The project ID is part of the compiled scene's identity, so the renderer compiles with the same one.
         project = metadata.get("irProjectId", metadata.get("projectId"))
         for key, value in (("projectId", project), ("sceneId", snapshot.get("sceneId")),
-                           ("revision", snapshot.get("revision")), ("sceneName", snapshot.get("sceneName"))):
+                           ("revision", snapshot.get("revision")), ("sceneName", snapshot.get("sceneName")),
+                           ("rendererBackend", metadata.get("rendererBackend"))):
             if value is not None:
                 payload[key] = value
         return payload

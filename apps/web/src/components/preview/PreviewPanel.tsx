@@ -1,11 +1,14 @@
 import { lazy, Suspense, useMemo, type RefObject } from 'react';
-import { ArrowDownToLine, Gauge, LoaderCircle, Shapes, Video } from 'lucide-react';
+import { ArrowDownToLine, Captions, Gauge, LoaderCircle, Shapes, Video, Volume2 } from 'lucide-react';
+import { api } from '../../api';
 import { formatElapsed } from '../../renderStatus';
 import { renderStageLabel } from '../../sceneOutputs';
 import { sameSceneRevision, type SceneRevisionIdentity } from '../../sceneRevision';
 import type { ParabolaLesson } from '../../hooks/useParabolaLesson';
 import type {
   ProjectGraph,
+  RenderBackend,
+  RendererStatus,
   RenderJob,
   SceneConfig,
   StudioNode,
@@ -53,6 +56,8 @@ export type PreviewPanelProps = {
   renderStale: boolean;
   renderUnavailable: string | null;
   renderBlocked: boolean;
+  rendererBackend: RenderBackend;
+  remoteRenderer: RendererStatus | null;
   busy: BusyAction;
   sceneExport: { label: string; detail: string };
   finalExport: { label: string; detail: string };
@@ -72,6 +77,7 @@ export type PreviewPanelProps = {
   onRepairVisualFinding: (index: number) => void;
   onRender: () => void;
   onRenderFinal: () => void;
+  onOpenRendererSettings: () => void;
 };
 
 export function PreviewPanel({
@@ -103,6 +109,8 @@ export function PreviewPanel({
   renderStale,
   renderUnavailable,
   renderBlocked,
+  rendererBackend,
+  remoteRenderer,
   busy,
   sceneExport,
   finalExport,
@@ -122,6 +130,7 @@ export function PreviewPanel({
   onRepairVisualFinding,
   onRender,
   onRenderFinal,
+  onOpenRendererSettings,
 }: PreviewPanelProps) {
   const nodeNames = useMemo(() => new Map(nodes.map((node) => [node.id, node.data.name])), [nodes]);
   const previewFrameNote = !manimWarm
@@ -175,7 +184,11 @@ export function PreviewPanel({
               onLoadedMetadata={(event) => {
                 event.currentTarget.currentTime = Math.min(playheadTime, event.currentTarget.duration);
               }}
-            />
+            >
+              {job.subtitlesUrl && (
+                <track kind="subtitles" src={job.subtitlesUrl} srcLang="en" label="Captions" default />
+              )}
+            </video>
           ) : (
             <div className="preview-empty">
               <div className="preview-graphic">
@@ -240,13 +253,20 @@ export function PreviewPanel({
           <option value="approximate">Fast geometry</option>
         </select>
 
-        <span>
+        <button
+          type="button"
+          className="text-button renderer-pill-button"
+          onClick={onOpenRendererSettings}
+          title="Open Renderer & GPU Settings"
+        >
           <Video size={13} />
-          {previewMode === 'approximate' ? 'Approximate' : 'ManimCE · Cairo'}
+          {previewMode === 'approximate'
+            ? 'Approximate'
+            : `ManimCE · ${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo'}${remoteRenderer ? ' · Remote' : ''}`}
           {previewMode === 'manim' && previewFrameCurrent && previewFrame
             ? ` · ${previewFrame.time.toFixed(2)}s · ${(previewFrame.durationMs / 1000).toFixed(2)}s`
             : ''}
-        </span>
+        </button>
 
         <div>
           <button
@@ -271,9 +291,21 @@ export function PreviewPanel({
 
           {job && renderStale && <span className="stale-output-label">STALE OUTPUT</span>}
 
+          {job?.status === 'succeeded' && job.hasAudio && (
+            <span className="audio-muxed-badge" title="AAC audio track muxed into this MP4">
+              <Volume2 size={11} /> Audio muxed
+            </span>
+          )}
+
           {job?.status === 'succeeded' && job.artifactUrl && (
             <a className="text-button" href={job.artifactUrl} download={`manim-studio-${job.id}.mp4`}>
               <ArrowDownToLine size={13} /> Download MP4{jobExport ? ` · ${jobExport.label}` : ''}
+            </a>
+          )}
+
+          {job?.status === 'succeeded' && job.subtitlesUrl && (
+            <a className="text-button" href={api.subtitlesUrl(job.id, 'srt')} download={`manim-studio-${job.id}.srt`}>
+              <Captions size={13} /> Download SRT
             </a>
           )}
 

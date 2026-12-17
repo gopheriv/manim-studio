@@ -202,3 +202,134 @@
 .account-section a.button {
   text-decoration: none;
 }
+
+/* Renderer & GPU settings modal */
+.renderer-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.renderer-cap-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cap-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font: 9px var(--mono);
+  border: 1px solid #2a3946;
+  background: #101822;
+  color: #9bb0c1;
+}
+
+.cap-badge.ok {
+  border-color: #2b6f64;
+  background: #102624;
+  color: #7ee3d2;
+}
+
+.cap-badge.warn {
+  border-color: #6b3838;
+  background: #271618;
+  color: #f0aba4;
+}
+
+.cap-badge.muted {
+  color: #788a9b;
+}
+
+.renderer-choice-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.renderer-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #263645;
+  border-radius: var(--radius-md);
+  background: #0e161f;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.renderer-choice:hover:not(.disabled) {
+  border-color: #3a5a6e;
+}
+
+.renderer-choice.selected {
+  border-color: #42b9a3;
+  background: #112329;
+}
+
+.renderer-choice.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.renderer-choice input {
+  margin-top: 2px;
+  accent-color: #42b9a3;
+}
+
+.renderer-choice strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #dce7ef;
+  font: 600 11px var(--display);
+}
+
+.renderer-choice small {
+  display: block;
+  margin-top: 2px;
+  color: #8293a3;
+  font: 9.5px/1.4 var(--sans);
+}
+
+.renderer-remote-fields {
+  margin-top: 10px;
+}
+
+.renderer-test-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.colab-helper {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid #223342;
+  border-radius: var(--radius-md);
+  background: #0b131b;
+  font-size: 10px;
+  color: #8ea1b2;
+}
+
+.colab-helper summary {
+  cursor: pointer;
+  color: #88d5c6;
+  font: 600 10px var(--mono);
+}
+
+.colab-helper pre {
+  margin: 8px 0 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: #070d13;
+  color: #d0e1ea;
+  font: 9.5px/1.45 var(--mono);
+  overflow-x: auto;
+}

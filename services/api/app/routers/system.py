@@ -14,10 +14,20 @@ from .. import api_support, model_gateway
 from ..ai import llm_is_configured
 from ..config import get_settings
 from ..db import database_is_ready
+from ..engine import renderer_capabilities
 from ..observability.metrics import render_prometheus
 from ..registry import COMPONENT_BY_ID
-from ..remote_renderer import remote_queue, renderer_role, renderer_status
+from ..remote_renderer import (
+    RendererUnavailable,
+    local_renderer_configurable,
+    remote_queue,
+    renderer_role,
+    renderer_status,
+    save_runtime_override,
+    test_renderer_connection,
+)
 from ..retrieval.knowledge import knowledge_index
+from ..schemas import RendererConfigUpdateRequest, RendererConnectionTestRequest
 
 router = APIRouter()
 
@@ -100,7 +110,52 @@ def renderer() -> dict[str, object]:
         status["manimCE"] = _manim_version()
         status["available"] = status["online"] = status["manimCE"] is not None
         status["detail"] = None if status["available"] else "ManimCE is not installed in the API environment."
+        status["latex"] = _system_tools()[1]
     return status
+
+
+@router.put("/api/renderer/config")
+def update_renderer_config(request: RendererConfigUpdateRequest) -> dict[str, object]:
+    """Configure local vs remote/Colab renderer and default backend (local workspace mode only)."""
+    if renderer_role():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not local_renderer_configurable():
+        raise HTTPException(status_code=403, detail="Renderer settings can only be changed in local workspace mode.")
+    try:
+        saved = save_runtime_override(
+            queue_mode=request.queue_mode,
+            default_backend=request.default_backend,
+            url=request.url,
+            name=request.name,
+            token=request.token,
+            token_file=request.token_file,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (ValueError, RendererUnavailable) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    api_support.render_manager.reconfigure_queue_mode(saved["queueMode"])
+    return renderer()
+
+
+@router.post("/api/renderer/test")
+def probe_renderer_connection(request: RendererConnectionTestRequest) -> dict[str, object]:
+    """Test connectivity and compatibility of a private or Colab remote renderer without saving."""
+    if renderer_role():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not local_renderer_configurable():
+        raise HTTPException(status_code=403, detail="Renderer testing is only available in local workspace mode.")
+    try:
+        return test_renderer_connection(
+            url=request.url,
+            name=request.name,
+            token=request.token,
+            token_file=request.token_file,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except (ValueError, RendererUnavailable) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("/api/renderer/identity")
@@ -119,6 +174,8 @@ def renderer_identity() -> dict[str, object]:
         "manimCE": _manim_version(),
         "sandbox": "container" if sandboxed else "process",
         "release": settings.release,
+        "latex": _system_tools()[1],
+        "backends": renderer_capabilities(),
     }
 
 

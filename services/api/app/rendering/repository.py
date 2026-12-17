@@ -93,6 +93,8 @@ class RenderRepository:
             visual_finding_count=len(visual.get("findings", ())) + visual.get("omittedFindings", 0),
             budget_seconds=metadata.get("renderBudgetSeconds"),
             budget_deadline=metadata.get("renderBudgetDeadline"),
+            has_audio=bool(metadata.get("hasAudio")),
+            has_subtitles=bool(metadata.get("hasSubtitles")),
         )
 
     def replay_submission(self, submission: RenderSubmission) -> RenderJob | None:
@@ -138,6 +140,7 @@ class RenderRepository:
         only_queued: bool = False,
         manifest: ArtifactManifest | None = None,
         stage: ActiveRenderStage | None = None,
+        extra_metadata: dict[str, Any] | None = None,
         transaction: Session | None = None,
     ) -> RenderJob | None:
         from .. import rendering as rendering_pkg
@@ -151,16 +154,23 @@ class RenderRepository:
                 status, message, manifest = "failed", _CANDIDATE_BUDGET_MESSAGE, None
                 diagnostics = [_candidate_budget_issue()]
             values: dict[str, Any] = {"status": status, "message": message, "updated_at": datetime.now(UTC)}
+            updated_data = dict(record.request_data or {})
+            data_changed = False
             if diagnostics:
-                values["request_data"] = {
-                    **record.request_data,
-                    "diagnostics": [issue.model_dump(by_alias=True, mode="json") for issue in diagnostics],
-                }
+                updated_data["diagnostics"] = [issue.model_dump(by_alias=True, mode="json") for issue in diagnostics]
+                data_changed = True
             if manifest is not None:
                 values["artifact_path"] = manifest.artifact
-                values["request_data"] = {**record.request_data, "manifest": manifest.model_dump(mode="json", by_alias=True)}
+                updated_data["manifest"] = manifest.model_dump(mode="json", by_alias=True)
+                data_changed = True
             if stage is not None:
-                values["request_data"] = {**record.request_data, "renderStage": stage}
+                updated_data["renderStage"] = stage
+                data_changed = True
+            if extra_metadata:
+                updated_data.update(extra_metadata)
+                data_changed = True
+            if data_changed:
+                values["request_data"] = updated_data
             states = ("running",) if stage is not None else ("queued",) if only_queued else ("queued", "running")
             session.execute(
                 update(RenderJobRecord)
@@ -237,7 +247,14 @@ class RenderRepository:
             session.refresh(record)
             return self.manager._job_from_record(record)
 
-    def publish_output(self, job_id: str, output_path: Path, manifest: ArtifactManifest) -> RenderJob | None:
+    def publish_output(
+        self,
+        job_id: str,
+        output_path: Path,
+        manifest: ArtifactManifest,
+        *,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> RenderJob | None:
         from .. import rendering as rendering_pkg
 
         persisted: list[str] = []
@@ -267,6 +284,7 @@ class RenderRepository:
                     "succeeded",
                     "Render completed and the MP4 artifact was verified.",
                     manifest=published,
+                    extra_metadata=extra_metadata,
                     transaction=session,
                 )
                 if completed is None or completed.status != "succeeded":

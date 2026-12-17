@@ -17,17 +17,20 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from .config import get_settings
+from .engine import renderer_capabilities
 from .observability.logging import current_request_id
+from .storage import data_root
 
 RENDERER_ROLE = "renderer"
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
@@ -47,7 +50,132 @@ def renderer_role() -> bool:
     return role() == RENDERER_ROLE
 
 
+def local_renderer_configurable() -> bool:
+    """Only local single-user workspaces can reconfigure local/remote renderer settings from the UI."""
+    return get_settings().hosted.access_mode == "local" and not renderer_role()
+
+
+def _runtime_config_path() -> Path:
+    return data_root() / "renderer_runtime.json"
+
+
+def _runtime_token_path() -> Path:
+    return data_root() / "renderer_runtime.token"
+
+
+def read_runtime_override() -> dict[str, Any]:
+    if not local_renderer_configurable():
+        return {}
+    path = _runtime_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def effective_default_backend() -> Literal["cairo", "opengl"]:
+    override = read_runtime_override()
+    value = override.get("defaultBackend")
+    if value in {"cairo", "opengl"}:
+        return value
+    return "cairo"
+
+
+def _remote_config_summary() -> dict[str, Any]:
+    override = read_runtime_override()
+    cfg = get_settings().render
+    url = override.get("url") if override.get("url") is not None else (cfg.renderer_url or None)
+    name = override.get("name") if override.get("name") is not None else (cfg.renderer_name or None)
+    token_file = override.get("tokenFile") if override.get("tokenFile") is not None else (cfg.renderer_token_file or None)
+    has_token = False
+    if token_file:
+        try:
+            read_token(Path(token_file))
+            has_token = True
+        except RendererUnavailable:
+            has_token = False
+    return {
+        "url": url,
+        "name": name,
+        "tokenFile": token_file,
+        "hasToken": has_token,
+    }
+
+
+def _validate_token_string(token: str) -> str:
+    cleaned = token.strip()
+    if len(cleaned) < _MIN_TOKEN_LENGTH or any(character.isspace() or not character.isprintable() for character in cleaned):
+        raise ValueError(f"The renderer bearer token must be at least {_MIN_TOKEN_LENGTH} printable characters with no spaces.")
+    return cleaned
+
+
+def save_runtime_override(
+    *,
+    queue_mode: Literal["local", "remote"],
+    default_backend: Literal["cairo", "opengl"] = "cairo",
+    url: str | None = None,
+    name: str | None = None,
+    token: str | None = None,
+    token_file: str | None = None,
+) -> dict[str, Any]:
+    if not local_renderer_configurable():
+        raise PermissionError("Renderer settings can only be changed in local workspace mode.")
+    if queue_mode not in {"local", "remote"}:
+        raise ValueError("queueMode must be 'local' or 'remote'.")
+    if default_backend not in {"cairo", "opengl"}:
+        raise ValueError("defaultBackend must be 'cairo' or 'opengl'.")
+
+    existing = read_runtime_override()
+    env_cfg = get_settings().render
+    normalized_url: str | None = (url.strip() if url is not None else existing.get("url") or env_cfg.renderer_url or "").strip() or None
+    normalized_name: str | None = (name.strip()[:60] if name is not None else existing.get("name") or env_cfg.renderer_name or "").strip() or None
+    resolved_token_file: str | None = (
+        token_file.strip() if token_file is not None else existing.get("tokenFile") or env_cfg.renderer_token_file or ""
+    ).strip() or None
+
+    if token is not None and token.strip():
+        cleaned_token = _validate_token_string(token)
+        token_path = _runtime_token_path()
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text(cleaned_token + "\n", encoding="utf-8")
+        if os.name != "nt":
+            token_path.chmod(0o600)
+        resolved_token_file = str(token_path)
+
+    if queue_mode == "remote":
+        if not normalized_url:
+            raise ValueError("Remote renderer URL is required (for example http://127.0.0.1:18000 or http://100.x.y.z:8000).")
+        normalized_url = validate_renderer_url(normalized_url)
+        if not resolved_token_file:
+            raise ValueError("Provide a renderer bearer token or token file path before switching to remote rendering.")
+        read_token(Path(resolved_token_file))
+    elif normalized_url:
+        normalized_url = validate_renderer_url(normalized_url)
+
+    payload = {
+        "queueMode": queue_mode,
+        "defaultBackend": default_backend,
+        "url": normalized_url,
+        "name": normalized_name,
+        "tokenFile": resolved_token_file,
+    }
+    config_path = _runtime_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = config_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.replace(config_path)
+    forget_status()
+    return payload
+
+
 def remote_queue() -> bool:
+    override = read_runtime_override()
+    mode = override.get("queueMode")
+    if mode in {"local", "remote"}:
+        return mode == "remote"
     return get_settings().render.queue_mode == "remote"
 
 
@@ -113,9 +241,10 @@ class RendererConfig:
 
     @classmethod
     def from_environment(cls) -> RendererConfig:
+        override = read_runtime_override()
         cfg = get_settings().render
-        url = cfg.renderer_url
-        token_file = cfg.renderer_token_file
+        url = (override.get("url") or cfg.renderer_url or "").strip()
+        token_file = (override.get("tokenFile") or cfg.renderer_token_file or "").strip()
         if not url or not token_file:
             raise RendererUnavailable("No renderer is connected yet. Rendering needs your private renderer machine; "
                                       f"editing, saving and Fast geometry still work. {DOCS_HINT}")
@@ -123,7 +252,8 @@ class RendererConfig:
             base = validate_renderer_url(url)
         except ValueError as error:
             raise RendererUnavailable(str(error)) from error
-        name = cfg.renderer_name[:60] or urlsplit(base).hostname or "renderer"
+        raw_name = (override.get("name") or cfg.renderer_name or "").strip()
+        name = raw_name[:60] or urlsplit(base).hostname or "renderer"
         return cls(url=base, name=name, token=read_token(Path(token_file)))
 
 
@@ -260,18 +390,110 @@ _status_lock = threading.Lock()
 _status_cache: tuple[float, dict[str, Any]] | None = None
 
 
+def test_renderer_connection(
+    *,
+    url: str,
+    name: str | None = None,
+    token: str | None = None,
+    token_file: str | None = None,
+) -> dict[str, Any]:
+    """Probe a candidate private/Colab remote renderer without saving configuration."""
+    if not local_renderer_configurable():
+        raise PermissionError("Renderer testing is only available in local workspace mode.")
+    base = validate_renderer_url(url)
+    resolved_token: str | None = None
+    if token is not None and token.strip():
+        resolved_token = _validate_token_string(token)
+    else:
+        existing = read_runtime_override()
+        env_cfg = get_settings().render
+        candidate_file = (token_file or existing.get("tokenFile") or env_cfg.renderer_token_file or "").strip()
+        if not candidate_file:
+            raise ValueError("Provide a renderer bearer token or token file path to test the connection.")
+        resolved_token = read_token(Path(candidate_file))
+    label = (name or "").strip()[:60] or urlsplit(base).hostname or "renderer"
+    client = RemoteRenderer(RendererConfig(url=base, name=label, token=resolved_token))
+    result: dict[str, Any] = {
+        "online": False,
+        "available": False,
+        "compatible": None,
+        "name": label,
+        "host": client.config.host,
+        "manimCE": None,
+        "sandbox": None,
+        "latex": None,
+        "backends": None,
+        "detail": None,
+    }
+    try:
+        identity = client.identity(timeout=5)
+        from .compiler import compiler_version
+
+        compatible = identity.get("compilerVersion") == compiler_version()
+        result.update(
+            online=True,
+            available=compatible and bool(identity.get("manimCE")),
+            compatible=compatible,
+            manimCE=identity.get("manimCE"),
+            sandbox=identity.get("sandbox"),
+            latex=identity.get("latex"),
+            backends=identity.get("backends"),
+        )
+        if not identity.get("manimCE"):
+            result["detail"] = f'Renderer "{label}" is reachable but ManimCE is not installed there.'
+        elif not compatible:
+            result["detail"] = (
+                f'Renderer "{label}" runs a different Manim Studio release than this editor. '
+                "Sync both to the same commit so compiled scenes match."
+            )
+    except (RendererUnavailable, RendererRejected) as error:
+        result["detail"] = str(error)
+    return result
+
+
 def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
     """What the editor shows about rendering. Cached briefly so the editor can poll it cheaply."""
     global _status_cache
+    configurable = local_renderer_configurable()
+    local_caps = renderer_capabilities()
+    default_backend = effective_default_backend()
+    remote_cfg = _remote_config_summary() if configurable else None
     if not remote_queue():
-        return {"mode": "local", "configured": True, "online": True, "available": True, "name": None, "detail": None}
+        return {
+            "mode": "local",
+            "configured": True,
+            "online": True,
+            "available": True,
+            "name": None,
+            "detail": None,
+            "backends": local_caps,
+            "defaultBackend": default_backend,
+            "configurable": configurable,
+            "colabCliAvailable": local_caps["colabCli"],
+            "remoteConfig": remote_cfg,
+        }
     with _status_lock:
         now = time.monotonic()
         if not refresh and _status_cache is not None and now - _status_cache[0] < _STATUS_TTL_SECONDS:
             return _status_cache[1]
-        status: dict[str, Any] = {"mode": "remote", "configured": False, "online": False, "available": False,
-                                  "name": None, "host": None, "detail": None, "manimCE": None, "sandbox": None,
-                                  "compatible": None}
+        status: dict[str, Any] = {
+            "mode": "remote",
+            "configured": False,
+            "online": False,
+            "available": False,
+            "name": None,
+            "host": None,
+            "detail": None,
+            "manimCE": None,
+            "sandbox": None,
+            "compatible": None,
+            "backends": None,
+            "latex": None,
+            "defaultBackend": default_backend,
+            "configurable": configurable,
+            "colabCliAvailable": local_caps["colabCli"],
+            "remoteConfig": remote_cfg,
+        }
         try:
             renderer = RemoteRenderer.from_environment()
             status.update(configured=True, name=renderer.name, host=renderer.config.host)
@@ -279,8 +501,15 @@ def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
             from .compiler import compiler_version
 
             compatible = identity.get("compilerVersion") == compiler_version()
-            status.update(online=True, available=compatible and bool(identity.get("manimCE")), compatible=compatible,
-                          manimCE=identity.get("manimCE"), sandbox=identity.get("sandbox"))
+            status.update(
+                online=True,
+                available=compatible and bool(identity.get("manimCE")),
+                compatible=compatible,
+                manimCE=identity.get("manimCE"),
+                sandbox=identity.get("sandbox"),
+                backends=identity.get("backends"),
+                latex=identity.get("latex"),
+            )
             if not identity.get("manimCE"):
                 status["detail"] = f'Your renderer "{renderer.name}" is running but ManimCE is not installed there.'
             elif not compatible:

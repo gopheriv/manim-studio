@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WorkspaceDraft } from '../../drafts';
-import type { HealthStatus, ProjectDocument, RendererStatus, SceneDocument } from '../../types';
+import type { HealthStatus, ProjectDocument, RenderBackend, RendererStatus, SceneDocument } from '../../types';
 import type { BusyAction } from '../../workspace/types';
 
 export type TopBarProps = {
@@ -30,6 +30,7 @@ export type TopBarProps = {
   renderActive: boolean;
   renderUnavailable: string | null;
   sceneExport: { label: string; detail: string };
+  rendererBackend: RenderBackend;
   remoteRenderer: RendererStatus | null;
   health: HealthStatus | undefined;
   examples: ProjectDocument[];
@@ -50,6 +51,7 @@ export type TopBarProps = {
   onSave: () => void;
   onCompile: () => void;
   onRender: () => void;
+  onOpenRendererSettings: () => void;
 };
 
 export function TopBar({
@@ -64,6 +66,7 @@ export function TopBar({
   renderActive,
   renderUnavailable,
   sceneExport,
+  rendererBackend,
   remoteRenderer,
   health,
   examples,
@@ -84,6 +87,7 @@ export function TopBar({
   onSave,
   onCompile,
   onRender,
+  onOpenRendererSettings,
 }: TopBarProps) {
   const importRef = useRef<HTMLInputElement>(null);
 
@@ -161,27 +165,43 @@ export function TopBar({
 
       <div className="top-actions">
         {remoteRenderer ? (
-          <div
-            className={`engine-status ${remoteRenderer.available ? 'online' : 'offline'}`}
-            role="status"
-            aria-label="Renderer status"
+          <button
+            type="button"
+            className={`engine-status engine-status-button ${remoteRenderer.available ? 'online' : 'offline'}`}
+            aria-label="Open renderer and GPU settings"
+            onClick={onOpenRendererSettings}
             title={
               remoteRenderer.available
-                ? `Renders on ${remoteRenderer.name} (ManimCE ${remoteRenderer.manimCE}, ${remoteRenderer.sandbox === 'container' ? 'sandboxed' : 'unsandboxed'})`
-                : renderUnavailable ?? undefined
+                ? `Renders on ${remoteRenderer.name} (ManimCE ${remoteRenderer.manimCE}, ${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'}). Click for Renderer Settings.`
+                : `${renderUnavailable ?? 'Renderer unavailable'} Click to configure.`
             }
           >
             <span className="status-dot" />
-            {remoteRenderer.available ? 'Renderer online' : remoteRenderer.configured ? 'Renderer offline' : 'No renderer'}
-          </div>
+            {remoteRenderer.available
+              ? `${remoteRenderer.name ?? 'Remote'} · ${rendererBackend === 'opengl' ? 'GPU' : 'Cairo'}`
+              : remoteRenderer.configured
+                ? 'Renderer offline'
+                : 'Connect renderer'}
+          </button>
         ) : (
-          <div
-            className={`engine-status ${health?.manimCE ? 'online' : 'offline'}`}
-            title={health?.manimCE ? `ManimCE ${health.manimCE}` : 'ManimCE not detected'}
+          <button
+            type="button"
+            className={`engine-status engine-status-button ${health?.manimCE ? 'online' : 'offline'}`}
+            aria-label="Open renderer and GPU settings"
+            onClick={onOpenRendererSettings}
+            title={
+              health?.manimCE
+                ? `ManimCE ${health.manimCE} (${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'}). Click to open Renderer & GPU Settings.`
+                : 'ManimCE not detected. Click to configure a remote/Colab renderer.'
+            }
           >
             <span className="status-dot" />
-            {health?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
-          </div>
+            {health?.manimCE
+              ? rendererBackend === 'opengl'
+                ? 'ManimCE · OpenGL GPU'
+                : 'ManimCE ready'
+              : 'Manim unavailable'}
+          </button>
         )}
 
         <button

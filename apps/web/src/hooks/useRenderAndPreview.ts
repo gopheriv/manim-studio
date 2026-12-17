@@ -9,6 +9,7 @@ import { toProjectDocument, useStudio } from '../store';
 import type {
   ProjectDocument,
   ProjectGraph,
+  RenderBackend,
   RenderJob,
   SceneConfig,
   SceneDocument,
@@ -103,6 +104,8 @@ export function useRenderAndPreview({
   const [deletingRenderId, setDeletingRenderId] = useState<string | null>(null);
   const [twinCheck, setTwinCheck] = useState<{ identity: SceneRevisionIdentity; report: TwinReport } | null>(null);
   const [twinChecking, setTwinChecking] = useState(false);
+  const [backendOverride, setBackendOverride] = useState<RenderBackend | null>(null);
+  const rendererBackend: RenderBackend = backendOverride ?? rendererQuery.data?.defaultBackend ?? 'cairo';
 
   const currentOutputKey = sceneOutputKey({
     projectId: currentIdentity.projectId,
@@ -283,7 +286,7 @@ export function useRenderAndPreview({
     setPreviewFrameRequest({ time, startedAt: Date.now() });
     setPreviewFrameError(null);
     try {
-      const result = await api.previewFrame(currentGraph, timeline, scene, time);
+      const result = await api.previewFrame(currentGraph, timeline, scene, time, rendererBackend);
       if (requestId !== previewFrameRequestRef.current) return;
       setManimWarm(true);
       if (!sameSceneRevision(identity, getLatestIdentity())) return;
@@ -314,6 +317,7 @@ export function useRenderAndPreview({
     getLatestIdentity,
     onPreviewFrameReady,
     playheadTime,
+    rendererBackend,
     scene,
     setDockTab,
     setPlayheadTime,
@@ -379,6 +383,10 @@ export function useRenderAndPreview({
         renderIdentity.revision,
         sceneName,
         approval?.runId,
+        {
+          audioTracks: state.audioTracks,
+          rendererBackend,
+        },
       );
       updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity }));
       if (result.status === 'succeeded') onRenderSucceeded?.(result);
@@ -407,6 +415,7 @@ export function useRenderAndPreview({
     projectNameRef,
     projectScenes,
     queryClient,
+    rendererBackend,
     setBusy,
     setDockTab,
     setMessage,
@@ -538,6 +547,8 @@ export function useRenderAndPreview({
   return {
     healthQuery,
     rendererQuery,
+    rendererBackend,
+    setRendererBackend: setBackendOverride,
     renderHistoryQuery,
     storageQuery,
     currentOutput,

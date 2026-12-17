@@ -21,7 +21,7 @@ from .observability.logging import configure_logging
 from .observability.middleware import RequestTelemetry
 from .remote_renderer import renderer_role
 from .renderer_gate import RendererGate, check_renderer_configuration
-from .routers import account, ai, catalog, graphs, pipeline, projects, renders, session, system
+from .routers import account, ai, audio, catalog, graphs, pipeline, projects, renders, session, system
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def create_app() -> FastAPI:
     )
     application.add_middleware(RequestTelemetry)
 
-    for module in (system, session, account, catalog, ai, pipeline, graphs, projects, renders):
+    for module in (system, session, account, audio, catalog, ai, pipeline, graphs, projects, renders):
         application.include_router(module.router)
     return application
 

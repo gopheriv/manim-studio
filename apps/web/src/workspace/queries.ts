@@ -10,6 +10,7 @@ export const queryKeys = {
   savedComponents: ['saved-components'] as const,
   health: ['health'] as const,
   renderer: ['renderer'] as const,
+  audioCapabilities: ['audio-capabilities'] as const,
   accountStorage: ['account-storage'] as const,
   render: (jobId: string) => ['render', jobId] as const,
   renderHistory: (projectId: string | undefined) => ['render-history', projectId] as const,
@@ -64,6 +65,10 @@ export function useStudioQueryRenderer() {
     staleTime: 5_000,
     refetchInterval: 10_000,
   });
+}
+
+export function useStudioQueryAudioCapabilities() {
+  return useQueryWrapper(queryKeys.audioCapabilities, api.audioCapabilities, 60_000);
 }
 
 export function useStudioQueriesRenders(ids: string[]) {

@@ -86,6 +86,8 @@ class RenderJob(BaseModel):
     visual_finding_count: int = 0
     budget_seconds: int | None = None
     budget_deadline: datetime | None = None
+    has_audio: bool = False
+    has_subtitles: bool = False
 
 
 class _WakeEvent(threading.Event):
@@ -160,4 +162,6 @@ def job_response(job: RenderJob) -> RenderJobResponse:
         visualFindingCount=job.visual_finding_count if job.status == "succeeded" else 0,
         budgetSeconds=job.budget_seconds,
         budgetDeadline=job.budget_deadline,
+        hasAudio=job.has_audio if job.status == "succeeded" else False,
+        subtitlesUrl=f"/api/renders/{job.id}/subtitles.vtt" if job.status == "succeeded" and job.has_subtitles else None,
     )

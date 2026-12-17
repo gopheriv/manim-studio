@@ -106,6 +106,24 @@ class RenderManager:
             ):
                 self.executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="manim-render")
 
+    def reconfigure_queue_mode(self, queue_mode: str) -> None:
+        """Switch between local and remote rendering at runtime (local workspace mode only)."""
+        normalized = queue_mode.lower()
+        if normalized not in {"local", "remote"}:
+            raise ValueError("Runtime queue_mode must be 'local' or 'remote'.")
+        with self.lock:
+            self.queue_mode = normalized
+            if normalized == "remote":
+                from ..remote_rendering import RemoteRenderRunner
+
+                if self.remote is None:
+                    self.remote = RemoteRenderRunner(self)
+                self.max_workers = max(self.max_workers, 4)
+            else:
+                self.remote = None
+            if self.executor is None or getattr(self.executor, "_shutdown", False):
+                self.executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="manim-render")
+
     @property
     def root(self) -> Path:
         path = data_root() / "renders"
@@ -171,6 +189,7 @@ class RenderManager:
         only_queued: bool = False,
         manifest: ArtifactManifest | None = None,
         stage: ActiveRenderStage | None = None,
+        extra_metadata: dict[str, Any] | None = None,
         transaction: Session | None = None,
     ) -> RenderJob | None:
         return self._repo.set_status(
@@ -181,14 +200,22 @@ class RenderManager:
             only_queued=only_queued,
             manifest=manifest,
             stage=stage,
+            extra_metadata=extra_metadata,
             transaction=transaction,
         )
 
     def _begin_attempt(self, job_id: str) -> RenderJob | None:
         return self._repo.begin_attempt(job_id)
 
-    def _publish_output(self, job_id: str, output_path: Path, manifest: ArtifactManifest) -> RenderJob | None:
-        return self._repo.publish_output(job_id, output_path, manifest)
+    def _publish_output(
+        self,
+        job_id: str,
+        output_path: Path,
+        manifest: ArtifactManifest,
+        *,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> RenderJob | None:
+        return self._repo.publish_output(job_id, output_path, manifest, extra_metadata=extra_metadata)
 
     def manifest(self, job_id: str) -> ArtifactManifest | None:
         return self._repo.manifest(job_id)
@@ -235,6 +262,8 @@ class RenderManager:
         proposal_run_id: str | None = None,
         pipeline_run_id: str | None = None,
         production_export: bool = False,
+        renderer_backend: str = "cairo",
+        audio_tracks: list[dict[str, Any]] | None = None,
     ) -> RenderJob:
         from .. import rendering as rendering_pkg
 
@@ -278,6 +307,10 @@ class RenderManager:
             metadata["pipelineRunId"] = pipeline_run_id
         if production_export:
             metadata["productionExport"] = True
+        if renderer_backend and renderer_backend != "cairo":
+            metadata["rendererBackend"] = renderer_backend
+        if audio_tracks:
+            metadata["audioTracks"] = audio_tracks
         if proposal_run_id is not None:
             budget = int(os.environ.get("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "240"))
             if not 1 <= budget <= 86400:

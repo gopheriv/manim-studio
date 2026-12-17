@@ -78,7 +78,7 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
     if existing is None:
         raise HTTPException(status_code=404, detail="Project not found")
     project_data = project.model_dump(by_alias=True)
-    for field_name in ("scenes", "active_scene_id", "source_version"):
+    for field_name in ("scenes", "active_scene_id", "source_version", "audio_tracks"):
         if field_name not in project.model_fields_set:
             project_data[ProjectDocument.model_fields[field_name].alias or field_name] = getattr(existing, field_name)
     updated = ProjectDocument.model_validate({
@@ -124,6 +124,7 @@ def create_project_scene(project_id: str, request: CreateSceneRequest) -> SceneD
     project.active_scene_id = scene.id
     project.graph = scene.graph
     project.timeline = scene.timeline
+    project.audio_tracks = scene.audio_tracks
     project.scene = scene.renderer_config
     project.updated_at = now
     save_project(project)
@@ -159,6 +160,7 @@ def update_project_scene(project_id: str, scene_id: str, scene: SceneDocument) -
     if project.active_scene_id == canonical_scene_id:
         project.graph = updated.graph
         project.timeline = updated.timeline
+        project.audio_tracks = updated.audio_tracks
         project.scene = updated.renderer_config
     project.updated_at = updated.updated_at
     save_project(project)
@@ -182,6 +184,7 @@ def delete_project_scene(project_id: str, scene_id: str) -> Response:
         project.active_scene_id = active.id
         project.graph = active.graph
         project.timeline = active.timeline
+        project.audio_tracks = active.audio_tracks
         project.scene = active.renderer_config
     project.updated_at = datetime.now(UTC)
     save_project(project)

@@ -1,5 +1,5 @@
 import { isBase64, type EmbeddedProjectAsset } from '../portableAssets';
-import type { BrowserSession, ProjectDocument, ProjectGraph, SceneConfig, TimelineEvent } from '../types';
+import type { AudioClip, BrowserSession, ProjectDocument, ProjectGraph, SceneConfig, TimelineEvent } from '../types';
 import type { WorkspaceDraft } from '../drafts';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -61,12 +61,30 @@ export function isValidTimelineEvent(value: unknown): value is TimelineEvent {
   );
 }
 
+export function isValidAudioClip(value: unknown): value is AudioClip {
+  if (!isRecord(value)) return false;
+  if (typeof value.id !== 'string' || typeof value.label !== 'string' || typeof value.assetId !== 'string') return false;
+  if (value.kind !== 'voiceover' && value.kind !== 'music' && value.kind !== 'sfx') return false;
+  if (!isFiniteNumber(value.start) || value.start < 0) return false;
+  if (!isFiniteNumber(value.trimStart) || value.trimStart < 0) return false;
+  if (!isFiniteNumber(value.duration) || value.duration <= 0) return false;
+  if (!isFiniteNumber(value.volume) || value.volume < 0) return false;
+  if (!isFiniteNumber(value.fadeIn) || value.fadeIn < 0) return false;
+  if (!isFiniteNumber(value.fadeOut) || value.fadeOut < 0) return false;
+  if (typeof value.muted !== 'boolean') return false;
+  if (value.captionText !== undefined && value.captionText !== null && typeof value.captionText !== 'string') return false;
+  return true;
+}
+
 export function isValidProjectDocument(value: unknown): value is ProjectDocument {
   if (!isRecord(value)) return false;
   if (value.schemaVersion !== '1.0.0') return false;
   if (!isValidProjectGraph(value.graph)) return false;
   if (!isValidSceneConfig(value.scene)) return false;
   if (value.timeline !== undefined && (!Array.isArray(value.timeline) || !value.timeline.every(isValidTimelineEvent))) {
+    return false;
+  }
+  if (value.audioTracks !== undefined && (!Array.isArray(value.audioTracks) || !value.audioTracks.every(isValidAudioClip))) {
     return false;
   }
   return true;

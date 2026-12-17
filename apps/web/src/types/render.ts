@@ -2,6 +2,23 @@ import type { ValidationIssue } from './graph';
 
 export type RenderStage = 'queued' | 'preparing' | 'running' | 'encoding' | 'verifying' | 'completed' | 'failed' | 'cancelled';
 
+export type RenderBackend = 'cairo' | 'opengl';
+
+export type RendererCapabilities = {
+  cairo: boolean;
+  opengl: boolean;
+  nvenc: boolean;
+  gpuName?: string | null;
+  colabCli?: boolean;
+};
+
+export type RemoteRendererConfigSummary = {
+  url: string | null;
+  name: string | null;
+  tokenFile: string | null;
+  hasToken: boolean;
+};
+
 /** Whether this editor can render now. In remote mode the private renderer does the rendering. */
 export type RendererStatus = {
   mode: 'local' | 'remote';
@@ -14,6 +31,12 @@ export type RendererStatus = {
   manimCE?: string | null;
   sandbox?: 'container' | 'process' | null;
   compatible?: boolean | null;
+  latex?: boolean | null;
+  backends?: RendererCapabilities | null;
+  defaultBackend?: RenderBackend;
+  configurable?: boolean;
+  colabCliAvailable?: boolean;
+  remoteConfig?: RemoteRendererConfigSummary | null;
 };
 
 export type RenderJob = {
@@ -34,6 +57,8 @@ export type RenderJob = {
   visualFindingCount?: number;
   logsUrl?: string | null;
   diagnostics?: ValidationIssue[];
+  hasAudio?: boolean;
+  subtitlesUrl?: string | null;
 };
 
 export type VisualFinding = {
