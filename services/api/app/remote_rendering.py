@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -20,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 from sqlalchemy import update
 
+from .config import get_settings
 from .db import session_scope
 from .models import RenderJobRecord
 from .remote_renderer import RemoteRenderer, RendererRejected, RendererUnavailable
@@ -37,15 +37,15 @@ _CANCEL_RETRY_SECONDS = 30
 
 
 def offline_limit_seconds() -> float:
-    return float(os.environ.get("MANIM_STUDIO_RENDERER_OFFLINE_SECONDS", "600"))
+    return get_settings().render.renderer_offline_seconds
 
 
 def discard_wait_seconds() -> float:
-    return float(os.environ.get("MANIM_STUDIO_RENDERER_DISCARD_SECONDS", "45"))
+    return get_settings().render.renderer_discard_seconds
 
 
 def poll_seconds() -> float:
-    return float(os.environ.get("MANIM_STUDIO_RENDERER_POLL_SECONDS", "1"))
+    return get_settings().render.renderer_poll_seconds
 
 
 def idempotency_key(job_id: str) -> str:
@@ -92,6 +92,9 @@ class RemoteRenderRunner:
     def _cancelled(self, job_id: str, active: _ActiveJob) -> bool:
         return active.cancelled.is_set() or self.manager._cancel_requested(job_id)
 
+    def _stopping(self, job_id: str, active: _ActiveJob) -> bool:
+        return active.stopping.is_set() and not self._cancelled(job_id, active)
+
     def _log(self, job_id: str, text: str) -> None:
         try:
             with (self.manager._job_dir(job_id) / "render.log").open("a", encoding="utf-8", errors="replace") as log:
@@ -117,6 +120,8 @@ class RemoteRenderRunner:
             return
         if status not in {"queued", "running"}:
             return
+        if self._stopping(job_id, active):
+            return
         started = time.monotonic()
         outcome = "interrupted"
         try:
@@ -129,6 +134,8 @@ class RemoteRenderRunner:
         except _Stop:
             pass
         except Exception as error:  # The record reports the failure; the editor stays usable.
+            if self._stopping(job_id, active):
+                return
             _logger.exception("Remote render %s failed unexpectedly", job_id)
             try:
                 self._fail(job_id, f"The remote render could not be completed: {type(error).__name__}: {error}")
@@ -161,6 +168,8 @@ class RemoteRenderRunner:
             if self._cancelled(job_id, active):
                 self._update(job_id, allow_cancelled=True, message="Render cancelled before it reached the renderer.")
                 raise _Stop
+            if active.stopping.is_set():
+                raise _Stop
             try:
                 answer = client.submit(payload, idempotency_key(job_id),
                                        production_export=bool(metadata.get("productionExport")))
@@ -175,7 +184,7 @@ class RemoteRenderRunner:
             if time.monotonic() - offline_since > offline_limit_seconds():
                 self._fail(job_id, f"The render did not start: {reason}")
             self._update(job_id, states=("queued",), message=f"Waiting for your renderer. {reason}")
-            active.cancelled.wait(3)
+            active.wait(3)
         remote_id = str(answer.get("id", ""))
         if not remote_id:
             self._fail(job_id, "The renderer accepted the render without a job ID.")
@@ -220,6 +229,8 @@ class RemoteRenderRunner:
                 self._update(job_id, states=("cancelled",), allow_cancelled=True, metadata={"remoteCancelPending": True})
                 self._forward_cancel(job_id, remote_id, active)
                 raise _Stop
+            if active.stopping.is_set():
+                raise _Stop
             try:
                 remote = client.job(remote_id)
                 offline_since = None
@@ -236,12 +247,12 @@ class RemoteRenderRunner:
                     self._fail(job_id, f"Lost contact with the renderer while it worked on this render. {reason} "
                                        "Render the scene again once the renderer is back.")
                 self._update(job_id, message=f"Reconnecting to your renderer. {reason}")
-                active.cancelled.wait(3)
+                active.wait(3)
                 continue
             status = remote.get("status")
             if status in {"queued", "running"}:
                 self._mirror(job_id, client, remote)
-                active.cancelled.wait(poll_seconds() if status == "running" else max(poll_seconds(), 2))
+                active.wait(poll_seconds() if status == "running" else max(poll_seconds(), 2))
                 continue
             if status == "succeeded":
                 self._collect(job_id, client, remote_id, active)
@@ -282,8 +293,8 @@ class RemoteRenderRunner:
         size = manifest.verification.size_bytes
         if not 1024 < size <= _MAX_ARTIFACT_BYTES:
             self._fail(job_id, "The renderer's manifest describes an implausible MP4 size.")
-        if self._cancelled(job_id, active):
-            raise _Stop  # _follow forwards the cancellation on its next check; nothing was published.
+        if self._cancelled(job_id, active) or active.stopping.is_set():
+            raise _Stop  # _follow forwards user cancellation; server shutdown detaches without cancelling.
         partial = job_dir / "output.mp4.part"
         output = job_dir / "output.mp4"
         try:
@@ -297,7 +308,7 @@ class RemoteRenderRunner:
             partial.unlink(missing_ok=True)
             self._fail(job_id, "The downloaded MP4 does not match the renderer's manifest (size or SHA-256 differ). "
                                "Render the scene again.")
-        os.replace(partial, output)
+        partial.replace(output)
         self._copy_logs(job_id, client, remote_id)
         local = manifest.model_copy(update={
             "job_id": job_id, "project_id": metadata.get("irProjectId", metadata.get("projectId")),
@@ -305,7 +316,7 @@ class RemoteRenderRunner:
             "renderer": RendererProvenance(name=client.name, host=client.config.host, remoteJobId=remote_id,
                                            downloadedAt=datetime.now(UTC)),
         })
-        if self._cancelled(job_id, active):
+        if self._cancelled(job_id, active) or active.stopping.is_set():
             output.unlink(missing_ok=True)
             raise _Stop
         published = self.manager._publish_output(job_id, output, local)

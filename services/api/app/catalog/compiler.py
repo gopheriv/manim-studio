@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .emit import (  # noqa: F401  (re-exported for app.compiler and rendering)
+from .emit import (
     ObjectEmitter,
     _color,
     _direction,

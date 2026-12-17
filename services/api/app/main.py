@@ -1,4 +1,4 @@
-"""FastAPI application: middleware, lifespan and router registration."""
+"""FastAPI application: middleware, lifespan, exception handlers, and router registration."""
 from __future__ import annotations
 
 import asyncio
@@ -13,11 +13,15 @@ from . import api_support
 from .account_context import hosted_mode
 from .api_support import animation_engine, render_manager  # noqa: F401  (re-exported for scripts and tests)
 from .browser_sessions import BrowserSessions, public_origin
+from .config import get_settings, validate_startup_config
+from .container import shutdown_services, startup_services
+from .errors import register_exception_handlers
 from .hosted_controls import HostedControls
+from .observability.logging import configure_logging
+from .observability.middleware import RequestTelemetry
 from .remote_renderer import renderer_role
 from .renderer_gate import RendererGate, check_renderer_configuration
 from .routers import account, ai, catalog, graphs, pipeline, projects, renders, session, system
-from .telemetry import RequestTelemetry
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +38,13 @@ def recover_work(stop: threading.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = validate_startup_config()
+    configure_logging(log_format=settings.telemetry.log_format, log_level=settings.telemetry.log_level)
     if hosted_mode():
         public_origin()
     if renderer_role():
         check_renderer_configuration()
+    startup_services()
     stop = threading.Event()
     recovery = asyncio.create_task(asyncio.to_thread(recover_work, stop))
     try:
@@ -45,28 +52,36 @@ async def lifespan(_app: FastAPI):
     finally:
         stop.set()
         await recovery
+        shutdown_services()
 
 
-app = FastAPI(
-    title="Manim Studio API",
-    version="0.1.0",
-    description="Validated graph compilation and local ManimCE rendering for Manim Studio.",
-    lifespan=lifespan,
-)
-# Inside telemetry so rejections keep a request ID, and inside CORS so browsers can read them.
-if renderer_role():  # Innermost: HostedControls checks the token first, then only the render protocol exists.
-    app.add_middleware(RendererGate)
-app.add_middleware(BrowserSessions)
-app.add_middleware(HostedControls)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Request-ID"],
-)
-app.add_middleware(RequestTelemetry)
+def create_app() -> FastAPI:
+    settings = get_settings()
+    application = FastAPI(
+        title="Manim Studio API",
+        version="0.1.0",
+        description="Validated graph compilation and local ManimCE rendering for Manim Studio.",
+        lifespan=lifespan,
+    )
+    register_exception_handlers(application)
+    # Inside telemetry so rejections keep a request ID, and inside CORS so browsers can read them.
+    if renderer_role():  # Innermost: HostedControls checks the token first, then only the render protocol exists.
+        application.add_middleware(RendererGate)
+    application.add_middleware(BrowserSessions)
+    application.add_middleware(HostedControls)
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
+    )
+    application.add_middleware(RequestTelemetry)
 
-for module in (system, session, account, catalog, ai, pipeline, graphs, projects, renders):
-    app.include_router(module.router)
+    for module in (system, session, account, catalog, ai, pipeline, graphs, projects, renders):
+        application.include_router(module.router)
+    return application
+
+
+app = create_app()

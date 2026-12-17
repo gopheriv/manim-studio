@@ -249,7 +249,8 @@ def migrate_editor_scene(graph: NodeGraph, timeline: list[TimelineEvent], config
                 allow_inconclusive=validation.parameters[node.id]["allow_inconclusive"],
             ))
     temporal = validation.temporal
-    assert temporal is not None
+    if temporal is None:
+        raise RuntimeError("Validated scene is missing temporal analysis.")
     events = []
     for event in sorted(timeline, key=lambda item: (item.start, item.node_id)):
         kind = definitions[event.node_id]["kind"]

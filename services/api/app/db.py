@@ -1,16 +1,16 @@
+"""SQLAlchemy 2.x engine registry, account-scoped sessions, pool hardening, and lifecycle helpers."""
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 
 from sqlalchemy import URL, Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import ORMExecuteState, Session, with_loader_criteria
 from sqlalchemy.pool import NullPool, StaticPool
 
 from .account_context import account_id
+from .config import get_settings
 from .models import Base, OwnedRecord
 
 _engines: dict[str, Engine] = {}
@@ -26,9 +26,9 @@ class StudioSession(Session):
 def _scope_owned_queries(state: ORMExecuteState) -> None:
     owner = account_id.get()
     if owner is not None and (state.is_select or state.is_update or state.is_delete):
-        state.statement = state.statement.options(with_loader_criteria(
-            OwnedRecord, lambda row: row.owner_id == owner, include_aliases=True,
-        ))
+        state.statement = state.statement.options(
+            with_loader_criteria(OwnedRecord, lambda row: row.owner_id == owner, include_aliases=True)
+        )
 
 
 @event.listens_for(StudioSession, "before_flush")
@@ -41,13 +41,31 @@ def _own_new_records(session: StudioSession, _context, _instances) -> None:
 
 
 def database_url() -> str | URL:
-    configured = os.environ.get("DATABASE_URL", "").strip()
-    if configured:
-        return configured
-    data_root = Path(os.environ.get("MANIM_STUDIO_DATA_DIR", "")).expanduser() if os.environ.get("MANIM_STUDIO_DATA_DIR") else Path(__file__).resolve().parents[3] / "data"
-    data_root = data_root.resolve()
+    settings = get_settings()
+    if settings.database.url:
+        return settings.database.url
+    data_root = settings.data_dir.resolve()
     data_root.mkdir(parents=True, exist_ok=True)
     return URL.create("sqlite+pysqlite", database=str(data_root / "manim_studio.db"))
+
+
+def _build_engine_options(resolved_url: str | URL, backend: str) -> dict[str, object]:
+    settings = get_settings().database
+    engine_options: dict[str, object] = {"pool_pre_ping": True}
+    if backend == "sqlite":
+        engine_options["connect_args"] = {"check_same_thread": False, "timeout": 15}
+        is_memory_database = str(resolved_url).endswith(":memory:")
+        engine_options["poolclass"] = StaticPool if is_memory_database else NullPool
+    else:
+        engine_options.update(
+            pool_size=settings.pool_size,
+            max_overflow=settings.max_overflow,
+            pool_recycle=settings.pool_recycle_seconds,
+            pool_timeout=settings.pool_timeout_seconds,
+        )
+        if backend.startswith("postgresql"):
+            engine_options["connect_args"] = {"connect_timeout": settings.connect_timeout_seconds}
+    return engine_options
 
 
 def engine_for_url(url: str | URL | None = None) -> Engine:
@@ -56,22 +74,28 @@ def engine_for_url(url: str | URL | None = None) -> Engine:
     with _engine_lock:
         engine = _engines.get(key)
         if engine is None:
-            backend = resolved_url.get_backend_name() if isinstance(resolved_url, URL) else resolved_url.split(":", 1)[0].split("+", 1)[0]
-            engine_options: dict[str, object] = {"pool_pre_ping": True}
+            backend = (
+                resolved_url.get_backend_name()
+                if isinstance(resolved_url, URL)
+                else resolved_url.split(":", 1)[0].split("+", 1)[0]
+            )
+            engine = create_engine(resolved_url, **_build_engine_options(resolved_url, backend))
             if backend == "sqlite":
-                engine_options["connect_args"] = {"check_same_thread": False}
-                is_memory_database = str(resolved_url).endswith(":memory:")
-                engine_options["poolclass"] = StaticPool if is_memory_database else NullPool
-            engine = create_engine(resolved_url, **engine_options)
-            if backend == "sqlite":
+                is_memory = str(resolved_url).endswith(":memory:")
+
                 @event.listens_for(engine, "connect")
-                def _enable_sqlite_foreign_keys(connection, _record) -> None:
+                def _configure_sqlite(connection, _record, *, memory: bool = is_memory) -> None:
                     cursor = connection.cursor()
                     cursor.execute("PRAGMA foreign_keys=ON")
+                    cursor.execute("PRAGMA busy_timeout=5000")
+                    if not memory:
+                        cursor.execute("PRAGMA journal_mode=WAL")
+                        cursor.execute("PRAGMA synchronous=NORMAL")
                     cursor.close()
+
             _engines[key] = engine
         if key not in _initialized:
-            if engine.dialect.name == "sqlite" and os.environ.get("MANIM_STUDIO_AUTO_CREATE_SCHEMA", "true").lower() in {"1", "true", "yes"}:
+            if engine.dialect.name == "sqlite" and get_settings().database.auto_create_schema:
                 Base.metadata.create_all(engine)
                 # Existing development databases may predate Alembic. Preserve their
                 # rows and leave ownership unset until an administrator assigns it.
@@ -89,6 +113,16 @@ def engine_for_url(url: str | URL | None = None) -> Engine:
         return engine
 
 
+def dispose_engines() -> None:
+    """Dispose all cached SQLAlchemy engines cleanly during shutdown."""
+    with _engine_lock:
+        engines = list(_engines.values())
+        _engines.clear()
+        _initialized.clear()
+    for engine in engines:
+        engine.dispose()
+
+
 @contextmanager
 def session_scope() -> Iterator[Session]:
     with StudioSession(engine_for_url(), expire_on_commit=False) as session:
@@ -98,6 +132,12 @@ def session_scope() -> Iterator[Session]:
         except Exception:
             session.rollback()
             raise
+
+
+def get_db_session() -> Iterator[Session]:
+    """FastAPI dependency yielding a transactional account-scoped SQLAlchemy session."""
+    with session_scope() as session:
+        yield session
 
 
 def database_is_ready() -> bool:

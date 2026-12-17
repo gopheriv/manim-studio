@@ -1,7 +1,6 @@
 """Process-safe publication and validation of native preview artifacts."""
 from __future__ import annotations
 
-import os
 import re
 import shutil
 from pathlib import Path
@@ -32,7 +31,7 @@ def atomic_json(path: Path, payload: bytes) -> None:
     temporary = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
     try:
         temporary.write_bytes(payload)
-        os.replace(temporary, path)
+        temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 

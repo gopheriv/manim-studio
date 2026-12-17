@@ -1,7 +1,6 @@
 """Render jobs, artifacts, manifests and post-render review."""
 from __future__ import annotations
 
-import importlib.metadata
 import importlib.util
 from typing import Annotated
 
@@ -15,7 +14,7 @@ from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
 from ..proposal_runs import read_proposal_run
-from ..remote_renderer import RendererUnavailable, remote_queue, renderer_role, require_available_renderer
+from ..remote_renderer import renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
 from ..retrieval.knowledge import knowledge_index
@@ -81,13 +80,7 @@ def create_render(
             if replayed is not None:
                 record("render_link", job_id=replayed.id)
                 return job_response(replayed)
-        if remote_queue():
-            try:  # Refuse now, with the reason, rather than queue a render nobody can run.
-                require_available_renderer()
-            except RendererUnavailable as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
-        elif importlib.util.find_spec("manim") is None:
-            raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
+        api_support.require_render_backend(require_available_renderer)
         if project_id and get_project(project_id) is None:
             raise HTTPException(status_code=404, detail="Project not found")
         api_support.require_scene_access(project_id, request.scene_id)

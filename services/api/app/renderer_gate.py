@@ -7,12 +7,12 @@ projects, AI, accounts and the editor UI do not exist on the renderer.
 from __future__ import annotations
 
 import json
-import os
 import re
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .account_context import hosted_mode
+from .config import get_settings
 
 _ID = r"[A-Za-z0-9-]{1,64}"
 _ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = tuple((method, re.compile(pattern)) for method, pattern in (
@@ -29,7 +29,7 @@ MIN_TOKEN_LENGTH = 32
 
 
 def check_renderer_configuration() -> None:
-    token = os.environ.get("MANIM_STUDIO_API_TOKEN", "").strip()
+    token = get_settings().hosted.api_token
     if len(token) < MIN_TOKEN_LENGTH:
         raise RuntimeError(f"A renderer needs MANIM_STUDIO_API_TOKEN of at least {MIN_TOKEN_LENGTH} characters.")
     if hosted_mode():

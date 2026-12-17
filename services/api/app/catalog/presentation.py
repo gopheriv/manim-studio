@@ -75,7 +75,7 @@ AX = "axis units"    # data units of the connected axes
 _FUNCTIONS = "Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."
 
 
-def _g(label: str, help: str, group: str, **meta: Any) -> dict[str, Any]:  # noqa: A002 (help is the field name)
+def _g(label: str, help: str, group: str, **meta: Any) -> dict[str, Any]:
     return {"label": label, "help": help, "group": group, **meta}
 
 

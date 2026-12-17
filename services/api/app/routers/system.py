@@ -1,18 +1,20 @@
-"""Service health."""
+"""Service health, readiness, renderer status, model status, and internal Prometheus metrics."""
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
-import importlib.util
-import os
 import shutil
+from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from .. import model_gateway
+from .. import api_support, model_gateway
 from ..ai import llm_is_configured
+from ..config import get_settings
 from ..db import database_is_ready
+from ..observability.metrics import render_prometheus
 from ..registry import COMPONENT_BY_ID
 from ..remote_renderer import remote_queue, renderer_role, renderer_status
 from ..retrieval.knowledge import knowledge_index
@@ -20,22 +22,64 @@ from ..retrieval.knowledge import knowledge_index
 router = APIRouter()
 
 
-@router.get("/api/health")
-def health() -> dict[str, object]:
+@lru_cache(maxsize=1)
+def _manim_version() -> str | None:
     try:
-        manim_version = importlib.metadata.version("manim")
+        return importlib.metadata.version("manim")
     except importlib.metadata.PackageNotFoundError:
-        manim_version = None
+        return None
+
+
+@lru_cache(maxsize=1)
+def _system_tools() -> tuple[bool, bool]:
+    return (
+        shutil.which("ffmpeg") is not None,
+        any(shutil.which(name) for name in ("latex", "pdflatex")),
+    )
+
+
+def _check_database() -> bool:
     try:
-        database_ready = database_is_ready()
+        return database_is_ready()
     except SQLAlchemyError:
-        database_ready = False
+        return False
+
+
+def _check_broker() -> bool:
+    settings = get_settings()
+    try:
+        import redis
+
+        client = redis.Redis.from_url(settings.render.redis_url, socket_connect_timeout=1.5, socket_timeout=1.5)
+        try:
+            return bool(client.ping())
+        finally:
+            client.close()
+    except Exception:
+        return False
+
+
+@router.get("/metrics", include_in_schema=False)
+async def metrics() -> Response:
+    """Internal Prometheus text exposition endpoint (blocked from public ingress by Nginx)."""
+    active = len(getattr(api_support.render_manager, "active", ()))
+    return Response(
+        content=render_prometheus(active_renders=active),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/health")
+async def health() -> dict[str, object]:
+    database_ready = await asyncio.to_thread(_check_database)
+    ffmpeg_ok, latex_ok = _system_tools()
     return {
         "status": "ok" if database_ready else "degraded",
         "databaseReady": database_ready,
-        "manimCE": manim_version,
-        "ffmpeg": shutil.which("ffmpeg") is not None,
-        "latex": any(shutil.which(name) for name in ("latex", "pdflatex")),
+        "manimCE": _manim_version(),
+        "ffmpeg": ffmpeg_ok,
+        "latex": latex_ok,
         "components": len(COMPONENT_BY_ID),
         "knowledgeRecords": len(knowledge_index.records),
         "semanticRetrievalConfigured": knowledge_index.semantic_configured,
@@ -67,43 +111,60 @@ def renderer_identity() -> dict[str, object]:
     from ..compiler import compiler_version
     from ..rendering import sandbox_required
 
-    sandboxed = sandbox_required() and bool(os.environ.get("MANIM_STUDIO_SANDBOX_SOCKET", "").strip())
-    return {"role": "renderer", "compilerVersion": compiler_version(), "manimCE": _manim_version(),
-            "sandbox": "container" if sandboxed else "process",
-            "release": os.environ.get("MANIM_STUDIO_RELEASE", "").strip() or None}
-
-
-def _manim_version() -> str | None:
-    try:
-        return importlib.metadata.version("manim")
-    except importlib.metadata.PackageNotFoundError:
-        return None
+    settings = get_settings()
+    sandboxed = sandbox_required() and bool(settings.render.sandbox_socket)
+    return {
+        "role": "renderer",
+        "compilerVersion": compiler_version(),
+        "manimCE": _manim_version(),
+        "sandbox": "container" if sandboxed else "process",
+        "release": settings.release,
+    }
 
 
 @router.get("/api/ready", response_model=None)
-def ready() -> JSONResponse:
-    """Readiness for the Compose healthcheck, proxies and monitors: 503 until the database answers.
+async def ready() -> JSONResponse:
+    """Readiness for the Compose healthcheck, proxies and monitors: 503 until required backends answer.
 
     /api/health stays 200 with details so the editor can show what is degraded.
     """
-    try:
-        database_ready = database_is_ready()
-    except SQLAlchemyError:
-        database_ready = False
-    return JSONResponse({"status": "ready" if database_ready else "degraded", "databaseReady": database_ready},
-                        status_code=200 if database_ready else 503, headers={"cache-control": "no-store"})
+    database_ready = await asyncio.to_thread(_check_database)
+    settings = get_settings()
+    if settings.render.queue_mode == "celery":
+        broker_ready = await asyncio.to_thread(_check_broker)
+        is_ready = database_ready and broker_ready
+        return JSONResponse(
+            {"status": "ready" if is_ready else "degraded", "databaseReady": database_ready, "brokerReady": broker_ready},
+            status_code=200 if is_ready else 503,
+            headers={"cache-control": "no-store"},
+        )
+    return JSONResponse(
+        {"status": "ready" if database_ready else "degraded", "databaseReady": database_ready},
+        status_code=200 if database_ready else 503,
+        headers={"cache-control": "no-store"},
+    )
 
 
 def model_status() -> dict[str, object]:
     """Model selection as last checked (no network call; see GET /api/ai/model)."""
-    provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    ai_cfg = get_settings().ai
+    provider = ai_cfg.provider
     if provider == "codex":
-        return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or model_gateway.preferred_model(),
-                "llmModelPreferred": model_gateway.preferred_model(), "llmModelVerified": None,
-                "reasoningEffort": model_gateway.reasoning_effort()}
+        return {
+            "llmProvider": provider,
+            "llmModel": ai_cfg.model or model_gateway.preferred_model(),
+            "llmModelPreferred": model_gateway.preferred_model(),
+            "llmModelVerified": None,
+            "reasoningEffort": model_gateway.reasoning_effort(),
+        }
     if provider != "openai":
-        return {"llmProvider": provider, "llmModel": os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or None,
-                "llmModelPreferred": None, "llmModelVerified": None, "reasoningEffort": None}
+        return {
+            "llmProvider": provider,
+            "llmModel": ai_cfg.model or None,
+            "llmModelPreferred": None,
+            "llmModelVerified": None,
+            "reasoningEffort": None,
+        }
     resolution = model_gateway.cached_resolution()
     model = model_gateway.active_model()
     return {
@@ -118,9 +179,7 @@ def model_status() -> dict[str, object]:
 @router.get("/api/ai/model")
 def check_model() -> dict[str, object]:
     """Check the preferred model against the provider's model listing and report the model calls will use."""
-    if os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold() == "openai":
+    if get_settings().ai.provider == "openai":
         resolution = model_gateway.resolve_openai_model(force=True)
         return {**model_status(), "source": resolution.source, "detail": resolution.detail}
     return {**model_status(), "source": "configured", "detail": ""}
-
-

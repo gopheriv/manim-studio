@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
-import os
 import threading
 import time
 import urllib.error
@@ -26,6 +25,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
+
+from .config import get_settings
+from .observability.logging import current_request_id
 
 RENDERER_ROLE = "renderer"
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
@@ -37,7 +39,7 @@ DOCS_HINT = "See docs/private-renderer.md."
 
 
 def role() -> str:
-    return os.environ.get("MANIM_STUDIO_ROLE", "studio").strip().lower() or "studio"
+    return get_settings().hosted.role
 
 
 def renderer_role() -> bool:
@@ -46,7 +48,7 @@ def renderer_role() -> bool:
 
 
 def remote_queue() -> bool:
-    return os.environ.get("MANIM_STUDIO_RENDER_QUEUE", "local").strip().lower() == "remote"
+    return get_settings().render.queue_mode == "remote"
 
 
 class RendererUnavailable(RuntimeError):
@@ -111,8 +113,9 @@ class RendererConfig:
 
     @classmethod
     def from_environment(cls) -> RendererConfig:
-        url = os.environ.get("MANIM_STUDIO_RENDERER_URL", "").strip()
-        token_file = os.environ.get("MANIM_STUDIO_RENDERER_TOKEN_FILE", "").strip()
+        cfg = get_settings().render
+        url = cfg.renderer_url
+        token_file = cfg.renderer_token_file
         if not url or not token_file:
             raise RendererUnavailable("No renderer is connected yet. Rendering needs your private renderer machine; "
                                       f"editing, saving and Fast geometry still work. {DOCS_HINT}")
@@ -120,7 +123,7 @@ class RendererConfig:
             base = validate_renderer_url(url)
         except ValueError as error:
             raise RendererUnavailable(str(error)) from error
-        name = os.environ.get("MANIM_STUDIO_RENDERER_NAME", "").strip()[:60] or urlsplit(base).hostname or "renderer"
+        name = cfg.renderer_name[:60] or urlsplit(base).hostname or "renderer"
         return cls(url=base, name=name, token=read_token(Path(token_file)))
 
 
@@ -152,9 +155,15 @@ class RemoteRenderer:
 
     def _open(self, method: str, path: str, *, body: bytes | None = None, headers: dict[str, str] | None = None,
               timeout: float = 10):
-        request = urllib.request.Request(self.config.url + path, data=body, method=method, headers={
-            "Authorization": f"Bearer {self.config.token}", "Accept": "application/json",
-            "User-Agent": "manim-studio-editor", **(headers or {})})
+        req_headers = {
+            "Authorization": f"Bearer {self.config.token}",
+            "Accept": "application/json",
+            "User-Agent": "manim-studio-editor",
+            **(headers or {}),
+        }
+        if req_id := current_request_id():
+            req_headers.setdefault("X-Request-ID", req_id)
+        request = urllib.request.Request(self.config.url + path, data=body, method=method, headers=req_headers)
         try:
             return _OPENER.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:

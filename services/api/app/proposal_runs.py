@@ -9,14 +9,15 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import model_gateway
+from .config import get_settings
 from .db import session_scope
+from .errors import AppError, ConflictError, NotFoundError, QuotaExceededError, ServiceUnavailableError
 from .graph_patches import AIProposalRequest, GraphProposalReview, PatchApplication, PatchConflict, editor_revision
 from .models import ProposalRunRecord, RenderJobRecord
 from .schemas import RenderJobResponse, StrictModel
@@ -141,7 +142,7 @@ def active_pipeline_render_owner(session: Session, run_id: str) -> None:
         ProposalRunRecord.expires_at > now,
     ).values(updated_at=now))
     if changed.rowcount != 1:
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
 
 
 def current_proposal_run_id() -> str | None:
@@ -179,7 +180,7 @@ def stop_proposal_run(run_id: str, status: StopStatus) -> ProposalRun:
             ).values(status=status, updated_at=now, result=None))
         run = session.get(ProposalRunRecord, run_id)
         if run is None:
-            raise HTTPException(status_code=404, detail="Proposal run not found.")
+            raise NotFoundError("Proposal run not found.")
         return _view(run)
 
 
@@ -223,7 +224,8 @@ def store_candidate_repair(parent: ProposalRun, proposal: GraphProposalReview) -
         if changed.rowcount != 1:
             raise PatchConflict("This proposal already has a decision or a repair review.")
         original = session.get(ProposalRunRecord, parent.id)
-        assert original is not None
+        if original is None:
+            raise PatchConflict("Proposal run no longer exists.")
         original.context = {**original.context, "repairRunId": str(repair_id)}
         context = {key: original.context[key] for key in ("projectId", "sceneId", "baseRevision", "prompt")}
         context.update(mode="repair", parentRunId=parent.id)
@@ -279,7 +281,7 @@ def _transition(run_id: str, status: RunStatus, **fields) -> bool:
 def proposal_checkpoint(phase: ActivePhase) -> None:
     run_id = _run_id.get()
     if run_id and not _transition(run_id, phase):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
 
 
 def pipeline_checkpoint(phase: ActivePhase, state: dict[str, Any]) -> None:
@@ -291,13 +293,14 @@ def pipeline_checkpoint(phase: ActivePhase, state: dict[str, Any]) -> None:
         run = session.get(ProposalRunRecord, run_id)
         context = {**run.context, "pipeline": state} if run is not None else None
     if context is None or not _transition(run_id, phase, context=context):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
 
 
 def _read_model_usage(run_id: str) -> tuple[dict, ModelUsage]:
     with session_scope() as session:
         run = session.get(ProposalRunRecord, run_id)
-        assert run is not None
+        if run is None:
+            raise NotFoundError("Proposal run not found.")
         return run.context, ModelUsage.model_validate(run.context.get("modelUsage", {}))
 
 
@@ -321,7 +324,7 @@ def reserve_model_call(max_output: int | None, *, repair: bool, minimum: int = 1
     if cost_data := context.get("modelCost"):
         cost = ModelCost.model_validate(cost_data)
         if input_tokens is None or limit is None:
-            raise HTTPException(status_code=503, detail="This provider cannot reserve the configured model cost.")
+            raise ServiceUnavailableError("This provider cannot reserve the configured model cost.")
         available = cost.limit_usd - cost.charged_usd - cost.price(input_tokens, 0)
         if available < cost.price(0, minimum):
             exhaust_model_budget("cost")
@@ -334,7 +337,7 @@ def reserve_model_call(max_output: int | None, *, repair: bool, minimum: int = 1
     usage.output_charged += limit or 0
     if not _transition(run_id, "repairing" if repair else "proposing",
                        context={**context, "modelUsage": usage.model_dump(by_alias=True)}):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
     return limit
 
 
@@ -364,14 +367,14 @@ def record_model_usage(reserved_output: int, input_tokens: object, output_tokens
     if usage.output_limit is not None and (charged_output > reserved_output or usage.output_charged > usage.output_limit):
         exhaust_model_budget(context=context)
     if not _transition(run_id, "validating", context=context):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
 
 
 def exhaust_model_budget(kind: Literal["output", "cost"] = "output", **fields) -> None:
     run_id = _run_id.get()
     if run_id is None or not _transition(run_id, "budget_exhausted", failure_status=429, **fields):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
-    raise HTTPException(status_code=429, detail=f"This proposal used its model {kind} budget.")
+        raise ConflictError("This proposal run has stopped.")
+    raise QuotaExceededError(f"This proposal used its model {kind} budget.")
 
 
 def exhaust_model_budget_if_spent(minimum_output: int = 1) -> None:
@@ -400,11 +403,11 @@ def finish_proposal_run(proposal: GraphProposalReview, *, candidate_render_job_i
             if run is not None:
                 fields["context"] = {**run.context, "candidateRenderJobId": candidate_render_job_id}
     if not _transition(run_id, "ready_for_review", **fields):
-        raise HTTPException(status_code=409, detail="This proposal run has stopped.")
+        raise ConflictError("This proposal run has stopped.")
 
 
 def _configured_model_cost(provider: str) -> ModelCost | None:
-    if provider != "openai" or not os.environ.get("MANIM_STUDIO_PROPOSAL_COST_LIMIT_USD", "").strip():
+    if provider != "openai" or not get_settings().ai.proposal_cost_limit_usd:
         return None
 
     def amount(name: str, *, positive: bool = False) -> Decimal:
@@ -415,7 +418,9 @@ def _configured_model_cost(provider: str) -> ModelCost | None:
             if value.as_tuple().exponent < -6:
                 raise ValueError
         except (InvalidOperation, ValueError) as error:
-            raise HTTPException(status_code=503, detail=f"{name} must be configured as a USD amount with up to six decimal places.") from error
+            raise ServiceUnavailableError(
+                f"{name} must be configured as a USD amount with up to six decimal places."
+            ) from error
         return value
 
     return ModelCost(limitUsd=amount("MANIM_STUDIO_PROPOSAL_COST_LIMIT_USD", positive=True),
@@ -427,10 +432,18 @@ def count_active_runs(mode: str) -> int:
     """Runs of ``mode`` that are queued or working and have not expired."""
     now = _now()
     with session_scope() as session:
-        return session.query(ProposalRunRecord).filter(
-            ProposalRunRecord.status.in_(_ACTIVE), ProposalRunRecord.expires_at > now,
-            ProposalRunRecord.context["mode"].as_string() == mode,
-        ).count()
+        return (
+            session.scalar(
+                select(func.count())
+                .select_from(ProposalRunRecord)
+                .where(
+                    ProposalRunRecord.status.in_(_ACTIVE),
+                    ProposalRunRecord.expires_at > now,
+                    ProposalRunRecord.context["mode"].as_string() == mode,
+                )
+            )
+            or 0
+        )
 
 
 def create_proposal_run(run_id: str, request: AIProposalRequest, *, mode: str | None = None,
@@ -438,7 +451,8 @@ def create_proposal_run(run_id: str, request: AIProposalRequest, *, mode: str | 
     """Persist a run before any work is dispatched, so its ID is known and a retry can find it."""
     _insert_run(run_id, request, mode=mode, timeout_seconds=timeout_seconds)
     run = read_proposal_run(run_id)
-    assert run is not None
+    if run is None:
+        raise RuntimeError(f"Inserted proposal run {run_id} could not be read back.")
     return run
 
 
@@ -459,7 +473,7 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: 
     try:
         yield
     except Exception as error:
-        status = error.status_code if isinstance(error, HTTPException) else 500
+        status = error.status_code if isinstance(error, AppError) else getattr(error, "status_code", 500)
         _transition(run_id, "failed", failure_status=status)
         raise
     finally:
@@ -468,13 +482,14 @@ def track_proposal_run(run_id: str | None, request: AIProposalRequest, *, mode: 
 
 def _insert_run(run_id: str, request: AIProposalRequest, *, mode: str | None, timeout_seconds: int | None) -> None:
     now = _now()
+    ai_cfg = get_settings().ai
     timeout = timeout_seconds or int(os.environ.get("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS", "650"))
     if timeout <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_TIMEOUT_SECONDS must be positive.")
-    provider = os.environ.get("MANIM_STUDIO_LLM_PROVIDER", "openai").casefold()
+    provider = ai_cfg.provider
     # Reasoning tokens count as output, so reasoning models get a larger default allowance.
     reasoning = provider == "openai" and model_gateway.reasoning_effort() is not None
-    output_limit = int(os.environ.get("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS", "").strip() or ("60000" if reasoning else "4600"))
+    output_limit = int(ai_cfg.proposal_output_tokens_raw or ("60000" if reasoning else "4600"))
     if output_limit <= 0:
         raise RuntimeError("MANIM_STUDIO_PROPOSAL_OUTPUT_TOKENS must be positive.")
     usage = ModelUsage(outputLimit=output_limit if provider in {"openai", "ollama"} else None)
@@ -483,7 +498,7 @@ def _insert_run(run_id: str, request: AIProposalRequest, *, mode: str | None, ti
                "baseRevision": editor_revision(request), "prompt": request.prompt,
                "provider": provider, "modelUsage": usage.model_dump(by_alias=True),
                "model": (model_gateway.active_model() if provider == "openai"
-                         else os.environ.get("MANIM_STUDIO_LLM_MODEL") or (model_gateway.preferred_model() if provider == "codex" else None))}
+                         else ai_cfg.model or (model_gateway.preferred_model() if provider == "codex" else None))}
     if cost is not None:
         context["modelCost"] = cost.model_dump(mode="json", by_alias=True)
     try:
@@ -491,4 +506,4 @@ def _insert_run(run_id: str, request: AIProposalRequest, *, mode: str | None, ti
             session.add(ProposalRunRecord(id=run_id, status="created", context=context, created_at=now,
                                           updated_at=now, expires_at=now + timedelta(seconds=timeout)))
     except IntegrityError as error:
-        raise HTTPException(status_code=409, detail="This proposal run ID has already been used.") from error
+        raise ConflictError("This proposal run ID has already been used.") from error

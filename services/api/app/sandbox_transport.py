@@ -111,7 +111,8 @@ class BrokerHandler(socketserver.StreamRequestHandler):
             pass  # The caller cancelled or its supervisor stopped.
 
     def transfer(self, process: subprocess.Popen, deadline: float) -> int:
-        assert process.stdout is not None
+        if process.stdout is None:
+            raise RuntimeError("Render sandbox process has no stdout pipe.")
         transferred = 0
         while time.monotonic() < deadline:
             ready, _, _ = select.select([self.request, process.stdout], [], [], 0.25)
@@ -345,7 +346,8 @@ def request_render(path: str, source: Path, media: Path, quality: str, timeout: 
                     raise ValueError("The render sandbox returned an unexpected file.")
                 received.add(entry.name)
                 extracted = archive.extractfile(entry)
-                assert extracted is not None
+                if extracted is None:
+                    raise ValueError("The render sandbox returned an unreadable archive entry.")
                 if entry.name == "render.log":
                     copyfileobj(extracted, sys.stdout.buffer)
                     sys.stdout.buffer.flush()
@@ -383,7 +385,7 @@ def main() -> int:
     with Broker(args.socket, args.image, args.concurrency) as broker:
         try:
             os.chown(args.socket, -1, args.gid)
-            os.chmod(args.socket, 0o660)
+            Path(args.socket).chmod(0o660)
             broker.serve_forever()
         finally:
             Path(args.socket).unlink(missing_ok=True)

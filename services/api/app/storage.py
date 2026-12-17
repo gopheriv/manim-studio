@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,7 +13,8 @@ from sqlalchemy.exc import IntegrityError
 
 from .account_context import account_id, hosted_mode
 from .account_quotas import ensure_storage_space, lock_account
-from .db import database_url, session_scope
+from .config import get_settings
+from .db import database_url, engine_for_url, session_scope
 from .graph_patches import (
     CommitScenePatch,
     CommittedScenePatch,
@@ -30,11 +30,20 @@ from .schemas import ProjectDocument, SceneDocument
 
 _legacy_lock = threading.Lock()
 _legacy_imported: set[str] = set()
+_sqlite_write_lock = threading.RLock()
+
+
+@contextmanager
+def _sqlite_write_guard() -> Iterator[None]:
+    if engine_for_url().dialect.name == "sqlite":
+        with _sqlite_write_lock:
+            yield
+    else:
+        yield
 
 
 def data_root() -> Path:
-    configured = os.environ.get("MANIM_STUDIO_DATA_DIR")
-    return Path(configured).expanduser().resolve() if configured else Path(__file__).resolve().parents[3] / "data"
+    return get_settings().data_dir
 
 
 def projects_dir() -> Path:
@@ -115,11 +124,11 @@ def _canonical_project(project: ProjectDocument) -> ProjectDocument:
 
 def save_project(project: ProjectDocument) -> ProjectDocument:
     import_legacy_projects()
-    with session_scope() as session:
+    with _sqlite_write_guard(), session_scope() as session:
         owner = account_id.get()
         if owner is not None:
             lock_account(session, owner)
-        record = session.get(ProjectRecord, project.id)
+        record = session.scalar(select(ProjectRecord).where(ProjectRecord.id == project.id).with_for_update())
         if record is None:
             project = _canonical_project(project)
             session.add(_project_record(project))
@@ -131,7 +140,7 @@ def save_project(project: ProjectDocument) -> ProjectDocument:
             stored = ProjectDocument.model_validate(record.document)
             inherited: dict[str, object] = {}
             for field_name in ("scenes", "active_scene_id", "assets", "source_version"):
-                if field_name not in project.model_fields_set or (owner is not None and field_name == "assets"):
+                if field_name not in project.model_fields_set or field_name == "assets":
                     inherited[field_name] = getattr(stored, field_name)
             if inherited:
                 project = project.model_copy(update=inherited)
@@ -146,7 +155,7 @@ def save_project(project: ProjectDocument) -> ProjectDocument:
 @contextmanager
 def edit_project_assets(project_id: str, additional_bytes: int = 0):
     """Serialize asset quota and changes to the project document in one unit of work."""
-    with session_scope() as session:
+    with _sqlite_write_guard(), session_scope() as session:
         if owner := account_id.get():
             if additional_bytes:
                 ensure_storage_space(session, owner, additional_bytes)
@@ -250,7 +259,7 @@ def list_scene_patch_revisions(project_id: str, scene_id: str) -> list[ScenePatc
 
 def delete_project(project_id: str, *, remove_assets: Callable[[ProjectDocument], None] | None = None) -> bool:
     import_legacy_projects()
-    with session_scope() as session:
+    with _sqlite_write_guard(), session_scope() as session:
         if owner := account_id.get():
             lock_account(session, owner)
         record = session.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id).with_for_update())

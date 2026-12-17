@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -17,6 +16,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .account_context import account_id, hosted_mode
+from .config import get_settings
 from .db import session_scope
 from .models import AccountRecord, BrowserSessionRecord
 
@@ -35,11 +35,11 @@ _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
 
 def _signup_enabled() -> bool:
-    return os.environ.get("MANIM_STUDIO_SELF_SIGNUP", "false").strip().lower() in {"1", "true", "yes"}
+    return get_settings().hosted.self_signup
 
 
 def public_origin() -> str:
-    value = os.environ.get("MANIM_STUDIO_PUBLIC_ORIGIN", "").rstrip("/")
+    value = get_settings().hosted.public_origin_raw
     origin = urlsplit(value)
     if origin.scheme != "https" or not origin.hostname or value != f"https://{origin.netloc}" or origin.username:
         raise ValueError("MANIM_STUDIO_PUBLIC_ORIGIN must be a single HTTPS origin without a path.")

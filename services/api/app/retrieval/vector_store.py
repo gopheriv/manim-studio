@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
+
+from .. import http_client
+from ..config import get_settings
 
 
 class VectorStoreError(RuntimeError):
@@ -21,9 +23,10 @@ class QdrantVectorStore:
 
     def __init__(self, *, url: str | None = None, api_key: str | None = None,
                  collection: str | None = None, timeout: float = 10) -> None:
-        self.url = (url if url is not None else os.environ.get("MANIM_STUDIO_QDRANT_URL", "")).strip().rstrip("/")
-        self.api_key = (api_key if api_key is not None else os.environ.get("MANIM_STUDIO_QDRANT_API_KEY", "")).strip()
-        self.collection = collection or os.environ.get("MANIM_STUDIO_QDRANT_COLLECTION", "manim_studio_knowledge")
+        cfg = get_settings().retrieval
+        self.url = (url if url is not None else cfg.qdrant_url).strip().rstrip("/")
+        self.api_key = (api_key if api_key is not None else cfg.qdrant_api_key).strip()
+        self.collection = collection or cfg.qdrant_collection
         self.timeout = timeout
         if not self.url:
             raise VectorStoreError("Set MANIM_STUDIO_QDRANT_URL to enable semantic component search.")
@@ -57,27 +60,24 @@ class QdrantVectorStore:
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        headers = {"Accept": "application/json"}
-        if body is not None:
-            headers["Content-Type"] = "application/json"
+        headers: dict[str, str] = {}
         if self.api_key:
             headers["api-key"] = self.api_key
-        request = urllib.request.Request(
-            f"{self.url}{path}",
-            data=json.dumps(body).encode("utf-8") if body is not None else None,
-            headers=headers,
-            method=method,
-        )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = response.read().decode("utf-8")
-            result = json.loads(payload) if payload else {}
+            result = http_client.request_json(
+                method,
+                f"{self.url}{path}",
+                payload=body,
+                headers=headers,
+                timeout=self.timeout,
+                urlopen_override=urllib.request.urlopen,
+            )
             if not isinstance(result, dict):
                 raise VectorStoreError("Qdrant returned a malformed response.")
             return result
-        except urllib.error.HTTPError as error:
-            raise VectorStoreError(f"Qdrant returned HTTP {error.code}.", status_code=error.code) from error
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+        except http_client.HTTPStatusError as error:
+            raise VectorStoreError(f"Qdrant returned HTTP {error.status}.", status_code=error.status) from error
+        except (http_client.HTTPTransportError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
             raise VectorStoreError(f"Could not reach Qdrant: {error}") from error
 
     def ensure_collection(self, dimensions: int) -> None:
@@ -176,6 +176,6 @@ class QdrantVectorStore:
 
 
 def configured_vector_store() -> QdrantVectorStore | None:
-    if not os.environ.get("MANIM_STUDIO_QDRANT_URL", "").strip():
+    if not get_settings().retrieval.qdrant_url:
         return None
     return QdrantVectorStore()
