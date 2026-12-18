@@ -21,8 +21,10 @@ steps below, the editor says "No renderer is connected yet" and keeps editing, s
 One always-on Linux machine that you approve, signed in to **your** Tailscale tailnet:
 
 - a spare computer (x86-64 or ARM64, 4 GB RAM or more, 20 GB free disk), or
-- a free cloud VM, for example an Oracle Cloud *Always Free* Ampere A1 instance (ARM64, up to 4 cores and 24 GB RAM).
-  Creating the account and the VM is your decision and your account; read the provider's free-tier terms first.
+- an approved Linux cloud VM with enough CPU architecture, memory and disk for the renderer. If considering Oracle
+  Ampere A1 (ARM64), check [Oracle's current Always Free limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
+  and your tenancy's actual regional capacity and charges before provisioning. Do not assume a free VM or a
+  specific allocation is available; benchmark the chosen capacity before depending on it.
 
 > **No always-on Linux VM yet?** You can run an ephemeral Linux + TeX Live remote renderer on **Google Colab** (with optional Google Drive caching) over a loopback or Tailscale tunnel using [`docs/COLAB_GUIDE.md`](COLAB_GUIDE.md) and [`notebooks/01_colab_remote_renderer.ipynb`](../notebooks/01_colab_remote_renderer.ipynb). The editor accepts `http://127.0.0.1:<port>` loopback tunnels and Tailscale addresses natively.
 
