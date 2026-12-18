@@ -42,6 +42,7 @@ from app.routers.system import probe_renderer_connection, update_renderer_config
 from app.schemas import AudioClip, RendererConfigUpdateRequest, RendererConnectionTestRequest
 from app.services.audio import (
     AudioServiceError,
+    _synthesize_openai,
     build_subtitles,
     list_tts_capabilities,
     mux_audio_tracks,
@@ -431,7 +432,7 @@ class _FakeS3Client:
 def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _isolated_env(monkeypatch, tmp_path, access_mode="hosted")
+    _isolated_env(monkeypatch, tmp_path, access_mode="local")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-tts-key")
     monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_BILLING_MODEL", "gpt-4o-mini-tts")
     monkeypatch.setenv("MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION", "0.60")
@@ -457,7 +458,14 @@ def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
             _, _, chosen = synthesize_speech("Hello world", provider="auto", dest_dir=tmp_path)
             assert chosen == "local"
 
-    # When local TTS is unavailable, "auto" falls back to OpenAI and reserves/keeps/releases hosted quotas cleanly.
+    with patch("app.services.audio._windows_sapi_voices", return_value=()), \
+            patch("app.services.audio._linux_tts_binary", return_value=None), \
+            patch("app.services.audio.request_bytes", return_value=HTTPResponse(200, b"ID3fixture", {})):
+        assert list_tts_capabilities()["defaultProvider"] == "openai"
+        assert synthesize_speech("Local workspace fallback.", provider="auto", dest_dir=tmp_path)[2] == "openai"
+
+    # Preserve the adapter's quota contract in isolation. Hosted routes may not call this adapter.
+    monkeypatch.setenv("MANIM_STUDIO_ACCESS_MODE", "hosted")
     owner = str(uuid4())
     now = datetime.now(UTC)
     with session_scope() as session:
@@ -467,11 +475,9 @@ def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
     try:
         with patch("app.services.audio._windows_sapi_voices", return_value=()), \
                 patch("app.services.audio._linux_tts_binary", return_value=None):
-            assert list_tts_capabilities()["defaultProvider"] == "openai"
-
             # 1. Successful OpenAI TTS call reserves and keeps quota (no TypeError!).
             with patch("app.services.audio.request_bytes", return_value=HTTPResponse(200, b"ID3fake-mp3-data", {})):
-                path, media_type, chosen = synthesize_speech("Linear maps preserve lines.", provider="auto", dest_dir=tmp_path)
+                path, media_type, chosen = _synthesize_openai("Linear maps preserve lines.", voice=None, speed=1.0, dest_dir=tmp_path)
             assert chosen == "openai" and media_type == "audio/mpeg" and path.is_file()
             with session_scope() as session:
                 usage = session.get(DailyUsageRecord, (owner, now.date()))
@@ -483,7 +489,7 @@ def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
             # 2. Failed OpenAI HTTP request releases the reservation back cleanly.
             with patch("app.services.audio.request_bytes", side_effect=HTTPStatusError(502, b"bad gateway")), \
                     pytest.raises(AudioServiceError, match="OpenAI TTS request failed"):
-                synthesize_speech("Will fail.", provider="openai", dest_dir=tmp_path)
+                _synthesize_openai("Will fail.", voice=None, speed=1.0, dest_dir=tmp_path)
             with session_scope() as session:
                 usage = session.get(DailyUsageRecord, (owner, now.date()))
                 assert usage is not None
@@ -493,14 +499,14 @@ def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
             # 3. Exhausted budget returns 429 QuotaExceededError (HTTPException), never swallowed.
             monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY", "1")
             with pytest.raises(HTTPException) as exc_quota:
-                synthesize_speech("Over daily limit.", provider="openai", dest_dir=tmp_path)
+                _synthesize_openai("Over daily limit.", voice=None, speed=1.0, dest_dir=tmp_path)
             assert exc_quota.value.status_code == 429
 
             # 4. Mismatched billing model returns 503 ServiceUnavailableError.
             monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY", "5")
             monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_BILLING_MODEL", "gpt-5-other")
             with pytest.raises(HTTPException) as exc_model:
-                synthesize_speech("Wrong billing model.", provider="openai", dest_dir=tmp_path)
+                _synthesize_openai("Wrong billing model.", voice=None, speed=1.0, dest_dir=tmp_path)
             assert exc_model.value.status_code == 503
     finally:
         account_id.reset(token)
@@ -660,7 +666,7 @@ def test_startup_remote_queue_hydration_and_job_target_pinning(
 def test_remote_finalizer_audio_subtitles_artifact_store_gdpr_and_delete(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _isolated_env(monkeypatch, tmp_path, access_mode="hosted")
+    _isolated_env(monkeypatch, tmp_path, access_mode="local")
     fake_s3 = _FakeS3Client()
     s3_store = S3ArtifactStore("studio-bucket", fake_s3, prefix="env")
     manager = RenderManager(queue_mode="remote", artifact_store=s3_store)
@@ -689,7 +695,6 @@ def test_remote_finalizer_audio_subtitles_artifact_store_gdpr_and_delete(
     asset_id = str(uuid4())
     asset_loc = s3_store.persist_file(wav_src, f"projects/{project_id}/assets/{asset_id}/narration.wav", "audio/wav")
 
-    token = account_id.set(owner)
     try:
         with session_scope() as session:
             session.add(AccountRecord(id=owner, username="audio-remote-user", password_hash="x", created_at=now))
@@ -828,23 +833,32 @@ def test_remote_finalizer_audio_subtitles_artifact_store_gdpr_and_delete(
         vtt_resp = render_subtitles(job_id, "vtt")
         assert vtt_resp.media_type == "text/vtt; charset=utf-8"
 
-        # GDPR account export includes stored subtitles.srt and subtitles.vtt from ArtifactStore.
-        export_zip = account_lifecycle.export_account(owner)
-        try:
-            with zipfile.ZipFile(export_zip) as archive:
-                names = set(archive.namelist())
-                assert f"renders/{job_id}/subtitles.srt" in names
-                assert f"renders/{job_id}/subtitles.vtt" in names
-                assert "Watch the narration extend" in archive.read(f"renders/{job_id}/subtitles.vtt").decode("utf-8")
-        finally:
-            export_zip.unlink(missing_ok=True)
+        # Existing audio artifacts from a migrated trusted workspace remain downloadable,
+        # exportable and deletable in hosted mode; this must not decode the audio again.
+        from app.manage_accounts import assign_legacy
 
-        # Deleting the render cleans up subtitles from S3 ArtifactStore too.
-        assert manager.delete(job_id) is True
-        assert ("studio-bucket", f"env/renders/{job_id}/subtitles.srt") not in fake_s3.objects
-        assert ("studio-bucket", f"env/renders/{job_id}/subtitles.vtt") not in fake_s3.objects
+        assert assign_legacy("audio-remote-user")["render_jobs"] == 1
+        monkeypatch.setenv("MANIM_STUDIO_ACCESS_MODE", "hosted")
+        token = account_id.set(owner)
+        try:
+            # GDPR account export includes stored subtitles.srt and subtitles.vtt from ArtifactStore.
+            export_zip = account_lifecycle.export_account(owner)
+            try:
+                with zipfile.ZipFile(export_zip) as archive:
+                    names = set(archive.namelist())
+                    assert f"renders/{job_id}/subtitles.srt" in names
+                    assert f"renders/{job_id}/subtitles.vtt" in names
+                    assert "Watch the narration extend" in archive.read(f"renders/{job_id}/subtitles.vtt").decode("utf-8")
+            finally:
+                export_zip.unlink(missing_ok=True)
+
+            # Deleting the render cleans up subtitles from S3 ArtifactStore too.
+            assert manager.delete(job_id) is True
+            assert ("studio-bucket", f"env/renders/{job_id}/subtitles.srt") not in fake_s3.objects
+            assert ("studio-bucket", f"env/renders/{job_id}/subtitles.vtt") not in fake_s3.objects
+        finally:
+            account_id.reset(token)
     finally:
-        account_id.reset(token)
         manager.shutdown(wait=True)
 
 

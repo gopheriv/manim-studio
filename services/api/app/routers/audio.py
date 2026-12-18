@@ -13,6 +13,7 @@ from .. import api_support
 from ..account_context import account_id
 from ..account_quotas import ensure_storage_space
 from ..api_support import asset_location_is_owned, parse_asset_id, parse_project_id
+from ..audio_policy import AUDIO_PROCESSING_UNAVAILABLE, audio_processing_blocked, project_audio_is_account_owned
 from ..db import session_scope
 from ..schemas import (
     AudioClip,
@@ -41,7 +42,11 @@ def audio_capabilities() -> dict[str, object]:
 
 @router.post("/api/projects/{project_id}/audio/tts", response_model=TtsSynthesizeResponse, status_code=status.HTTP_201_CREATED)
 def synthesize_project_voiceover(project_id: str, request: TtsSynthesizeRequest) -> TtsSynthesizeResponse:
+    if audio_processing_blocked():
+        raise HTTPException(status_code=403, detail=AUDIO_PROCESSING_UNAVAILABLE)
     canonical_id = parse_project_id(project_id)
+    if project_audio_is_account_owned(canonical_id):
+        raise HTTPException(status_code=403, detail=AUDIO_PROCESSING_UNAVAILABLE)
     project = get_project(canonical_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -109,7 +114,11 @@ def synthesize_project_voiceover(project_id: str, request: TtsSynthesizeRequest)
 
 @router.get("/api/projects/{project_id}/assets/{asset_id}/probe", response_model=AudioProbeResponse)
 def probe_project_audio_asset(project_id: str, asset_id: str) -> AudioProbeResponse:
+    if audio_processing_blocked():
+        raise HTTPException(status_code=403, detail=AUDIO_PROCESSING_UNAVAILABLE)
     canonical_id = parse_project_id(project_id)
+    if project_audio_is_account_owned(canonical_id):
+        raise HTTPException(status_code=403, detail=AUDIO_PROCESSING_UNAVAILABLE)
     project = get_project(canonical_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
