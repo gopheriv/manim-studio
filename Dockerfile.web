@@ -12,7 +12,7 @@ RUN npm run build --workspace @manim-studio/web
 # Serve the bundle and proxy /api to the FastAPI service as an unprivileged nginx.
 # The official image carries nginx security releases first; nginx-unprivileged lagged behind 1.30.7. It is made
 # unprivileged the same way: no `user` directive, pid and temp files under /tmp (tmpfs in Compose), uid 101.
-FROM nginx:1.30.8-alpine3.24-slim
+FROM nginx:1.31-alpine3.24-slim
 
 ARG MANIM_STUDIO_SOURCE_REVISION=""
 
