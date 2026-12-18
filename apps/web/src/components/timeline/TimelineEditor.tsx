@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertCircle,
   ChevronLeft,
@@ -104,6 +104,13 @@ export function TimelineEditor({
   const playheadPosition = playheadPercent(playheadTime, viewStart, visibleDuration);
   const firstTick = Math.ceil(viewStart);
   const ticks = Array.from({ length: Math.floor(viewStart + visibleDuration) - firstTick + 1 }, (_, index) => firstTick + index);
+  const eventByNodeId = useMemo(() => {
+    const index = new Map<string, TimelineEvent>();
+    for (const event of events) {
+      if (!index.has(event.nodeId)) index.set(event.nodeId, event);
+    }
+    return index;
+  }, [events]);
   const owners = animationGroupOwners(nodes, edges);
   const animationNodes = nodes.filter((node) => !owners.has(node.id) && isTimelineAnimation(node.data));
 
@@ -241,7 +248,7 @@ export function TimelineEditor({
 
       <div className="timeline-rows">
         {animationNodes.length ? animationNodes.map((node) => {
-          const event = events.find((entry) => entry.nodeId === node.id);
+          const event = eventByNodeId.get(node.id);
           const primary = Boolean(issue && (issue.eventId ? event?.id === issue.eventId : node.id === issue.nodeId));
           const affected = primary || Boolean(event && issue?.relatedEventId === event.id);
           const describeIssue = affected ? diagnosticId : undefined;

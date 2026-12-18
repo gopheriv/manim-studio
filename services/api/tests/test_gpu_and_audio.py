@@ -370,13 +370,17 @@ def test_audio_tts_endpoint_probe_and_render_asset_ownership(monkeypatch: pytest
 
             # Verify runner._materialize_audio_clips reads ProjectRecord.document and hashes the asset
             clip_obj = AudioClip.model_validate(tts_body["clip"])
+            repeat = clip_obj.model_copy(update={"id": "repeat", "start": clip_obj.start + 2.0})
             mat_dir = tmp_path / "materialized"
             materialized, hashes = api_support.render_manager._runner._materialize_audio_clips(
-                project_id, [clip_obj], mat_dir
+                project_id, [clip_obj, repeat], mat_dir
             )
-            assert len(materialized) == 1
-            assert materialized[0][1].is_file()
-            assert f"audio:{clip_obj.id}" in hashes
+            assert [clip for clip, _ in materialized] == [clip_obj, repeat]
+            target = materialized[0][1]
+            assert materialized[1][1] == target
+            assert list(mat_dir.iterdir()) == [target]
+            assert target.is_file()
+            assert hashes[f"audio:{clip_obj.id}"] != hashes[f"audio:{repeat.id}"]
 
 
 class _FakeS3Client:

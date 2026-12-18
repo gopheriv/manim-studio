@@ -95,25 +95,29 @@ class RenderFinalizer:
         store = self.manager.artifact_store
         materialized: list[tuple[AudioClip, Path]] = []
         hashes: dict[str, str] = {}
+        cached_assets: dict[str, tuple[Path, str]] = {}
         for index, clip in enumerate(clips):
             asset = assets_by_id.get(clip.asset_id)
             if asset is None:
                 raise AudioFinalizationError(f"Audio asset '{clip.asset_id}' was not found in this project.")
-            suffix = Path(asset.name).suffix or ".audio"
-            local_source = store.local_path(asset.location)
-            target = dest_dir / f"clip-{index}{suffix}"
-            if local_source is not None and local_source.is_file():
-                shutil.copy2(local_source, target)
-            else:
-                body = store.open(asset.location)
-                try:
-                    with target.open("wb") as out:
-                        while chunk := body.read(1024 * 1024):
-                            out.write(chunk)
-                finally:
-                    body.close()
+            if asset.id not in cached_assets:
+                suffix = Path(asset.name).suffix or ".audio"
+                local_source = store.local_path(asset.location)
+                target = dest_dir / f"clip-{index}{suffix}"
+                if local_source is not None and local_source.is_file():
+                    shutil.copy2(local_source, target)
+                else:
+                    body = store.open(asset.location)
+                    try:
+                        with target.open("wb") as out:
+                            while chunk := body.read(1024 * 1024):
+                                out.write(chunk)
+                    finally:
+                        body.close()
+                cached_assets[asset.id] = (target, content_hash(target))
+            target, digest = cached_assets[asset.id]
             hashes[f"audio:{clip.id}"] = canonical_hash({
-                "assetSha256": content_hash(target),
+                "assetSha256": digest,
                 "clip": clip.model_dump(mode="json", by_alias=True),
             })
             materialized.append((clip, target))
