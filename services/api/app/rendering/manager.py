@@ -336,7 +336,7 @@ class RenderManager:
 
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
-        if render_audio_blocked(audio_tracks):
+        if render_audio_blocked(audio_tracks, project_ids=(project_id,)):
             raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
         now = datetime.now(UTC)
         job = RenderJob(

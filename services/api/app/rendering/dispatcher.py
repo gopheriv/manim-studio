@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 
 from ..account_quotas import release_render_slot
-from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from ..models import RenderJobRecord
 from ..render_cache import cache_lock
 from ..telemetry import stage
@@ -78,7 +78,9 @@ class RenderDispatcher:
                 metadata = record.request_data
                 if metadata.get("dispatchConfirmed"):
                     return False
-                blocked_audio = render_audio_blocked(metadata.get("audioTracks"), owner_id=record.owner_id)
+                blocked_audio = recorded_audio_blocked(
+                    metadata, owner_id=record.owner_id, project_id=record.project_id, session=session,
+                )
                 attempts = metadata.get("dispatchAttempts", 0)
                 if not blocked_audio and (retry_in := _dispatch_delay(record.updated_at, attempts)) > 0:
                     self.manager.recovery_wakeup.retry_after(retry_in)

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from ..account_quotas import release_render_slot
-from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from ..compiler import _var
 from ..config import get_settings
 from ..engine import get_engine
@@ -107,7 +107,7 @@ class RenderExecutionRunner:
         audio_inputs_dir = job_dir / AUDIO_INPUTS_DIR
         renderer_backend = str(metadata.get("rendererBackend") or "cairo")
         try:
-            if render_audio_blocked(metadata.get("audioTracks"), owner_id=owner_id):
+            if recorded_audio_blocked(metadata, owner_id=owner_id, project_id=job.project_id):
                 raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
             active_audio_clips = audio_clips_from_metadata(metadata)
             if renderer_backend == "opengl" and sandbox_required():

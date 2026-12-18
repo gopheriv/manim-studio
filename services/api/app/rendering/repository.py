@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..account_context import account_id
 from ..account_quotas import RenderAccountBusy, ensure_storage_space, reserve_render_slot
-from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from ..models import RenderJobRecord, RenderSlotRecord, RenderSubmissionRecord
 from ..render_identity import ArtifactManifest
 from ..schemas import ActiveRenderStage, ValidationIssue
@@ -194,7 +194,7 @@ class RenderRepository:
             record = session.get(RenderJobRecord, job_id)
             if record is None or record.status not in {"queued", "running"} or record.cancel_requested:
                 return None
-            if render_audio_blocked(record.request_data.get("audioTracks"), owner_id=record.owner_id):
+            if recorded_audio_blocked(record.request_data, owner_id=record.owner_id, project_id=record.project_id, session=session):
                 self.set_status(job_id, "failed", AUDIO_RENDER_UNAVAILABLE, transaction=session)
                 session.execute(delete(RenderSlotRecord).where(RenderSlotRecord.id == job_id))
                 return None

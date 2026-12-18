@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from .. import api_support
 from ..ai import ProviderUnavailable
 from ..api_support import asset_location_is_owned, parse_project_id, parse_render_id
-from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked, project_audio_is_account_owned
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
@@ -80,7 +80,8 @@ def create_render(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
     export: Annotated[str | None, Header(alias="X-Manim-Studio-Export", pattern=r"^production$")] = None,
 ) -> RenderJobResponse:
-    if any(not clip.muted for clip in request.audio_tracks) and audio_processing_blocked():
+    audible = any(not clip.muted for clip in request.audio_tracks)
+    if audible and audio_processing_blocked():
         raise HTTPException(status_code=422, detail=AUDIO_RENDER_UNAVAILABLE)
     if renderer_role():
         return _create_renderer_job(request, idempotency_key, production_export=export == "production")
@@ -89,6 +90,8 @@ def create_render(
         project_id = _approved_project_id(request)
     else:
         project_id = parse_project_id(request.project_id) if request.project_id else None
+    if audible and project_audio_is_account_owned(project_id):
+        raise HTTPException(status_code=422, detail=AUDIO_RENDER_UNAVAILABLE)
     submission = RenderSubmission.from_request(idempotency_key, request, project_id) if idempotency_key is not None else None
     try:
         if submission is not None:
@@ -109,7 +112,6 @@ def create_render(
             missing_assets = [clip.asset_id for clip in request.audio_tracks if clip.asset_id not in owned_asset_ids]
             if missing_assets:
                 raise HTTPException(status_code=422, detail=f"Unknown or unowned audio asset ID(s): {', '.join(missing_assets[:5])}")
-            audible = any(not clip.muted for clip in request.audio_tracks)
             if audible and api_support.render_manager.queue_mode == "remote" and not ffmpeg_available():
                 raise HTTPException(
                     status_code=422,

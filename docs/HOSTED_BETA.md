@@ -113,7 +113,8 @@ Live AI stays disabled for the pilot. It needs both the server-side API key and 
 Server-side audio processing is not available in the hosted pilot. The editor does not probe uploaded media or
 synthesize narration there; renders containing unmuted audio tracks are refused. Existing drafts and tracks remain
 editable: mute or remove the tracks to export a silent MP4. Use the trusted local editor for waveform analysis,
-voiceover generation, or audio mixing. Ordinary asset storage does not decode uploaded files.
+voiceover generation, or audio mixing. This restriction still applies to retained projects with a hosted account owner
+if the database is reopened in local mode. Ordinary asset storage does not decode uploaded files.
 
 Hosted search uses the shared, public catalog and documentation. Saved templates remain in the account’s library. The daily retention sweep bounds logs, preview caches and render metadata (see Retention). The byte quota covers published MP4s and uploaded assets. Sandbox scratch space has separate fixed limits and is deleted with the container.
 

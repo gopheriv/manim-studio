@@ -15,7 +15,7 @@ from app.audio_policy import AUDIO_PROCESSING_UNAVAILABLE, AUDIO_RENDER_UNAVAILA
 from app.db import dispose_engines, session_scope
 from app.main import app
 from app.manage_accounts import create_account
-from app.models import RenderJobRecord, RenderSlotRecord
+from app.models import ProjectRecord, RenderJobRecord, RenderSlotRecord
 from app.remote_rendering import RemoteRenderRunner, _Stop
 from app.rendering import RenderManager, _ActiveJob
 from app.rendering.finalizer import AudioFinalizationError
@@ -112,7 +112,8 @@ def test_hosted_all_muted_clips_can_still_queue_an_intentionally_silent_render(m
         manager.shutdown()
 
 
-def _legacy_job(manager, *, owner=None, running=False, remote=False, raw_tracks=None) -> tuple[str, Path]:
+def _legacy_job(manager, *, owner=None, running=False, remote=False, raw_tracks=None,
+                project_id=None, metadata_project_id=None) -> tuple[str, Path]:
     identifier = str(uuid4())
     folder = manager._job_dir(identifier)
     folder.mkdir(parents=True)
@@ -122,9 +123,11 @@ def _legacy_job(manager, *, owner=None, running=False, remote=False, raw_tracks=
             "executionTarget": "remote" if remote else "local"}
     if remote and running:
         meta["remoteJobId"] = "previous-remote-id"
+    if metadata_project_id:
+        meta["projectId"] = metadata_project_id
     with session_scope() as session:
         session.add(RenderJobRecord(id=identifier, status="running" if running else "queued", quality="preview",
-                                    created_at=now, updated_at=now, owner_id=owner,
+                                    created_at=now, updated_at=now, owner_id=owner, project_id=project_id,
                                     request_data=meta, logs_path=str(folder / "render.log")))
         if owner and not remote:
             session.add(RenderSlotRecord(id=identifier, account_id=owner, expires_at=now + timedelta(minutes=5)))
@@ -230,3 +233,64 @@ def test_mute_policy_preserves_local_behavior_and_requires_unambiguous_mute():
     assert render_audio_blocked({"muted": True}, owner_id="former-hosted-owner")
     assert render_audio_blocked([{"muted": "true"}], owner_id="former-hosted-owner")
     assert not render_audio_blocked([{**CLIP, "muted": True}], owner_id="former-hosted-owner")
+
+
+def _retained_owned_project() -> str:
+    owner = create_account("previous-hosted-project", PASSWORD)
+    project = str(uuid4())
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        session.add(ProjectRecord(id=project, name="Previously hosted", schema_version="1.0.0", document={},
+                                  created_at=now, updated_at=now, owner_id=owner))
+    return project
+
+
+def test_local_http_refuses_audio_for_a_retained_account_owned_project(monkeypatch):
+    project = _retained_owned_project()
+    manager = RenderManager(queue_mode="local")
+    monkeypatch.setattr(api_support, "render_manager", manager)
+    asset_lookup, render_lookup, synthesis, decoder, queue = [unexpected() for _ in range(5)]
+    monkeypatch.setattr("app.routers.audio.get_project", asset_lookup)
+    monkeypatch.setattr("app.routers.renders.get_project", render_lookup)
+    monkeypatch.setattr("app.routers.audio.synthesize_speech", synthesis)
+    monkeypatch.setattr("app.routers.audio.probe_audio_file", decoder)
+    monkeypatch.setattr(manager, "create", queue)
+
+    try:
+        client = TestClient(app)
+        for reply in (client.get(f"/api/projects/{project}/assets/{uuid4()}/probe"),
+                      client.post(f"/api/projects/{project}/audio/tts", json={"text": "Fixture narration."})):
+            assert reply.status_code == 403 and reply.json()["detail"] == AUDIO_PROCESSING_UNAVAILABLE
+        reply = client.post("/api/renders", json={"projectId": project, "graph": {"nodes": [], "edges": []}, "audioTracks": [CLIP]})
+        assert reply.status_code == 422 and reply.json()["detail"] == AUDIO_RENDER_UNAVAILABLE
+        for call in (asset_lookup, render_lookup, synthesis, decoder, queue):
+            call.assert_not_called()
+    finally:
+        manager.shutdown()
+
+
+@pytest.mark.parametrize(("mode", "metadata_only"), [("worker", False), ("celery", False), ("remote", False), ("remote", True)])
+def test_ownerless_legacy_job_cannot_process_audio_from_retained_owned_project(monkeypatch, mode, metadata_only):
+    project = _retained_owned_project()
+    manager = RenderManager(queue_mode=mode)
+    job, folder = _legacy_job(manager, remote=mode == "remote", project_id=None if metadata_only else project,
+                              metadata_project_id=project if metadata_only else None)
+    process, send, peer, materialize = [unexpected() for _ in range(4)]
+    monkeypatch.setattr(manager.finalizer, "materialize_audio", materialize)
+    monkeypatch.setattr("app.rendering.subprocess.Popen", process)
+    monkeypatch.setattr("app.celery_app.celery_app.send_task", send)
+
+    try:
+        if mode == "remote":
+            RemoteRenderRunner(manager, client_factory=peer).run(job, _ActiveJob())
+        elif mode == "celery":
+            assert not manager._dispatch_celery(job)
+        else:
+            manager._runner.run(job, "preview", _ActiveJob())
+        final = manager.get(job)
+        assert final.status == "failed" and final.message == AUDIO_RENDER_UNAVAILABLE
+        assert not (folder / "audio_inputs").exists() and not (folder / "output.mp4").exists()
+        for call in (process, send, peer, materialize):
+            call.assert_not_called()
+    finally:
+        manager.shutdown()
