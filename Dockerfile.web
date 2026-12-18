@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Build the static editor bundle.
-FROM node:22.22.2-alpine AS build
+FROM node:26.14.0-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
