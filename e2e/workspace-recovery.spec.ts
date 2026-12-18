@@ -64,21 +64,27 @@ test('keeps every header control clickable with long project and scene names', a
   await page.getByLabel('Open project').selectOption(id);
   await expect(page.getByLabel('Project name')).toHaveValue(name);
   const controls = ['New project', 'Create scene', 'Load example', 'Open project', 'Export project', 'Import project', 'Save project',
-    'Compile scene', 'Render scene', 'Project name', 'Active scene', 'Rename scene', 'Delete scene', 'Delete project'];
-  // 1050 px is the narrowest supported window and 1280 x 720 the default CI viewport; the rest sit on each side of
-  // the header's breakpoints (1300, 1500, 1580), where the bar has the least room.
-  for (const width of [1050, 1100, 1280, 1301, 1366, 1401, 1501, 1581, 1920]) {
+    'Compile scene', 'Render scene', 'Project name', 'Active scene', 'Rename scene', 'Delete scene', 'Delete project',
+    'Open renderer and GPU settings'];
+  // Exercise both sides of the responsive breakpoints: a label or gap can reappear at just one extra pixel.
+  for (const width of [1050, 1051, 1100, 1280, 1300, 1301, 1366, 1401, 1500, 1501, 1580, 1581, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     for (const label of controls) {
       const control = page.getByLabel(label, { exact: true });
       await expect(control, `${label} at ${width} px`).toBeVisible();
-      // The element under the control's centre must be the control itself, not a neighbour drawn over it.
-      const onTop = await control.evaluate((element) => {
+      // Check the centre and both sides so a partly clipped control cannot pass, even if its centre still works.
+      const blocked = await control.evaluate((element) => {
         const box = element.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return Boolean(hit && (hit === element || element.contains(hit)));
+        const inset = Math.min(2, box.width / 4);
+        for (const x of [box.left + box.width / 2, box.left + inset, box.right - inset]) {
+          const hit = document.elementFromPoint(x, box.top + box.height / 2);
+          if (!hit || !element.contains(hit)) {
+            return { x, left: box.left, right: box.right, hit: hit?.getAttribute('aria-label') ?? hit?.tagName ?? 'viewport' };
+          }
+        }
+        return null;
       });
-      expect(onTop, `${label} is covered at ${width} px`).toBe(true);
+      expect(blocked, `${label} is covered at ${width} px`).toBeNull();
     }
   }
   expect((await request.delete(`/api/projects/${id}`)).status()).toBe(204);

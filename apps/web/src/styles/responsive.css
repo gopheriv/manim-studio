@@ -23,8 +23,12 @@
   }
 
   .brand-lockup {
-    width: 194px;
-    min-width: 194px;
+    width: max-content;
+    min-width: max-content;
+  }
+
+  .brand-name small {
+    display: none;
   }
 
   .topbar {
@@ -55,12 +59,13 @@
 
   .studio-shell {
     min-height: 0;
-    grid-template-rows: 52px minmax(300px, 1fr) 190px 20px;
+    grid-template-rows: max-content minmax(0, 1fr) 190px 20px;
     gap: 7px;
     padding: 0 8px 4px;
   }
 
   .topbar {
+    min-height: 52px;
     gap: 8px;
   }
 
@@ -69,12 +74,7 @@
     min-width: 140px;
   }
 
-  .brand-name small {
-    display: none;
-  }
-
   .project-bar {
-    min-width: 100px;
     gap: 5px;
   }
 

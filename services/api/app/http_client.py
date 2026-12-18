@@ -1,4 +1,4 @@
-"""Pooled synchronous HTTP transport backed by urllib3.PoolManager (zero new dependencies).
+"""Pooled synchronous HTTP transport backed by urllib3.PoolManager.
 
 Provides connection pooling, keep-alive, bounded response streaming, TLS verification via certifi,
 X-Request-ID propagation, and strict no-redirect / no-proxy pools for sensitive private-network calls.

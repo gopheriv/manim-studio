@@ -2,7 +2,7 @@
   height: 100vh;
   min-height: 680px;
   display: grid;
-  grid-template-rows: 60px minmax(380px, 1fr) 225px 23px;
+  grid-template-rows: max-content minmax(0, 1fr) 225px 23px;
   gap: 9px;
   padding: 0 10px 5px;
   position: relative;
@@ -10,6 +10,8 @@
 }
 
 .topbar {
+  min-height: 60px;
+  padding-block: 4px;
   display: flex;
   align-items: center;
   gap: 22px;
@@ -57,12 +59,10 @@
   vertical-align: 2px;
 }
 
-/* The project bar takes the space the actions leave. Its name and scene picker shrink first; anything that still does not
-   fit is clipped, so it can never be drawn over (and take the clicks of) the action buttons. */
+/* Reserve the controls' actual minimum width before giving the action group its space.
+   The inputs can elide long names; the buttons themselves must never be clipped. */
 .project-bar {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
+  flex: 1 0 min-content;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -74,7 +74,8 @@
 
 /* The decorative crumb gives up its space before the name or the scene picker shrink. */
 .project-bar > .project-crumb {
-  flex: 0 1000 auto;
+  flex: 0 1000 max-content;
+  width: 0;
   min-width: 0;
   overflow: hidden;
 }
@@ -96,7 +97,7 @@
 }
 
 .project-name {
-  width: auto;
+  width: 0;
   min-width: 80px;
   text-overflow: ellipsis;
   background: transparent;
@@ -145,9 +146,11 @@
 
 .top-actions {
   display: flex;
-  flex: none;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 7px;
+  gap: 3px 7px;
 }
 
 .engine-status {
@@ -203,6 +206,7 @@
 }
 
 .project-bar > .scene-control {
+  width: 0;
   flex: 0 1 132px;
   min-width: 64px;
 }
