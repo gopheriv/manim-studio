@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from .compiler import compile_graph
+from .config import source_checkout_root
 from .schemas import CompileResult, NodeGraph, SceneConfig, TimelineEvent
 from .validator import ValidationOutcome, validate_graph
 
@@ -55,8 +56,10 @@ def renderer_capabilities() -> dict[str, Any]:
             gpu_name = None
     colab_cli = shutil.which("colab") is not None
     if not colab_cli:
-        workspace_bin = Path(__file__).resolve().parents[4] / ".colab-tools" / "bin"
-        colab_cli = (workspace_bin / "colab.exe").is_file() or (workspace_bin / "colab").is_file()
+        checkout = source_checkout_root(Path(__file__).resolve().parent.parent)
+        if checkout is not None:
+            workspace_bin = checkout.parent / ".colab-tools" / "bin"
+            colab_cli = (workspace_bin / "colab.exe").is_file() or (workspace_bin / "colab").is_file()
     return {
         "cairo": True,
         "opengl": opengl,

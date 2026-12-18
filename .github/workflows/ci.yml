@@ -156,7 +156,7 @@ jobs:
           DATABASE_URL: postgresql+psycopg://manim:ci-owner-password@127.0.0.1:5432/manim_studio_ci
           MANIM_STUDIO_AUTO_CREATE_SCHEMA: 'false'
           MANIM_STUDIO_DB_APP_ROLE: manim_app
-          MANIM_STUDIO_DB_APP_PASSWORD: ci-app-password
+          MANIM_STUDIO_DB_APP_PASSWORD: ci-only-app-password
         run: |
           python -m alembic upgrade head
           python -m alembic downgrade base

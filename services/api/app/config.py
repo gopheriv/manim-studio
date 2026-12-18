@@ -19,8 +19,6 @@ VALID_ACCESS_MODES: frozenset[str] = frozenset({"local", "hosted"})
 VALID_QUEUE_MODES: frozenset[str] = frozenset({"local", "celery", "worker", "remote"})
 VALID_LOG_FORMATS: frozenset[str] = frozenset({"text", "json"})
 
-_DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
-
 _POSITIVE_INT_STARTUP_VARS: tuple[str, ...] = (
     "MANIM_STUDIO_RENDER_WORKERS",
     "MANIM_STUDIO_RENDER_TIMEOUT_SECONDS",
@@ -119,6 +117,16 @@ _TRACKED_ENV_KEYS: tuple[str, ...] = (
     "MANIM_STUDIO_AI_RUN_RETENTION_DAYS",
     "MANIM_STUDIO_USAGE_RETENTION_DAYS",
 )
+
+
+def source_checkout_root(api_dir: Path) -> Path | None:
+    """A source checkout has services/api; the runtime image installs the API directly in /app."""
+    return api_dir.parent.parent if api_dir.parts[-2:] == ("services", "api") else None
+
+
+def _default_data_dir() -> Path:
+    api_dir = Path(__file__).resolve().parent.parent
+    return (source_checkout_root(api_dir) or api_dir) / "data"
 
 
 def _env_str(name: str, default: str = "") -> str:
@@ -333,7 +341,7 @@ class StudioSettings(BaseModel):
         access_mode: Literal["local", "hosted"] = "hosted" if raw_access_mode == "hosted" else "local"
 
         raw_data_dir = os.environ.get("MANIM_STUDIO_DATA_DIR")
-        data_dir = Path(raw_data_dir).expanduser().resolve() if raw_data_dir else _DEFAULT_DATA_DIR
+        data_dir = Path(raw_data_dir).expanduser().resolve() if raw_data_dir else _default_data_dir()
 
         raw_cors = _env_str("MANIM_STUDIO_CORS_ORIGINS")
         cors_origins = (
