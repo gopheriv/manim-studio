@@ -37,8 +37,8 @@ jobs:
       # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
       TRIVY_VERSION: v0.77.0
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -114,8 +114,8 @@ jobs:
           --health-timeout=3s
           --health-retries=10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -169,8 +169,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -212,7 +212,7 @@ jobs:
         env:
           MANIM_STUDIO_E2E_VISION: '1'
         run: npx playwright test e2e/vision-review.spec.ts
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-smoke-traces
@@ -225,8 +225,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -249,7 +249,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Full Playwright suite
         run: npm run e2e
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-full-traces
@@ -264,8 +264,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -290,7 +290,7 @@ jobs:
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: timeline-repeat.json
         run: npx playwright test e2e/reactive-catalog.spec.ts --repeat-each=10 --retries=0 --reporter=list,json
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: timeline-repeat-evidence
@@ -308,7 +308,7 @@ jobs:
       DOCKER_BUILDKIT: '1'
       COMPOSE_DOCKER_CLI_BUILD: '1'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build images and verify render recovery in the Linux Compose stack
         run: python3 services/api/scripts/verify_compose_rendering.py
 
@@ -326,7 +326,7 @@ jobs:
       # Pinned by commit: the action's version tags were force-pushed in the March 2026 compromise.
       TRIVY_VERSION: v0.77.0
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build the API and web images
         run: |
           bash .github/scripts/build-hosted-images.sh "$GITHUB_SHA" manim-studio-render:scan manim-studio-web:scan
@@ -400,7 +400,7 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: image-scan-evidence
@@ -424,10 +424,10 @@ jobs:
       MANIM_STUDIO_E2E_REQUIRE_HOSTED: '1'
       PREVIOUS_RELEASE: ${{ vars.MANIM_STUDIO_PREVIOUS_RELEASE || 'c9d3f089e1ce97355c5e26392c3ffdb34a523fff' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -566,7 +566,7 @@ jobs:
           sudo python3 services/api/scripts/rehearse_hosted_restore.py --work "$RUNNER_TEMP/rehearsal" --cleanup || true
           rm -f "$RUNNER_TEMP/accounts.json" "$RUNNER_TEMP/restored-accounts.json"
       # Evidence only: hosted runs keep no Playwright traces, and nothing uploads unless the credential scan passed.
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: ${{ always() && steps.secret-scan.outcome == 'success' }}
         with:
           name: hosted-disposable-evidence${{ inputs.arch == 'arm64' && '-arm64' || '' }}
@@ -612,8 +612,8 @@ jobs:
     env:
       STAGING_PROJECT: ${{ vars.MANIM_STUDIO_STAGING_PROJECT }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -718,7 +718,7 @@ jobs:
       - name: Remove the staging credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/accounts.json" "$RUNNER_TEMP/quota.json"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: ${{ always() && steps.secret-scan.outcome == 'success' }}
         with:
           name: hosted-staging-evidence

@@ -23,12 +23,12 @@ jobs:
       DOCKER_BUILDKIT: '1'
       COMPOSE_DOCKER_CLI_BUILD: '1'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build, start the renderer and render through a remote-mode editor
         run: sudo python3 services/api/scripts/renderer_smoke.py --state "$RUNNER_TEMP/renderer-smoke" --evidence renderer-evidence
       - name: Keep the evidence for three days
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: renderer-smoke-evidence
           path: renderer-evidence
