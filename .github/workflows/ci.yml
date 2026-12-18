@@ -329,10 +329,9 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build the API and web images
         run: |
-          docker build -q -f Dockerfile.api -t manim-studio-render:scan .
-          docker build -q -f Dockerfile.web -t manim-studio-web:scan .
+          bash .github/scripts/build-hosted-images.sh "$GITHUB_SHA" manim-studio-render:scan manim-studio-web:scan
           mkdir -p scan-evidence
-          docker image inspect --format '{{.Id}} {{index .RepoTags 0}}' manim-studio-render:scan manim-studio-web:scan \
+          docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .RepoTags 0}}' manim-studio-render:scan manim-studio-web:scan \
             | tee scan-evidence/images.txt
       - name: The web bundle ships only the pinned DOMPurify
         run: |
@@ -440,7 +439,9 @@ jobs:
           mkdir -p hosted-evidence
       - name: Build the release images and start the hosted stack with a synthetic AI provider
         run: |
-          sudo python3 services/api/scripts/hosted_stack.py up --state "$RUNNER_TEMP/stack" --tag release-check \
+          bash .github/scripts/build-hosted-images.sh "$GITHUB_SHA" manim-studio-render:release-check manim-studio-web:release-check
+          sudo python3 services/api/scripts/hosted_stack.py up --state "$RUNNER_TEMP/stack" \
+            --api-image manim-studio-render:release-check --web-image manim-studio-web:release-check \
             --ai fixture --storage-bytes 67108864
           sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$RUNNER_TEMP/stack/accounts.json" "$RUNNER_TEMP/accounts.json"
           sudo install -m 0644 "$RUNNER_TEMP/stack/stack.json" hosted-evidence/stack.json
@@ -572,14 +573,40 @@ jobs:
           path: hosted-evidence/
           retention-days: 30
 
+  hosted-staging-eligibility:
+    name: Check private staging eligibility (no staging access)
+    if: ${{ inputs.hosted == 'staging' || inputs.hosted == 'both' || (github.event.repository.private == true && startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+      STAGING_RUNNER: ${{ vars.MANIM_STUDIO_STAGING_RUNNER }}
+    steps:
+      - name: Require a private repository and dedicated self-hosted Linux runner labels
+        run: |
+          if [[ "$REPOSITORY_PRIVATE" != true ]]; then
+            echo "::error::Final hosted sign-off is disabled on public repositories. Use an approved private repository or the operator-run staging checklist. Disposable and image-scan jobs are unaffected."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          labels = json.loads(os.environ["STAGING_RUNNER"] or "null")
+          if (not isinstance(labels, list) or not all(isinstance(label, str) and label.strip() for label in labels)
+                  or not {"self-hosted", "linux"} <= set(labels)
+                  or not set(labels) - {"self-hosted", "linux", "x64", "arm64"}):
+              raise SystemExit("Set MANIM_STUDIO_STAGING_RUNNER to a private dedicated self-hosted Linux runner label list.")
+          PY
+
   hosted-release-gate:
     name: Hosted beta release sign-off on the staging host
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'staging' || inputs.hosted == 'both' }}
+    needs: hosted-staging-eligibility
+    if: ${{ github.event.repository.private == true && (startsWith(github.ref, 'refs/tags/v') || inputs.hosted == 'staging' || inputs.hosted == 'both') }}
     # Runs on the staging host itself: a self-hosted runner with Docker and passwordless sudo, set in
     # MANIM_STUDIO_STAGING_RUNNER (for example ["self-hosted", "linux", "manim-staging"]), so it can read the deployed
     # image IDs, probe the sandbox, run the recovery checks and read the backup status. MANIM_STUDIO_STAGING_PROJECT
     # names the Compose project. Missing settings, skipped tests or missing evidence fail the job.
-    runs-on: ${{ fromJSON(vars.MANIM_STUDIO_STAGING_RUNNER || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON(vars.MANIM_STUDIO_STAGING_RUNNER || '["self-hosted","linux","manim-staging-unconfigured"]') }}
     environment: hosted-staging
     timeout-minutes: 120
     env:
@@ -615,9 +642,11 @@ jobs:
           MANIM_STUDIO_E2E_HOSTED_URL="$STAGING_URL" MANIM_STUDIO_E2E_HOSTED_AI="$STAGING_AI" \
             MANIM_STUDIO_E2E_HOSTED_ACCOUNTS="$RUNNER_TEMP/accounts.json" MANIM_STUDIO_E2E_REQUIRE_HOSTED=1 \
             python3 services/api/scripts/check_hosted_release.py config --final
-      - name: Record the deployment identity (commit, image IDs, origin)
+      - name: Verify running images came from the checked-out candidate before testing
+        id: deployment_identity
         run: |
-          python3 services/api/scripts/check_hosted_release.py identity --compose-project "$STAGING_PROJECT" \
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo python3 services/api/scripts/check_hosted_release.py identity --compose-project "$STAGING_PROJECT" \
             --commit "$GITHUB_SHA" --origin "$MANIM_STUDIO_E2E_HOSTED_URL" --out hosted-evidence/identity.json
       - name: Two-account browser suite through the real ingress
         continue-on-error: true
@@ -660,6 +689,11 @@ jobs:
           fi
       - name: Collect the scheduled backup status
         run: sudo install -m 0644 /var/lib/manim-studio/backup-status.json hosted-evidence/backup-status.json
+      - name: Recheck running image provenance after testing
+        if: ${{ always() && steps.deployment_identity.outcome == 'success' }}
+        run: |
+          sudo python3 services/api/scripts/check_hosted_release.py identity --compose-project "$STAGING_PROJECT" \
+            --commit "$GITHUB_SHA" --origin "$MANIM_STUDIO_E2E_HOSTED_URL" --out hosted-evidence/identity-after.json
       - name: Redact account link tokens from retained evidence
         if: always()
         run: |
@@ -679,6 +713,7 @@ jobs:
             --playwright hosted-evidence/playwright-staging.json hosted-evidence/playwright-lifecycle.json \
             --recovery hosted-evidence/recovery.json --limits hosted-evidence/render-limits.json \
             --backup hosted-evidence/backup-status.json --identity hosted-evidence/identity.json \
+            --identity-after hosted-evidence/identity-after.json \
             --scan hosted-evidence test-results --secrets "$RUNNER_TEMP/quota.json" --summary hosted-evidence/gate.json
       - name: Remove the staging credentials
         if: always()

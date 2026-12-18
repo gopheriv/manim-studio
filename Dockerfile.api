@@ -27,9 +27,12 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.11.6,source=/uv,target=/usr/local/bin/uv
 # Compilers and -dev headers stay in the builder stage (resolves C-02).
 FROM ${PYTHON_IMAGE} AS runtime
 
+ARG MANIM_STUDIO_SOURCE_REVISION=""
+
 LABEL org.opencontainers.image.title="Manim Studio API & Renderer" \
       org.opencontainers.image.description="FastAPI service, Alembic migrator, and ManimCE render worker for Manim Studio." \
-      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio"
+      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio" \
+      org.opencontainers.image.revision="${MANIM_STUDIO_SOURCE_REVISION}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

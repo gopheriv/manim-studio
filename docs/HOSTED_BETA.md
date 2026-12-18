@@ -5,27 +5,36 @@ Hosted mode uses invite-only accounts. The operator creates each account with th
 ## Deploy to Linux staging
 
 1. Back up PostgreSQL and the project and render storage together. Drain the render queue and stop writers before migrating an existing workspace. Use a disposable copy for staging.
-2. Build `Dockerfile.api` at the release commit and tag it `manim-studio-render:beta`. Run the broker on the Linux host
-   with the systemd unit, so it comes back after a crash or reboot. It needs Docker access and recreates
-   `/run/manim-studio` (mode 0750, group 10001, shared with the non-root API and worker) at every start.
+2. Build from the exact release commit that the staging gate will check. The build helper takes its context from
+   `git archive` of that commit, not the current worktree, and records its full SHA as an OCI label in each image.
+   Run the broker with the systemd unit on the Linux host so it comes back after a reboot or crash. Use the same
+   approved release checkout for Compose and the host broker script. The broker recreates `/run/manim-studio`
+   (mode 0750, group 10001, shared with the non-root API and worker) at every start.
 
    ```bash
-   docker build -f Dockerfile.api -t manim-studio-render:beta .
-   docker build -f Dockerfile.web -t manim-studio-web:beta .
+   cd /opt/manim-studio  # clean checkout at the exact approved release commit
+   test -z "$(git status --porcelain --untracked-files=no)" || exit 1
+   release=$(git rev-parse HEAD)
+   bash .github/scripts/build-hosted-images.sh "$release" "manim-studio-render:$release" "manim-studio-web:$release"
+   api_image=$(docker image inspect --format '{{.Id}}' "manim-studio-render:$release")
+   web_image=$(docker image inspect --format '{{.Id}}' "manim-studio-web:$release")
    install -d -m 0700 /etc/manim-studio
    install -m 0644 deploy/systemd/manim-studio-broker.service /etc/systemd/system/
    install -m 0600 deploy/systemd/broker.env.example /etc/manim-studio/broker.env
-   sed -i "s|^MANIM_STUDIO_RENDER_IMAGE_ID=.*|MANIM_STUDIO_RENDER_IMAGE_ID=$(docker image inspect --format '{{.Id}}' manim-studio-render:beta)|" \
-     /etc/manim-studio/broker.env
-   systemctl daemon-reload && systemctl enable --now manim-studio-broker
+   # For a different checkout, set MANIM_STUDIO_CHECKOUT in broker.env before restarting.
+   sed -i "s|^MANIM_STUDIO_RENDER_IMAGE_ID=.*|MANIM_STUDIO_RENDER_IMAGE_ID=$api_image|" /etc/manim-studio/broker.env
+   systemctl daemon-reload && systemctl enable manim-studio-broker && systemctl restart manim-studio-broker
    ```
 
-   Set `MANIM_STUDIO_SANDBOX_DIR=/run/manim-studio` for Compose.
+   Persist `MANIM_STUDIO_HOSTED_API_IMAGE=$api_image`, `MANIM_STUDIO_HOSTED_WEB_IMAGE=$web_image`, and
+   `MANIM_STUDIO_SANDBOX_DIR=/run/manim-studio` in the hosted Compose environment using the captured IDs.
+   Set `MANIM_STUDIO_BACKUP_IMAGE` in the backup environment to the same API image ID.
+   Do not use `compose up --build` for release candidates: that can rebuild from a mutable checkout.
 
 3. Set deployment-specific URL-safe `POSTGRES_PASSWORD` and `MANIM_STUDIO_DB_APP_PASSWORD` (for example `openssl rand -hex 24` each). The first is used only by the one-shot `migrate` service, which applies migrations and provisions the `manim_app` role that the API and render worker use. Also set `MANIM_STUDIO_PUBLIC_ORIGIN` to the exact browser origin including any nonstandard port, `MANIM_STUDIO_SANDBOX_DIR` to the broker’s socket directory, and `MANIM_STUDIO_TLS_DIR` to a directory with `site.crt` and `site.key` readable by the unprivileged nginx user. Keep the TLS key readable only by its owner and nginx. The overlay binds HTTPS on loopback at port 8443 by default. Use an authenticated ingress for the invite-only pilot.
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.hosted.yml up --build -d --wait
+   docker compose -f docker-compose.yml -f docker-compose.hosted.yml up --no-build -d --wait
    docker compose -f docker-compose.yml -f docker-compose.hosted.yml exec api python -m app.manage_accounts invite alice
    docker compose -f docker-compose.yml -f docker-compose.hosted.yml exec api python -m app.manage_accounts invite bob
    ```
@@ -179,7 +188,7 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
      --legacy-source PREVIOUS_CHECKOUT --legacy-image PREVIOUS_API_IMAGE --api-image API_IMAGE --web-image WEB_IMAGE
    ```
 
-   It seeds the previous release, takes a pre-migration backup, and upgrades the same volumes to `20261125_0006`. It
+   It seeds the previous release, takes a pre-migration backup, and upgrades the same volumes to the candidate's Alembic head. It
    checks that no account sees unassigned data, assigns the legacy workspace to account `a` and checks the counts.
    It backs up PostgreSQL and the artifact volume together, then checks the schema downgrade on that disposable copy.
    It restores into a clean stack, verifies every MP4 against its manifest and the backup inventory, and rehearses the
@@ -196,15 +205,25 @@ credentials. Hosted Playwright runs keep no traces, because a trace would record
    hosted=scan`. Compare the FFmpeg and PyAV findings with the previous release. A new critical or high decoder finding
    blocks the release until the decision is revisited.
 
-CI runs these steps in the `hosted-disposable-stack` job on release tags and on request. Run it with
-`gh workflow run ci.yml --ref BRANCH -f hosted=disposable`, choosing `disposable`, `staging` or `both`. A hosted-only
-dispatch skips the regular jobs, and the job is not scheduled nightly because it takes about an hour of runner time.
-Use it instead of a workstation when local memory is tight: a stack, two browsers and a 2 GiB render sandbox need
-more than 4 GiB of RAM. The `hosted-release-gate` job runs the browser suite at the staging address
-with `check_hosted_release.py config --final`. It needs the repository variables `MANIM_STUDIO_STAGING_URL` and
-`MANIM_STUDIO_STAGING_AI`, the `hosted-staging` environment secret `MANIM_STUDIO_STAGING_ACCOUNTS` (the accounts JSON),
-and `MANIM_STUDIO_STAGING_RUNNER` set to a runner inside the private network. It fails while any of these is missing.
-Pull requests run neither job; they run the gate's unit tests with the backend suite.
+CI runs the `hosted-disposable-stack` on release tags and on request with
+`gh workflow run ci.yml --ref BRANCH -f hosted=disposable`. Use the disposable stack instead of a workstation when
+local memory is tight: a stack, two browsers and a 2 GiB render sandbox need more than 4 GiB of RAM.
+
+**Do not connect a staging host or add staging secrets to the public repository.** Requests for staging or both
+modes fail on the public repository before a self-hosted job can start. Public release tags still run ordinary,
+disposable, and scan jobs without attempting staging. For final sign-off, use an approved private
+repository that preserves the exact candidate commit, or follow the [operator-run checklist](qa/staging-acceptance.md)
+on a trusted host and keep its evidence private. A public tag or green disposable run is not hosted sign-off.
+
+In a private repository, `hosted=staging` or `hosted=both` can run the final browser suite using
+`MANIM_STUDIO_STAGING_URL`, `MANIM_STUDIO_STAGING_AI`, and the `hosted-staging` environment secret
+`MANIM_STUDIO_STAGING_ACCOUNTS` (the accounts JSON). Set `MANIM_STUDIO_STAGING_RUNNER` to the JSON label list for the
+dedicated runner inside the private network, e.g. `["self-hosted","linux","manim-staging"]`. The staging job observes
+the running container IDs and image OCI revisions, the API's configured HTTPS origin, and the running systemd
+broker's sandbox image ID. It compares its before- and after-test observations to the exact full candidate SHA.
+Unlabeled images, a different revision, a different renderer image, or a deployment change fail sign-off. This relies
+on the trusted build path and Docker host; OCI labels are not signatures. Pull requests run the gate's unit tests,
+not either hosted job.
 
 ### Backup and restore
 
@@ -237,8 +256,8 @@ python3 services/api/scripts/backup_hosted.py restore --env-file /etc/manim-stud
 docker compose -f docker-compose.yml -f docker-compose.hosted.yml create
 docker compose -f docker-compose.yml -f docker-compose.hosted.yml up -d --wait db
 python3 services/api/scripts/backup_hosted.py load --backup /root/restore --compose-project PROJECT \
-  --image manim-studio-render:beta
-docker compose -f docker-compose.yml -f docker-compose.hosted.yml up -d --wait   # migrate re-provisions manim_app
+  --image "$MANIM_STUDIO_HOSTED_API_IMAGE"
+docker compose -f docker-compose.yml -f docker-compose.hosted.yml up --no-build -d --wait   # migrate re-provisions manim_app
 ```
 
 `load` refuses a non-empty database or volume. It checks the manifest checksums before loading, then the file

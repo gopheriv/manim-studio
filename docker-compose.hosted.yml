@@ -9,9 +9,13 @@ services:
   qdrant:
     restart: unless-stopped
   migrate:
+    image: ${MANIM_STUDIO_HOSTED_API_IMAGE:-manim-studio-render:beta}
+    pull_policy: never
     environment:
       MANIM_STUDIO_DB_APP_PASSWORD: ${MANIM_STUDIO_DB_APP_PASSWORD:?Set a deployment-specific password for the manim_app database role}
   api:
+    image: ${MANIM_STUDIO_HOSTED_API_IMAGE:-manim-studio-render:beta}
+    pull_policy: never
     ports: !reset []
     # Do not expose host.docker.internal in hosted deployments.
     extra_hosts: !reset []
@@ -45,6 +49,8 @@ services:
     volumes:
       - ${MANIM_STUDIO_SANDBOX_DIR:?Set the host sandbox socket directory}:/run/manim-studio:ro
   render-worker:
+    image: ${MANIM_STUDIO_HOSTED_API_IMAGE:-manim-studio-render:beta}
+    pull_policy: never
     restart: unless-stopped
     environment:
       MANIM_STUDIO_ACCESS_MODE: hosted
@@ -55,6 +61,8 @@ services:
     volumes:
       - ${MANIM_STUDIO_SANDBOX_DIR:?Set the host sandbox socket directory}:/run/manim-studio:ro
   web:
+    image: ${MANIM_STUDIO_HOSTED_WEB_IMAGE:-manim-studio-web:beta}
+    pull_policy: never
     restart: unless-stopped
     ports: !override
       - "${MANIM_STUDIO_WEB_BIND:-127.0.0.1}:${MANIM_STUDIO_WEB_TLS_PORT:-8443}:8443"
