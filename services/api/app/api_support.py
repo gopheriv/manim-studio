@@ -4,22 +4,27 @@ Routers read ``render_manager`` through this module at call time so tests can sw
 """
 from __future__ import annotations
 
-import os
-from concurrent.futures import ThreadPoolExecutor
+import importlib.util
+from collections.abc import Callable
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
-from fastapi import HTTPException
-
+from . import remote_renderer
 from .account_context import account_id
+from .config import get_settings
+from .container import LazyThreadPoolExecutor
 from .engine import get_engine
+from .errors import NotFoundError, ServiceUnavailableError
+from .remote_renderer import RendererUnavailable, remote_queue
 from .rendering import RenderManager
 from .storage import data_root, get_project
 
 render_manager = RenderManager()
 # AI pipeline runs (storyboard -> render -> review) run off the request thread; each holds one render at a time.
-pipeline_executor = ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("MANIM_STUDIO_PIPELINE_WORKERS", "") or 2)),
-                                       thread_name_prefix="m2m-pipeline")
+pipeline_executor = LazyThreadPoolExecutor(
+    lambda: get_settings().ai.pipeline_workers,
+    thread_name_prefix="m2m-pipeline",
+)
 animation_engine = get_engine()
 
 
@@ -30,39 +35,41 @@ def readable_size(size_bytes: int) -> str:
     return f"{size_bytes} bytes"
 
 
-def parse_project_id(value: str) -> str:
+def _parse_uuid(value: str, not_found_detail: str) -> str:
     try:
         return str(UUID(value))
     except ValueError as error:
-        raise HTTPException(status_code=404, detail="Project not found") from error
+        raise NotFoundError(not_found_detail) from error
+
+
+def parse_project_id(value: str) -> str:
+    return _parse_uuid(value, "Project not found")
 
 
 def parse_render_id(value: str) -> str:
-    try:
-        return str(UUID(value))
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="Render job not found") from error
+    return _parse_uuid(value, "Render job not found")
 
 
 def parse_scene_id(value: str) -> str:
-    try:
-        return str(UUID(value))
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="Scene not found") from error
+    return _parse_uuid(value, "Scene not found")
 
 
 def parse_asset_id(value: str) -> str:
-    try:
-        return str(UUID(value))
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="Asset not found") from error
+    return _parse_uuid(value, "Asset not found")
 
 
 def parse_saved_component_id(value: str) -> str:
-    try:
-        return str(UUID(value))
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="Saved component not found") from error
+    return _parse_uuid(value, "Saved component not found")
+
+
+def require_render_backend(check_remote: Callable[[], object] | None = None) -> None:
+    if remote_queue():
+        try:  # Refuse now, with the reason, rather than queue a render nobody can run.
+            (check_remote or remote_renderer.require_available_renderer)()
+        except RendererUnavailable as error:
+            raise ServiceUnavailableError(str(error)) from error
+    elif importlib.util.find_spec("manim") is None:
+        raise ServiceUnavailableError("ManimCE is not installed in the API environment")
 
 
 def require_scene_access(project_id: str | None, scene_id: str | None) -> None:
@@ -70,9 +77,9 @@ def require_scene_access(project_id: str | None, scene_id: str | None) -> None:
         return  # The caller supplied the entire unsaved draft and no stored project is referenced.
     project = get_project(parse_project_id(project_id))
     if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise NotFoundError("Project not found")
     if scene_id is not None and not any(scene.id == scene_id for scene in project.scenes):
-        raise HTTPException(status_code=404, detail="Scene not found")
+        raise NotFoundError("Scene not found")
 
 
 def asset_location_is_owned(location: str, project_id: str, asset_id: str) -> bool:
@@ -85,5 +92,3 @@ def asset_location_is_owned(location: str, project_id: str, asset_id: str) -> bo
         return False
     expected_root = (data_root() / "projects" / project_id / "assets" / asset_id).resolve()
     return path.is_relative_to(expected_root) and path != expected_root
-
-

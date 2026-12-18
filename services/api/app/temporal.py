@@ -18,6 +18,33 @@ POSITION_ACTIONS = {"shift", "move_to"}
 STYLE_ACTION = "motion_animate_style"
 COMPOSABLE_SHAPES = {"circle", "square", "rectangle", "triangle", "polygon", "dot", "ellipse", "regular_polygon"}
 LIVE_INPUT_KINDS = {"point_on_graph", "reactive_secant", "mechanics_pendulum", "mechanics_spring_mass_diagram"}
+THREE_D_CAMERA_KINDS = frozenset({
+    "camera_set_orientation",
+    "camera_move",
+    "camera_ambient_rotation",
+    "camera_fixed_in_frame",
+    "camera_fixed_orientation",
+})
+FIXED_OVERLAY_CAMERA_KINDS = frozenset({"camera_fixed_in_frame", "camera_fixed_orientation"})
+MOVING_CAMERA_2D_KINDS = frozenset({
+    "camera_2d_move",
+    "camera_2d_zoom",
+    "camera_2d_frame",
+    "camera_frame_move",
+    "camera_frame_zoom",
+    "camera_pan",
+    "camera_zoom",
+})
+
+
+def is_3d_camera_kind(kind: str) -> bool:
+    return kind in THREE_D_CAMERA_KINDS
+
+
+def is_2d_camera_kind(kind: str) -> bool:
+    return kind in MOVING_CAMERA_2D_KINDS or (
+        kind.startswith(("camera_2d_", "camera_frame_")) and kind not in THREE_D_CAMERA_KINDS
+    )
 
 
 @dataclass(frozen=True, order=True)
@@ -125,8 +152,10 @@ def analyze_timeline(definitions: dict[str, dict[str, Any]], incoming: dict[tupl
         writes: set[Resource] = set()
         for leaf in leaves(node_id):
             kind = kinds[leaf]
-            if kind.startswith("camera_"):
+            if is_3d_camera_kind(kind):
                 writes.add(Resource("@camera"))
+            elif is_2d_camera_kind(kind):
+                writes.add(Resource("@camera_2d"))
             for obj in ports(leaf, "object"):
                 prop = "all"
                 if kinds.get(obj) in COMPOSABLE_SHAPES:
@@ -165,7 +194,7 @@ def analyze_timeline(definitions: dict[str, dict[str, Any]], incoming: dict[tupl
     for window in timeline_windows(events):
         if window[0].start != window[-1].start:
             for item in window:
-                if kinds[item.node_id].startswith("camera_"):
+                if is_3d_camera_kind(kinds[item.node_id]):
                     report("timeline.camera_overlap", "A camera action needs a common start with the actions it plays alongside.",
                            item, resolution="Align the starts or move the camera event outside this overlap.")
         for index, earlier in enumerate(window):
@@ -195,7 +224,7 @@ def analyze_timeline(definitions: dict[str, dict[str, Any]], incoming: dict[tupl
                                later, other=earlier, resolution="Schedule these actions in sequence.")
         if any(item.node_id in analysis.composed for item in window):
             for item in window:
-                if kinds[item.node_id].startswith("camera_"):
+                if is_3d_camera_kind(kinds[item.node_id]):
                     report("timeline.camera_composition", "A camera action cannot share this property composition.",
                            item, resolution="Move the camera event outside the combined style and motion events.")
 

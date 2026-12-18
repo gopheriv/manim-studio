@@ -1,4 +1,8 @@
 """Browser sign-in for administrator-provisioned accounts."""
+from __future__ import annotations
+
+from typing import Annotated
+
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
@@ -54,7 +58,7 @@ def redeem_link(request: Request, body: LinkPassword, response: Response) -> dic
 
 
 @router.post("/api/session/signup")
-def signup(request: Request, response: Response, body: dict | None = Body(default=None)) -> dict:
+def signup(request: Request, response: Response, body: Annotated[dict | None, Body()] = None) -> dict:
     """Self-service registration, off unless MANIM_STUDIO_SELF_SIGNUP is set; the beta is invite-only.
 
     The flag is checked before the body, so a disabled route looks the same as a missing one.

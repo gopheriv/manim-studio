@@ -24,6 +24,8 @@ One always-on Linux machine that you approve, signed in to **your** Tailscale ta
 - a free cloud VM, for example an Oracle Cloud *Always Free* Ampere A1 instance (ARM64, up to 4 cores and 24 GB RAM).
   Creating the account and the VM is your decision and your account; read the provider's free-tier terms first.
 
+> **No always-on Linux VM yet?** You can run an ephemeral Linux + TeX Live remote renderer on **Google Colab** (with optional Google Drive caching) over a loopback or Tailscale tunnel using [`docs/COLAB_GUIDE.md`](COLAB_GUIDE.md) and [`notebooks/01_colab_remote_renderer.ipynb`](../notebooks/01_colab_remote_renderer.ipynb). The editor accepts `http://127.0.0.1:<port>` loopback tunnels and Tailscale addresses natively.
+
 Do not use GitHub Actions or Codespaces for everyday rendering.
 
 ## 1. Prepare the renderer machine
@@ -54,7 +56,7 @@ sudo sysctl --system
 The renderer must run the same Manim Studio commit as your editor; otherwise the editor refuses its videos and says so.
 
 ```sh
-sudo git clone https://github.com/kokiregioiau/manim-studio.git /opt/manim-studio   # private: use a deploy key or token
+sudo git clone https://github.com/<owner>/manim-studio.git /opt/manim-studio   # private: use a deploy key or token
 cd /opt/manim-studio && sudo git checkout <the editor's commit>
 sudo docker compose -f docker-compose.yml -f docker-compose.renderer.yml build api
 ```

@@ -8,6 +8,12 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .env
+.env.*
+!.env.example
+renderer.env
+renderer.token
+*.key
+*.pem
 data/**
 !data/.gitkeep
 !data/catalog_expansion_plan.json
@@ -16,8 +22,12 @@ data/**
 *.webm
 *.log
 *.tsbuildinfo
+coverage/
 test-results/
 playwright-report/
+scan-evidence/
+hosted-evidence/
+renderer-evidence/
 
 
 # Local tooling and generated caches

@@ -1,9 +1,10 @@
 [Unit]
-Description=Run the Manim Studio retention sweep daily
+Description=Run the Manim Studio retention sweep daily (offset from the 03:30 UTC backup window)
 
 [Timer]
-OnCalendar=*-*-* 03:30:00
-RandomizedDelaySec=15min
+# Offset by 1 hour from manim-studio-backup.timer (03:30 UTC), which quiesces and stops the API container.
+OnCalendar=*-*-* 04:30:00 UTC
+RandomizedDelaySec=15m
 Persistent=true
 
 [Install]

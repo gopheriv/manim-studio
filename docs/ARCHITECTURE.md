@@ -27,14 +27,16 @@ The frontend's XYFlow nodes and edges are mapped into the normalized `NodeGraph`
 
 | Path | Contents |
 | --- | --- |
-| `main.py` | App factory: middleware, lifespan (render recovery), router registration |
-| `routers/` | HTTP routes: `system`, `catalog`, `ai`, `graphs`, `projects`, `renders` |
+| `main.py` | App factory: middleware, exception handlers, lifespan (startup validation, render recovery, graceful shutdown), router registration |
+| `config.py` | Typed Pydantic v2 `StudioSettings` and `validate_startup_config()` for all environment configuration |
+| `observability/` | Structured JSON/text logging (`logging.py`), request correlation IDs, and zero-dep Prometheus metrics registry (`metrics.py`, exposed at internal `GET /metrics`) |
+| `routers/` | HTTP routes: `system` (`/api/health`, `/api/ready`, `/metrics`), `account`, `catalog`, `ai`, `pipeline`, `graphs`, `projects`, `renders` |
 | `api_support.py` | Process-wide `render_manager` and `animation_engine`, request id parsing; routers read the render manager through this module so tests can swap it |
 | `catalog/` | Block families (`algebra`, `physics`, `plotting`, …) and their compiler operations; `release.py` is the release gate |
 | `retrieval/` | Knowledge index, seed records, Russian aliases, embeddings, Qdrant adapter, upstream ManimCE docs |
 | `verification/` | Symbolic, matrix and safe-expression checks; `symbolic_worker` runs in a subprocess |
 | `visual/` | Sampled visual assessment, label/layout checks, visual repair, optional vision review |
-| top level | Registry, validator, compiler, IR, graph patches, proposals, rendering, render cache/identity, storage, Celery tasks |
+| top level | Registry, validator, compiler, IR, graph patches, proposals, rendering, render cache/identity, storage, sandbox broker transport, Celery tasks |
 
 Rendering, Celery and subprocess entry points (`rendering.py`, `render_tasks.py`, `render_supervisor.py`, `native_label_capture.py`) stay at the top level on purpose: worker task names, subprocess launch paths and `celery -A app.render_tasks.celery_app` refer to them. `render_identity.compiler_version()` fingerprints every module in the package tree, including subpackages, so a compiler change anywhere invalidates cached previews.
 
@@ -60,7 +62,7 @@ Project documents use schema version `1.0.0` and live as JSON payloads in SQLAlc
 
 Approved AI proposals can be applied to a draft or saved as scene revisions. Saving uses a project compare-and-set and records the accepted patch and snapshot in the same transaction. [ADR-002](adr/002-transactional-graph-patches.md)
 
-The local development queue uses an in-process thread pool and starts a bounded subprocess using the selected engine adapter's render command. Compose uses Redis-backed Celery dispatch to a separate `render-worker` service. The API and renderer coordinate cancellation through the database; the renderer checks that durable flag while running and terminates the process group. The Manim subprocess receives only runtime/path and rendering configuration variables, never API, database, or broker credentials. The worker shares the artifact volume and internal service network, has no external network route, runs non-root with a read-only root filesystem, and is bounded by container CPU/memory/process limits.
+The local development queue uses an in-process thread pool and starts a bounded subprocess using the selected engine adapter's render command. Compose uses Redis-backed Celery dispatch to a separate `render-worker` service (`Dockerfile.api` multi-stage runtime image with compilers stripped). In hosted mode (`docker-compose.hosted.yml`) and private-renderer mode (`docker-compose.renderer.yml`), the API and worker delegate every render over a private Unix socket (`/run/manim-studio/sandbox.sock`) to the host sandbox broker (`deploy/systemd/manim-studio-broker.service`), which starts a disposable, network-less, read-only container per job. For workstations without local LaTeX/Manim, `MANIM_STUDIO_RENDER_QUEUE=remote` sends compiled scenes to an isolated `MANIM_STUDIO_ROLE=renderer` host over Tailscale or a loopback tunnel (see [`private-renderer.md`](private-renderer.md) and [`COLAB_GUIDE.md`](COLAB_GUIDE.md)). Internal Prometheus metrics are served at `GET /metrics` (blocked externally by `deploy/nginx.conf` and scraped by the optional `docker-compose.observability.yml` overlay). The API and renderer coordinate cancellation through the database; the renderer checks that durable flag while running and terminates the process group. The Manim subprocess receives only runtime/path and rendering configuration variables, never API, database, or broker credentials. The worker shares the artifact volume and internal service network, has no external network route, runs non-root with a read-only root filesystem, and is bounded by container CPU/memory/process limits.
 
 Render requests can carry an idempotency key. The API commits the render snapshot and hashed key in one database transaction before dispatch. A database uniqueness constraint resolves concurrent submissions, and replays read the existing job from storage. Startup and periodic recovery resume committed jobs that still need dispatch. Celery producers and workers use per-job advisory locks on the shared render volume, and the job record publishes success and verified artifact metadata together. [ADR-013](adr/013-persistence-and-render-submissions.md)
 

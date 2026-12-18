@@ -1,0 +1,17 @@
+**
+!Dockerfile.api
+!services/
+!services/api/
+!services/api/pyproject.toml
+!services/api/uv.lock
+!services/api/alembic.ini
+!services/api/app/
+!services/api/app/**
+!services/api/migrations/
+!services/api/migrations/**
+!examples/
+!examples/**
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*

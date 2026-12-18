@@ -1,0 +1,15 @@
+**
+!Dockerfile.web
+!package.json
+!package-lock.json
+!apps/
+!apps/web/
+!apps/web/**
+apps/web/node_modules
+apps/web/dist
+apps/web/coverage
+!deploy/
+!deploy/nginx.conf
+!deploy/nginx-security-headers.conf
+**/.env
+**/.env.*

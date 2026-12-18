@@ -5,7 +5,9 @@ import atexit
 import hashlib
 import json
 import os
+import stat
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -41,35 +43,64 @@ def _windows_api():
     return kernel, FileBasicInfo
 
 
-def _resource_stamp(path: Path) -> tuple[int, int, int, int, int]:
-    stat = path.stat()
-    changed = stat.st_ctime_ns
-    if os.name == "nt":
+_FileStamp = tuple[int, int, int, int, int]
+_PathState = tuple[int, _FileStamp] | None
+
+
+class _ResourceChanged(OSError):
+    pass
+
+
+def _stamp(info: os.stat_result, fd: int | None = None) -> _FileStamp:
+    changed = info.st_ctime_ns
+    if os.name == "nt" and fd is not None:
         import ctypes
         import msvcrt
 
         kernel, information_type = _windows_api()
+        information = information_type()
+        if not kernel.GetFileInformationByHandleEx(msvcrt.get_osfhandle(fd), 0,
+                                                   ctypes.byref(information), ctypes.sizeof(information)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        changed = information.changed
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed
+
+
+def _resource_stamp(path: Path) -> _FileStamp:
+    if os.name == "nt":
+        # st_ctime is not ChangeTime on Windows. Query the very handle used to identify the file.
         with path.open("rb") as stream:
-            information = information_type()
-            if not kernel.GetFileInformationByHandleEx(msvcrt.get_osfhandle(stream.fileno()), 0,
-                                                       ctypes.byref(information), ctypes.sizeof(information)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            changed = information.changed
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, changed
+            return _stamp(os.fstat(stream.fileno()), stream.fileno())
+    return _stamp(path.stat())
 
 
 @lru_cache(maxsize=65536)
-def _cached_resource_hash(path: Path, stamp: tuple[int, int, int, int, int]) -> str:
-    return content_hash(path)
+def _cached_resource_hash(path: Path, stamp: _FileStamp) -> str:
+    with path.open("rb") as stream:
+        fd = stream.fileno()
+        if _stamp(os.fstat(fd), fd) == stamp:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if _stamp(os.fstat(fd), fd) == stamp:
+                return digest
+    # Do not memoize a digest of a replacement (or partly written) file under an old stamp.
+    raise _ResourceChanged("A render resource changed while it was being fingerprinted.")
 
 
 def _resource_hash(path: Path) -> str:
     for _ in range(2):
         stamp = _resource_stamp(path)
-        digest = _cached_resource_hash(path, stamp)
+        try:
+            digest = _cached_resource_hash(path, stamp)
+        except _ResourceChanged:
+            continue
         if _resource_stamp(path) == stamp:
             return digest
-    raise OSError("A render resource changed while it was being fingerprinted.")
+    raise _ResourceChanged("A render resource changed while it was being fingerprinted.")
+
+
+def _group_digest(values: dict[str, str | None]) -> str:
+    payload = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 def resource_hashes(paths: set[Path], *, watched: bool = False,
@@ -89,11 +120,13 @@ def resource_hashes(paths: set[Path], *, watched: bool = False,
             values = dict(pool.map(entry, ordered))
     else:
         values = dict(map(entry, ordered))
-    payload = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(payload).hexdigest()
+    return _group_digest(values)
 
 
-def _tree_files(root: Path, suffixes: frozenset[str] | None) -> set[Path]:
+def _tree_files(root: Path, suffixes: frozenset[str] | None, *,
+                observe: Callable[[Path], _PathState] | None = None) -> set[Path]:
+    if observe is not None:
+        observe(root)  # Also record currently missing roots.
     if not root.is_dir():
         return set()
     if os.name == "nt" and (root.is_symlink() or root.is_junction()):
@@ -101,12 +134,20 @@ def _tree_files(root: Path, suffixes: frozenset[str] | None) -> set[Path]:
     found: set[Path] = set()
     pending = [root]
     while pending:
-        with os.scandir(pending.pop()) as entries:
+        current = pending.pop()
+        if observe is not None and current != root:
+            observe(current)  # Before readdir; a concurrent rename/addition invalidates this capture.
+        with os.scandir(current) as entries:
             for entry in entries:
                 # On Windows DirEntry already has the link and junction flags
                 # from directory enumeration. Avoid reopening every path.
                 if os.name == "nt" and (entry.is_symlink() or entry.is_junction()):
                     raise OSError("Linked resource trees require a fresh native render.")
+                if observe is not None and entry.is_symlink():
+                    # A link target can appear/change outside this directory without changing its mtime.
+                    observe(Path(entry.path))
+                    if entry.is_dir():
+                        raise OSError("Linked resource directories require a fresh native render.")
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path))
                 elif entry.is_file() and (suffixes is None or Path(entry.name).suffix.lower() in suffixes):
@@ -144,7 +185,65 @@ class _DirectoryWatch:
 
 _lock = threading.RLock()
 _watches: dict[tuple[Path, bool], tuple[tuple[int, int, int], _DirectoryWatch]] = {}
-_groups: dict[tuple, tuple[tuple, str]] = {}
+
+
+class _Inventory:
+    """Portable snapshot: directory times guard membership, file change times guard content."""
+    def __init__(self) -> None:
+        self.states: dict[Path, _PathState] = {}
+
+    @staticmethod
+    def state(path: Path) -> _PathState:
+        try:
+            info = path.stat()
+            return info.st_mode, _stamp(info)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def observe(self, path: Path) -> _PathState:
+        value = self.state(path)
+        if path in self.states and self.states[path] != value:
+            raise _ResourceChanged("Resource inventory changed while being scanned.")
+        self.states[path] = value
+        return value
+
+    def unchanged(self) -> bool:
+        return all(self.state(path) == value for path, value in self.states.items())
+
+
+_groups: dict[tuple, tuple[tuple | _Inventory, str]] = {}
+
+
+def _remember_group(key: tuple, state: tuple | _Inventory, digest: str) -> None:
+    # Bound retained POSIX manifests (and Windows group summaries) when resource selections vary.
+    if key not in _groups and len(_groups) >= 32:
+        del _groups[next(iter(_groups))]
+    _groups[key] = state, digest
+
+
+def _portable_group(key: tuple, directories: tuple[Path, ...], files: tuple[Path, ...],
+                    suffixes: frozenset[str] | None) -> str:
+    previous = _groups.get(key)
+    if previous and isinstance(previous[0], _Inventory) and previous[0].unchanged():
+        return previous[1]
+    for _ in range(2):
+        snapshot = _Inventory()
+        selected = set(files)
+        try:
+            for directory in directories:
+                selected.update(_tree_files(directory, suffixes, observe=snapshot.observe))
+            values: dict[str, str | None] = {}
+            for path in selected:
+                entry = snapshot.observe(path)
+                values[str(path)] = _cached_resource_hash(path, entry[1]) if entry and stat.S_ISREG(entry[0]) else None
+            if snapshot.unchanged():
+                digest = _group_digest(values)
+                _remember_group(key, snapshot, digest)
+                return digest
+        except (FileNotFoundError, NotADirectoryError, _ResourceChanged):
+            # The tree changed between stat/open/readdir. Never publish a partial inventory.
+            continue
+    raise OSError("Renderer resources changed during dependency capture.")
 
 
 def _watch_generations(directories: tuple[Path, ...], files: tuple[Path, ...]) -> tuple:
@@ -172,9 +271,11 @@ def _watch_generations(directories: tuple[Path, ...], files: tuple[Path, ...]) -
 
 def resource_group(directories: tuple[Path, ...] = (), files: tuple[Path, ...] = (), *,
                    suffixes: frozenset[str] | None = None) -> str:
-    """Cache a stable resource group while native directory watches stay quiet."""
+    """Return the same content-derived digest after revalidating its entire dependency set."""
     key = (directories, files, suffixes)
     with _lock:
+        if os.name != "nt":
+            return _portable_group(key, directories, files, suffixes)
         for _ in range(2):
             before = None
             if os.name == "nt" and not any(path.is_symlink() for path in files):
@@ -194,7 +295,7 @@ def resource_group(directories: tuple[Path, ...] = (), files: tuple[Path, ...] =
                 return digest
             after = _watch_generations(directories, files)
             if after == before:
-                _groups[key] = (after, digest)
+                _remember_group(key, after, digest)
                 return digest
     raise OSError("Renderer resources changed during dependency capture.")
 

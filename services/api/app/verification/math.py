@@ -217,7 +217,8 @@ def verify_scene_math(definitions: dict[str, dict[str, Any]], parameters: dict[s
     for node_id in nodes:
         source = next(iter(incoming.get((node_id, "function"), [])), None)
         if definitions[node_id]["kind"] == "control_verify_tangent":
-            assert source is not None
+            if source is None:
+                raise RuntimeError(f"Tangent verification node '{node_id}' is missing a function source.")
             claim = _tangent_claim(source, incoming[node_id, "line"][0], parameters[node_id]["at_x"],
                                    definitions, parameters, incoming)
             if isinstance(claim, MathFinding):

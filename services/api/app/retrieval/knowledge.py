@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import logging
 import math
+import threading
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -280,27 +281,71 @@ def _saved_component_records() -> list[KnowledgeRecord]:
     return records
 
 
-class KnowledgeIndex:
-    """Version-filtered hybrid retrieval over attributed docs, registry, and verified examples."""
+@dataclass(frozen=True)
+class _IndexSnapshot:
+    records: list[KnowledgeRecord]
+    doc_tokens: list[list[str]]
+    term_frequencies: list[Counter[str]]
+    document_frequency: Counter[str]
+    average_length: float
+    component_terms: dict[str, set[str]]
 
-    def __init__(self, records: list[KnowledgeRecord] | None = None) -> None:
-        self.records = records if records is not None else (
+    @classmethod
+    def build(cls, records: list[KnowledgeRecord] | None = None) -> _IndexSnapshot:
+        loaded = records if records is not None else (
             _records_from_seed() + _installed_api_records() + _cached_upstream_api_records()
             + _registry_records() + _example_records() + _saved_component_records()
         )
-        self._doc_tokens = [_tokens(record.searchable_text()) for record in self.records]
-        self._term_frequencies = [Counter(tokens) for tokens in self._doc_tokens]
-        self._document_frequency: Counter[str] = Counter()
-        for frequencies in self._term_frequencies:
-            self._document_frequency.update(frequencies.keys())
-        self._average_length = sum(map(len, self._doc_tokens)) / max(len(self._doc_tokens), 1)
-        self._component_terms = {item["id"]: set(_tokens(" ".join((
-            item["id"], item["name"], item["description"], *item["tags"],
-        )))) for item in COMPONENTS}
+        doc_tokens = [_tokens(record.searchable_text()) for record in loaded]
+        term_frequencies = [Counter(tokens) for tokens in doc_tokens]
+        document_frequency: Counter[str] = Counter()
+        for frequencies in term_frequencies:
+            document_frequency.update(frequencies.keys())
+        average_length = sum(map(len, doc_tokens)) / max(len(doc_tokens), 1)
+        component_terms = {
+            item["id"]: set(_tokens(" ".join((item["id"], item["name"], item["description"], *item["tags"]))))
+            for item in COMPONENTS
+        }
+        return cls(
+            records=loaded,
+            doc_tokens=doc_tokens,
+            term_frequencies=term_frequencies,
+            document_frequency=document_frequency,
+            average_length=average_length,
+            component_terms=component_terms,
+        )
+
+
+class KnowledgeIndex:
+    """Version-filtered hybrid retrieval over attributed docs, registry, and verified examples.
+
+    Supports lazy initialization (avoiding eager Manim import and DB reads during module import)
+    and thread-safe atomic snapshot swaps on reload().
+    """
+
+    def __init__(self, records: list[KnowledgeRecord] | None = None, *, lazy: bool = False) -> None:
+        self._lock = threading.RLock()
+        self._snapshot: _IndexSnapshot | None = None if (lazy and records is None) else _IndexSnapshot.build(records)
+
+    def _ensure_snapshot(self) -> _IndexSnapshot:
+        snapshot = self._snapshot
+        if snapshot is not None:
+            return snapshot
+        with self._lock:
+            if self._snapshot is None:
+                self._snapshot = _IndexSnapshot.build()
+            return self._snapshot
+
+    @property
+    def records(self) -> list[KnowledgeRecord]:
+        return self._ensure_snapshot().records
 
     def reload(self) -> int:
-        self.__init__()
-        return len(self.records)
+        # Build outside the write swap window, then atomically replace under lock to prevent torn reads.
+        fresh = _IndexSnapshot.build()
+        with self._lock:
+            self._snapshot = fresh
+            return len(fresh.records)
 
     @property
     def semantic_configured(self) -> bool:
@@ -310,9 +355,10 @@ class KnowledgeIndex:
         adapters = _configured_semantic_adapters()
         if adapters is None:
             return 0
+        snapshot = self._ensure_snapshot()
         embedding_provider, vector_store = adapters
         records_to_update = vector_store.records_requiring_update(
-            self.records, embedding_provider.model, embedding_provider.dimensions
+            snapshot.records, embedding_provider.model, embedding_provider.dimensions
         )
         if not records_to_update:
             return 0
@@ -327,6 +373,7 @@ class KnowledgeIndex:
                           tags: list[str] | None = None, manim_version: str | None = None,
                           execution_behavior: str | None = None,
                           include_dependencies: bool = False) -> list[dict[str, Any]]:
+        snapshot = self._ensure_snapshot()
         exact_query = query.strip().casefold()
         if unknown_registry_id(exact_query):
             return []
@@ -341,13 +388,13 @@ class KnowledgeIndex:
         if not query_weights and not exact_ids and not aliases:
             return []
         lexical_scores: dict[str, tuple[float, KnowledgeRecord, list[str]]] = {}
-        record_count = max(len(self.records), 1)
+        record_count = max(len(snapshot.records), 1)
         lexical_weights = {
             term: weight * math.log(1 + (record_count - df + 0.5) / (df + 0.5))
-            for term, weight in query_weights.items() if (df := self._document_frequency.get(term, 0))
+            for term, weight in query_weights.items() if (df := snapshot.document_frequency.get(term, 0))
         }
         k1, b = 1.5, 0.75
-        documents = zip(self.records, self._term_frequencies, self._doc_tokens, strict=True) if lexical_weights else ()
+        documents = zip(snapshot.records, snapshot.term_frequencies, snapshot.doc_tokens, strict=True) if lexical_weights else ()
         for record, frequencies, doc_tokens in documents:
             if requested_version and record.supported_manim_versions and requested_version not in record.supported_manim_versions:
                 continue
@@ -357,7 +404,7 @@ class KnowledgeIndex:
                 frequency = frequencies.get(term, 0)
                 if frequency == 0:
                     continue
-                denominator = frequency + k1 * (1 - b + b * document_length / max(self._average_length, 1))
+                denominator = frequency + k1 * (1 - b + b * document_length / max(snapshot.average_length, 1))
                 score += query_weight * frequency * (k1 + 1) / denominator
             if score > 0:
                 matched = sorted(term for term in lexical_weights if term in frequencies)
@@ -375,7 +422,7 @@ class KnowledgeIndex:
                 dense_points = vector_store.query(
                     query_vector, limit=min(max(limit * 8, 40), 200), model=embedding_provider.model
                 )
-                records_by_id = {record.id: record for record in self.records}
+                records_by_id = {record.id: record for record in snapshot.records}
                 for point in dense_points:
                     record_id = point.get("payload", {}).get("recordId")
                     record = records_by_id.get(record_id) if isinstance(record_id, str) else None
@@ -390,7 +437,7 @@ class KnowledgeIndex:
                 _LOGGER.warning("Semantic retrieval failed; using BM25 only: %s", error)
 
         if semantic_available:
-            records_by_id = {record.id: record for record in self.records}
+            records_by_id = {record.id: record for record in snapshot.records}
             record_hits = []
             # Weighted reciprocal-rank fusion keeps the two ranking scales comparable.
             for record_id in set(lexical_ranks) | set(dense_ranks):
@@ -427,7 +474,7 @@ class KnowledgeIndex:
             ordered_hits = sorted(hits, key=lambda hit: (-hit[0], hit[1].id))
             # The strongest supporting chunk dominates; another independent hit adds confidence.
             raw_score = ordered_hits[0][0] + (0.18 * ordered_hits[1][0] if len(ordered_hits) > 1 else 0)
-            component_terms = self._component_terms[component_id]
+            component_terms = snapshot.component_terms[component_id]
             metadata_overlap = sum(weight for term, weight in query_weights.items() if term in component_terms)
             raw_score += maximum_hit_score * 0.28 * min(metadata_overlap, 3.0)
             if alias := aliases.get(component_id):
@@ -517,4 +564,4 @@ class KnowledgeIndex:
         return (fixes + registry)[:limit]
 
 
-knowledge_index = KnowledgeIndex()
+knowledge_index = KnowledgeIndex(lazy=True)

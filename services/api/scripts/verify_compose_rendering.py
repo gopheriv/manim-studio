@@ -202,7 +202,7 @@ def main() -> None:
             health = wait_for(lambda: request(base + "/api/health"), "Web proxy did not reach the API", 90)
             assert health["databaseReady"] and health["manimCE"] and health["ffmpeg"], health
             ready = request(base + "/api/ready")
-            assert ready == {"status": "ready", "databaseReady": True}, ready
+            assert ready == {"status": "ready", "databaseReady": True, "brokerReady": True}, ready
             role = compose("exec", "-T", "api", "python", "-c", DB_ROLE_PROBE, capture=True).splitlines()[-1]
             assert role == "manim_app False True", f"The API must run as the restricted manim_app role: {role}"
             print("The API runs as manim_app, which can use rows but not change the schema.", flush=True)

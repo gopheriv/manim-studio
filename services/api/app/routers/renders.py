@@ -1,29 +1,31 @@
 """Render jobs, artifacts, manifests and post-render review."""
 from __future__ import annotations
 
-import importlib.metadata
 import importlib.util
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
 from ..ai import ProviderUnavailable
-from ..api_support import parse_project_id, parse_render_id
+from ..api_support import asset_location_is_owned, parse_project_id, parse_render_id
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
 from ..proposal_runs import read_proposal_run
-from ..remote_renderer import RendererUnavailable, remote_queue, renderer_role, require_available_renderer
+from ..remote_renderer import effective_default_backend, renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering.events import render_event_stream, status_response
+from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
+from ..rendering.history import MAX_PAGE_SIZE, PAGE_SIZE, decode_cursor, encode_cursor
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import (
     RenderJobResponse,
     RenderRequest,
 )
-from ..storage import get_project
+from ..storage import get_project, project_exists
 from ..telemetry import record
 from ..visual.repair import VisualRepairRequest, propose_visual_repair
 from ..visual.vision_review import (
@@ -40,11 +42,21 @@ router = APIRouter()
 
 
 @router.get("/api/projects/{project_id}/renders", response_model=list[RenderJobResponse])
-def project_render_history(project_id: str) -> list[RenderJobResponse]:
+def project_render_history(project_id: str, response: Response,
+                           limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = PAGE_SIZE,
+                           cursor: Annotated[str | None, Query(max_length=128)] = None) -> list[RenderJobResponse]:
+    """Newest first. A non-final page includes an X-Next-Cursor header for its continuation."""
     canonical_id = parse_project_id(project_id)
-    if get_project(canonical_id) is None:
+    if not project_exists(canonical_id):
         raise HTTPException(status_code=404, detail="Project not found")
-    return [job_response(job) for job in api_support.render_manager.for_project(canonical_id)]
+    try:
+        before = decode_cursor(canonical_id, cursor) if cursor is not None else None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    jobs = api_support.render_manager.for_project(canonical_id, limit=limit + 1, before=before)
+    if len(jobs) > limit:
+        response.headers["X-Next-Cursor"] = encode_cursor(canonical_id, jobs[limit - 1])
+    return [job_response(job) for job in jobs[:limit]]
 
 
 def _approved_project_id(request: RenderRequest) -> str | None:
@@ -81,27 +93,41 @@ def create_render(
             if replayed is not None:
                 record("render_link", job_id=replayed.id)
                 return job_response(replayed)
-        if remote_queue():
-            try:  # Refuse now, with the reason, rather than queue a render nobody can run.
-                require_available_renderer()
-            except RendererUnavailable as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
-        elif importlib.util.find_spec("manim") is None:
-            raise HTTPException(status_code=503, detail="ManimCE is not installed in the API environment")
-        if project_id and get_project(project_id) is None:
+        api_support.require_render_backend(require_available_renderer)
+        project = get_project(project_id) if project_id else None
+        if project_id and project is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        if request.audio_tracks:
+            if project is None:
+                raise HTTPException(status_code=422, detail="Save this project before rendering with audio tracks.")
+            owned_asset_ids = {
+                asset.id for asset in project.assets if asset_location_is_owned(asset.location, project.id, asset.id)
+            }
+            missing_assets = [clip.asset_id for clip in request.audio_tracks if clip.asset_id not in owned_asset_ids]
+            if missing_assets:
+                raise HTTPException(status_code=422, detail=f"Unknown or unowned audio asset ID(s): {', '.join(missing_assets[:5])}")
+            audible = any(not clip.muted for clip in request.audio_tracks)
+            if audible and api_support.render_manager.queue_mode == "remote" and not ffmpeg_available():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Remote renders add audio tracks on this machine after download. Install FFmpeg here, "
+                           "or mute the audio tracks to render the animation alone.",
+                )
         api_support.require_scene_access(project_id, request.scene_id)
         analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
                                         project_id=request.project_id if final_export else project_id, scene_id=request.scene_id)
         compiled = compile_analysis(analysis, production_export=True) if final_export else compile_analysis(analysis)
         if not compiled.valid or compiled.code is None:
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+        renderer_backend = request.renderer_backend or effective_default_backend()
+        serialized_audio = [clip.model_dump(mode="json", by_alias=True) for clip in request.audio_tracks] or None
         job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,
                                     request.scene_id, request.revision, request.scene_name,
                                     source_map=compiled.source_map, ir_digest=compiled.ir_digest,
                                     compiler=compiled.compiler_version,
                                     profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-                                    scene_ir=analysis.ir, submission=submission, production_export=final_export)
+                                    scene_ir=analysis.ir, submission=submission, production_export=final_export,
+                                    renderer_backend=renderer_backend, audio_tracks=serialized_audio)
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:
@@ -130,12 +156,14 @@ def _create_renderer_job(request: RenderRequest, idempotency_key: str | None, *,
         compiled = compile_analysis(analysis, production_export=production_export)
         if not compiled.valid or compiled.code is None:
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+        renderer_backend = request.renderer_backend or "cairo"
         job = api_support.render_manager.create(
             request.graph, request.timeline, request.scene, compiled.code, None, request.scene_id, request.revision,
             request.scene_name, source_map=compiled.source_map, ir_digest=compiled.ir_digest,
             compiler=compiled.compiler_version,
             profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-            scene_ir=analysis.ir, submission=submission, production_export=production_export)
+            scene_ir=analysis.ir, submission=submission, production_export=production_export,
+            renderer_backend=renderer_backend)
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:
@@ -149,13 +177,13 @@ def read_render(job_id: str) -> RenderJobResponse:
     job = api_support.render_manager.get(parse_render_id(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Render job not found")
-    response = job_response(job)
-    if job.status == "queued" and not job.message:  # Keep specific states such as a queue reconnect.
-        ahead = api_support.render_manager.queued_ahead(job.id)
-        if ahead is not None:
-            response = response.model_copy(update={"message": "Next in line for the render worker." if ahead == 0 else
-                                                   f"Waiting for the render worker: {ahead} render{'s' if ahead != 1 else ''} ahead of yours."})
-    return response
+    return status_response(api_support.render_manager, job)
+
+
+@router.get("/api/renders/{job_id}/events", response_class=StreamingResponse,
+            responses={200: {"content": {"text/event-stream": {}}}})
+async def render_events(job_id: str, request: Request) -> StreamingResponse:
+    return await render_event_stream(api_support.render_manager, parse_render_id(job_id), request)
 
 
 @router.get("/api/renders/{job_id}/logs")
@@ -256,4 +284,39 @@ def render_artifact(job_id: str) -> FileResponse | StreamingResponse:
         stream_artifact(),
         media_type="video/mp4",
         headers={"Content-Disposition": f'attachment; filename="manim-studio-{job_id}.mp4"'},
+    )
+
+
+@router.get("/api/renders/{job_id}/subtitles.{ext}", response_model=None)
+def render_subtitles(job_id: str, ext: Literal["srt", "vtt"]) -> FileResponse | StreamingResponse:
+    canonical_id = parse_render_id(job_id)
+    manager = api_support.render_manager
+    if manager.get(canonical_id) is None:
+        raise HTTPException(status_code=404, detail="Render job not found")
+    location = manager.subtitle_location(canonical_id, ext)
+    if location is None:
+        raise HTTPException(status_code=404, detail="This render has no subtitle track")
+    media_type = SUBTITLE_MEDIA_TYPES[ext]
+    filename = f"manim-studio-{canonical_id}.{ext}"
+    path = manager.artifact_store.local_path(location)
+    if path is not None:
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="This render has no subtitle track")
+        return FileResponse(path, media_type=media_type, filename=filename)
+    try:
+        body = manager.artifact_store.open(location)
+    except Exception as error:
+        raise HTTPException(status_code=409, detail="The subtitle track is unavailable in object storage") from error
+
+    def stream_subtitles():
+        try:
+            while chunk := body.read(256 * 1024):
+                yield chunk
+        finally:
+            body.close()
+
+    return StreamingResponse(
+        stream_subtitles(),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

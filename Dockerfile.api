@@ -1,7 +1,39 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1.7
+
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+
+# Stage 1: build the locked runtime virtual environment with compilers and -dev headers.
+FROM ${PYTHON_IMAGE} AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PYTHON=/usr/local/bin/python3.12 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config libcairo2-dev libpango1.0-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY services/api/pyproject.toml services/api/uv.lock /app/
+# uv is mounted only for this step, so the build tool never ships in the runtime image.
+RUN --mount=from=ghcr.io/astral-sh/uv:0.11.6,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-project
+
+# Stage 2: minimal non-root runtime shared by the API, migrate, Celery render-worker and sandbox broker.
+# Compilers and -dev headers stay in the builder stage (resolves C-02).
+FROM ${PYTHON_IMAGE} AS runtime
+
+LABEL org.opencontainers.image.title="Manim Studio API & Renderer" \
+      org.opencontainers.image.description="FastAPI service, Alembic migrator, and ManimCE render worker for Manim Studio." \
+      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
     MANIM_STUDIO_DATA_DIR=/app/data \
     HOME=/home/studio \
     XDG_CACHE_HOME=/tmp/.cache \
@@ -9,20 +41,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MPLCONFIGDIR=/tmp/mpl
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential pkg-config libcairo2-dev libpango1.0-dev ffmpeg \
+    ca-certificates openssl \
+    libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 \
+    ffmpeg \
     texlive-latex-extra texlive-fonts-recommended texlive-science tipa dvisvgm \
     fonts-dejavu-core fontconfig \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 10001 studio && useradd --uid 10001 --gid studio --create-home studio
 WORKDIR /app
-COPY services/api/pyproject.toml services/api/uv.lock /app/
-# Install the locked runtime dependencies into the system interpreter (no dev tools in the image).
-# uv is mounted only for this step, so the build tool never ships in the runtime image.
-RUN --mount=from=ghcr.io/astral-sh/uv:0.11.6,source=/uv,target=/usr/local/bin/uv \
-    uv export --frozen --no-dev --no-hashes --project /app -o /tmp/requirements.txt \
-    && uv pip install --system --no-cache -r /tmp/requirements.txt \
-    && rm /tmp/requirements.txt
+
+COPY --from=builder /opt/venv /opt/venv
 COPY services/api/app /app/app
 COPY services/api/alembic.ini /app/alembic.ini
 COPY services/api/migrations /app/migrations
@@ -31,4 +61,5 @@ RUN mkdir -p /app/data && chown -R studio:studio /app/data /home/studio
 
 USER 10001:10001
 EXPOSE 8000
+STOPSIGNAL SIGTERM
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

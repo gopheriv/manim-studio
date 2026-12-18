@@ -6,17 +6,39 @@ constructing a provider never makes a network call.
 """
 from __future__ import annotations
 
-import json
-import os
 import threading
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-DEFAULT_PREFERRED_MODEL = "gpt-6.1-sol"
-DEFAULT_FALLBACK_MODELS = ("gpt-5.2", "gpt-5.1", "gpt-5")
-REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+from . import http_client
+from .config import (
+    DEFAULT_FALLBACK_MODELS,
+    DEFAULT_PREFERRED_MODEL,
+    REASONING_EFFORTS,
+    get_settings,
+)
+
+__all__ = [
+    "DEFAULT_FALLBACK_MODELS",
+    "DEFAULT_PREFERRED_MODEL",
+    "REASONING_EFFORTS",
+    "ModelResolution",
+    "active_model",
+    "cached_resolution",
+    "fallback_models",
+    "mark_reasoning_rejected",
+    "openai_base_url",
+    "preferred_model",
+    "reasoning_effort",
+    "reasoning_for",
+    "reasoning_rejected",
+    "request_timeout_seconds",
+    "reset_for_tests",
+    "resolve_openai_model",
+]
+
 _CACHE_SECONDS = 600
 # A forced check (GET /api/ai/model) reuses a result this recent, so repeated requests cannot drive provider calls.
 _FORCED_CHECK_SECONDS = 60
@@ -38,32 +60,24 @@ _reasoning_rejected: set[str] = set()
 
 
 def preferred_model() -> str:
-    return os.environ.get("MANIM_STUDIO_LLM_MODEL", "").strip() or DEFAULT_PREFERRED_MODEL
+    return get_settings().ai.model or DEFAULT_PREFERRED_MODEL
 
 
 def fallback_models() -> tuple[str, ...]:
-    configured = os.environ.get("MANIM_STUDIO_LLM_MODEL_FALLBACKS")
-    if configured is None:
-        return DEFAULT_FALLBACK_MODELS
-    return tuple(item.strip() for item in configured.split(",") if item.strip())
+    return get_settings().ai.fallback_models
 
 
 def openai_base_url() -> str:
-    return os.environ.get("MANIM_STUDIO_OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    return get_settings().ai.openai_base_url
 
 
 def request_timeout_seconds() -> float:
-    try:
-        value = float(os.environ.get("MANIM_STUDIO_OPENAI_TIMEOUT_SECONDS", "300"))
-    except ValueError:
-        return 300.0
-    return value if value > 0 else 300.0
+    return get_settings().ai.openai_timeout_seconds
 
 
 def reasoning_effort() -> str | None:
     """Configured effort, or None when disabled (``off``/empty) or unrecognised."""
-    value = os.environ.get("MANIM_STUDIO_REASONING_EFFORT", "high").strip().casefold()
-    return value if value in REASONING_EFFORTS else None
+    return get_settings().ai.reasoning_effort
 
 
 def reasoning_for(model: str) -> dict[str, str] | None:
@@ -122,7 +136,7 @@ def resolve_openai_model(*, force: bool = False) -> ModelResolution:
         if (resolution := current()) is not None:  # Another request refreshed it while this one waited.
             return resolution
         base_url, preferred, fallbacks = key
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        api_key = get_settings().ai.openai_api_key
         if not api_key:
             resolution = ModelResolution(preferred, preferred, False, "unverified", "OPENAI_API_KEY is not set.")
         else:
@@ -133,12 +147,16 @@ def resolve_openai_model(*, force: bool = False) -> ModelResolution:
 
 
 def _resolve_from_listing(base_url: str, api_key: str, preferred: str, fallbacks: tuple[str, ...]) -> ModelResolution:
-    request = urllib.request.Request(f"{base_url}/models", headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        payload = http_client.request_json(
+            "GET",
+            f"{base_url}/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=10,
+            urlopen_override=urllib.request.urlopen,
+        )
         available = {item["id"] for item in payload.get("data", []) if isinstance(item, dict) and isinstance(item.get("id"), str)}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, AttributeError) as error:
+    except (http_client.HTTPTransportError, urllib.error.URLError, TimeoutError, OSError, ValueError, AttributeError) as error:
         return ModelResolution(preferred, preferred, False, "unverified", f"Model listing unavailable: {error}")
     if not available:
         return ModelResolution(preferred, preferred, False, "unverified", "The model listing was empty.")
@@ -147,8 +165,13 @@ def _resolve_from_listing(base_url: str, api_key: str, preferred: str, fallbacks
     for candidate in fallbacks:
         if candidate in available:
             return ModelResolution(candidate, preferred, True, "fallback", f"{preferred} is not available to this API key.")
-    return ModelResolution(preferred, preferred, False, "not_listed",
-                           f"Neither {preferred} nor the fallbacks ({', '.join(fallbacks) or 'none'}) are available to this API key.")
+    return ModelResolution(
+        preferred,
+        preferred,
+        False,
+        "not_listed",
+        f"Neither {preferred} nor the fallbacks ({', '.join(fallbacks) or 'none'}) are available to this API key.",
+    )
 
 
 def reset_for_tests() -> None:

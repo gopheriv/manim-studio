@@ -6,6 +6,7 @@ import dataclasses
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -597,6 +598,25 @@ def test_a_run_that_times_out_during_a_render_cancels_it_and_reports_the_timeout
     cancel.assert_called_once_with("job-live")
     final = client.get(f"/api/ai/proposal-runs/{run_id}").json()
     assert final["status"] == "budget_exhausted" and final["failureStatus"] == 408 and final["proposal"] is None
+
+
+@pytest.mark.parametrize("candidates", [[], ["first", "second"]])
+def test_only_known_live_pipeline_owners_schedule_one_early_rescan(candidates):
+    from app.routers import pipeline
+
+    with (
+        patch.object(pipeline, "interrupted_pipeline_candidates", return_value=candidates),
+        patch.object(pipeline, "_pipeline_lease", side_effect=lambda _: nullcontext(False)),
+        patch.object(api_support.render_manager.recovery_wakeup, "retry_after") as retry,
+        patch.object(pipeline, "interrupt_pipeline_run") as interrupt,
+    ):
+        pipeline.recover_interrupted_runs()
+
+    interrupt.assert_not_called()
+    if candidates:
+        retry.assert_called_once_with(1.0)
+    else:
+        retry.assert_not_called()
 
 
 def test_interrupted_process_releases_its_run_and_unpublished_render(client):

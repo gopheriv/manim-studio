@@ -153,7 +153,7 @@ test('navigates from a real Manim traceback to the block and its generated Pytho
   await page.getByRole('button', { name: 'Code', exact: true }).click();
   await page.getByRole('button', { name: 'Refresh code' }).click();
   await expect(page.getByText(`Selected block · line ${line}`)).toBeVisible();
-  await expect(page.locator('.view-line').filter({ hasText: /lambda\s*x.*1\s*\/\s*0/ })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Generated ManimCE Python source' }).locator('[aria-current="location"] code').filter({ hasText: /lambda\s*x.*1\s*\/\s*0/ })).toBeVisible();
 });
 
 test('selects the responsible block from an actual native preview failure', async ({ page }) => {

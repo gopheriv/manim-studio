@@ -1,0 +1,73 @@
+"""Modular scene compilation package (IR models, analysis, emitters, and source generation)."""
+from __future__ import annotations
+
+from ..ir import SceneRequirements, compute_scene_requirements
+from .analysis import _animation_tree, _initially_visible, _lower_scene, _topological_nodes, follow_anchors, lower_scene
+from .compiler import _generate_code, compile_analysis, compile_graph, compile_ir
+from .emitters import (
+    _analytic_path_position,
+    _animation_expression,
+    _camera_parameters,
+    _needs_timed_group,
+    _object_expression,
+    _projectile_flight_time,
+    _sequence_step,
+    _timed_branch,
+)
+from .ir_models import (
+    ANCHOR_CAPABILITIES,
+    EASING_RATE_FUNCTIONS,
+    INTRODUCER_KINDS,
+    MOVE_KINDS,
+    TARGET_KINDS,
+    AnimationIR,
+    ObjectIR,
+    SceneIR,
+    _color,
+    _expr_to_numpy,
+    _expr_to_tracker,
+    _input_id,
+    _num,
+    _var,
+    _vector,
+    anchor_ports,
+)
+
+__all__ = [
+    "ANCHOR_CAPABILITIES",
+    "EASING_RATE_FUNCTIONS",
+    "INTRODUCER_KINDS",
+    "MOVE_KINDS",
+    "TARGET_KINDS",
+    "AnimationIR",
+    "ObjectIR",
+    "SceneIR",
+    "SceneRequirements",
+    "_analytic_path_position",
+    "_animation_expression",
+    "_animation_tree",
+    "_camera_parameters",
+    "_color",
+    "_expr_to_numpy",
+    "_expr_to_tracker",
+    "_generate_code",
+    "_initially_visible",
+    "_input_id",
+    "_lower_scene",
+    "_needs_timed_group",
+    "_num",
+    "_object_expression",
+    "_projectile_flight_time",
+    "_sequence_step",
+    "_timed_branch",
+    "_topological_nodes",
+    "_var",
+    "_vector",
+    "anchor_ports",
+    "compile_analysis",
+    "compile_graph",
+    "compile_ir",
+    "compute_scene_requirements",
+    "follow_anchors",
+    "lower_scene",
+]

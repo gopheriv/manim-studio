@@ -1,12 +1,11 @@
 """Projects, scenes and project assets."""
 from __future__ import annotations
 
-import mimetypes
-import os
 import tempfile
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -14,27 +13,47 @@ from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
+from ..account_context import account_id
+from ..account_quotas import ensure_storage_space
 from ..api_support import asset_location_is_owned, parse_asset_id, parse_project_id, parse_scene_id, readable_size
+from ..db import session_scope
 from ..graph_patches import PatchConflict
 from ..schemas import (
     CreateSceneRequest,
     ProjectAsset,
     ProjectDocument,
+    ProjectSummary,
     SceneDocument,
 )
-from ..storage import delete_project, edit_project_assets, get_project, list_projects, save_project
+from ..services.assets import (
+    max_asset_bytes as _max_asset_bytes,
+)
+from ..services.assets import (
+    normalize_media_type as _normalize_media_type,
+)
+from ..services.assets import (
+    remove_project_files,
+)
+from ..services.assets import (
+    require_canonical_uuid as _require_canonical_uuid,
+)
+from ..services.assets import (
+    validate_project_ids as _validate_project_ids,
+)
+from ..storage import delete_project, edit_project_assets, get_project, list_project_summaries, list_projects, project_exists, save_project
 
 router = APIRouter()
 
 
-@router.get("/api/projects", response_model=list[ProjectDocument])
-def projects() -> list[ProjectDocument]:
-    return list_projects()
+@router.get("/api/projects", response_model=list[ProjectSummary] | list[ProjectDocument])
+def projects(summary: bool = False) -> list[ProjectSummary] | list[ProjectDocument]:
+    return list_project_summaries() if summary else list_projects()
 
 
 @router.post("/api/projects", response_model=ProjectDocument, status_code=status.HTTP_201_CREATED)
 def create_project(project: ProjectDocument) -> ProjectDocument:
-    if get_project(project.id) is not None:
+    _validate_project_ids(project)
+    if project_exists(project.id):
         raise HTTPException(status_code=409, detail="A project with this ID already exists")
     try:
         return save_project(project.model_copy(update={"assets": []}))
@@ -53,13 +72,14 @@ def read_project(project_id: str) -> ProjectDocument:
 @router.put("/api/projects/{project_id}", response_model=ProjectDocument)
 def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument:
     canonical_id = parse_project_id(project_id)
+    _validate_project_ids(project)
     if project.id != canonical_id:
         raise HTTPException(status_code=409, detail="Project ID in the body must match the URL")
     existing = get_project(canonical_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Project not found")
     project_data = project.model_dump(by_alias=True)
-    for field_name in ("scenes", "active_scene_id", "source_version"):
+    for field_name in ("scenes", "active_scene_id", "source_version", "audio_tracks"):
         if field_name not in project.model_fields_set:
             project_data[ProjectDocument.model_fields[field_name].alias or field_name] = getattr(existing, field_name)
     updated = ProjectDocument.model_validate({
@@ -68,15 +88,6 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
         "updatedAt": datetime.now(UTC),
     })
     return save_project(updated)
-
-
-def remove_project_files(project_id: str):
-    """Delete a project's uploaded files from the artifact store, only those stored under this project."""
-    def remove_assets(project: ProjectDocument) -> None:
-        for asset in project.assets:
-            if asset_location_is_owned(asset.location, project_id, asset.id):
-                api_support.render_manager.artifact_store.delete(asset.location)
-    return remove_assets
 
 
 @router.delete("/api/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -114,6 +125,7 @@ def create_project_scene(project_id: str, request: CreateSceneRequest) -> SceneD
     project.active_scene_id = scene.id
     project.graph = scene.graph
     project.timeline = scene.timeline
+    project.audio_tracks = scene.audio_tracks
     project.scene = scene.renderer_config
     project.updated_at = now
     save_project(project)
@@ -138,6 +150,7 @@ def update_project_scene(project_id: str, scene_id: str, scene: SceneDocument) -
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     canonical_scene_id = parse_scene_id(scene_id)
+    _require_canonical_uuid(scene.id, "Scene ID")
     if scene.id != canonical_scene_id:
         raise HTTPException(status_code=409, detail="Scene ID in the body must match the URL")
     index = next((index for index, item in enumerate(project.scenes) if item.id == canonical_scene_id), None)
@@ -148,6 +161,7 @@ def update_project_scene(project_id: str, scene_id: str, scene: SceneDocument) -
     if project.active_scene_id == canonical_scene_id:
         project.graph = updated.graph
         project.timeline = updated.timeline
+        project.audio_tracks = updated.audio_tracks
         project.scene = updated.renderer_config
     project.updated_at = updated.updated_at
     save_project(project)
@@ -171,6 +185,7 @@ def delete_project_scene(project_id: str, scene_id: str) -> Response:
         project.active_scene_id = active.id
         project.graph = active.graph
         project.timeline = active.timeline
+        project.audio_tracks = active.audio_tracks
         project.scene = active.renderer_config
     project.updated_at = datetime.now(UTC)
     save_project(project)
@@ -186,21 +201,24 @@ def project_assets(project_id: str) -> list[ProjectAsset]:
 
 
 @router.post("/api/projects/{project_id}/assets", response_model=ProjectAsset, status_code=status.HTTP_201_CREATED)
-def upload_project_asset(project_id: str, file: UploadFile = File(...)) -> ProjectAsset:
+def upload_project_asset(project_id: str, file: Annotated[UploadFile, File()]) -> ProjectAsset:
     project = get_project(parse_project_id(project_id))
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    filename = (file.filename or "asset").replace("\\", "/").rsplit("/", 1)[-1].strip()
-    if filename in {"", ".", ".."}:
-        raise HTTPException(status_code=422, detail="Uploaded asset needs a valid filename")
-    filename = filename[:160]
-    media_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    max_bytes = int(os.environ.get("MANIM_STUDIO_MAX_ASSET_BYTES", str(100 * 1024 * 1024)))
     temporary_path: Path | None = None
     asset_id = str(uuid4())
     location: str | None = None
     store = api_support.render_manager.artifact_store
     try:
+        if owner := account_id.get():
+            with session_scope() as session:
+                ensure_storage_space(session, owner, 1)
+        filename = (file.filename or "asset").replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if filename in {"", ".", ".."}:
+            raise HTTPException(status_code=422, detail="Uploaded asset needs a valid filename")
+        filename = filename[:160]
+        media_type = _normalize_media_type(file.content_type, filename)
+        max_bytes = _max_asset_bytes()
         with tempfile.NamedTemporaryFile(prefix="manim-studio-asset-", suffix=Path(filename).suffix, delete=False) as temporary:
             temporary_path = Path(temporary.name)
             size_bytes = 0

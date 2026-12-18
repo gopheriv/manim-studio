@@ -5,7 +5,6 @@ import base64
 import hashlib
 import io
 import json
-import os
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -18,6 +17,7 @@ from sqlalchemy import update
 
 from ..ai import CodexCliProvider, OllamaProvider, OpenAIResponsesProvider, ProviderUnavailable
 from ..artifact_storage import ArtifactStore
+from ..config import get_settings
 from ..db import session_scope
 from ..models import RenderJobRecord
 from ..render_identity import ArtifactManifest
@@ -104,9 +104,10 @@ class VisionArtifactUnavailable(RuntimeError):
 def vision_settings() -> tuple[VisionProviderName, str] | None:
     from ..account_context import hosted_mode
 
-    model = os.environ.get("MANIM_STUDIO_VISION_MODEL", "").strip()
-    provider = os.environ.get("MANIM_STUDIO_VISION_PROVIDER", "openai").strip().lower()
-    if model and provider == "openai" and os.environ.get("OPENAI_API_KEY", "").strip():
+    ai_cfg = get_settings().ai
+    model = ai_cfg.vision_model
+    provider = ai_cfg.vision_provider
+    if model and provider == "openai" and ai_cfg.openai_api_key:
         return "openai", model
     if model and provider == "ollama" and not hosted_mode():
         return "ollama", model

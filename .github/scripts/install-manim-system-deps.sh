@@ -9,7 +9,7 @@ set -euo pipefail
 packages=(
   build-essential python3-dev libcairo2-dev libpango1.0-dev pkg-config ffmpeg
   texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science
-  dvisvgm dvipng ghostscript cm-super
+  tipa dvisvgm dvipng ghostscript cm-super fonts-dejavu-core fontconfig
 )
 apt_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=60)
 attempts=${APT_ATTEMPTS:-3}
@@ -17,6 +17,7 @@ pause=${APT_RETRY_PAUSE_SECONDS:-60}
 
 for ((attempt = 1; attempt <= attempts; attempt++)); do
   if sudo apt-get "${apt_options[@]}" update && sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"; then
+    sudo fc-cache -f
     exit 0
   fi
   if ((attempt < attempts)); then

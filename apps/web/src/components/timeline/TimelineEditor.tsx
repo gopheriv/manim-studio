@@ -1,74 +1,269 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Clock3, Plus, X } from 'lucide-react';
+import { useCallback, useId, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  Pause,
+  Play,
+  Repeat,
+  X,
+} from 'lucide-react';
+import { PlayheadPosition, TimelinePlayhead } from './TimelinePlayhead';
+import { TimelineRows } from './TimelineRows';
+import { usePlayheadTime } from '../../hooks/usePlayheadTime';
+import type { StudioTransportControls } from '../../hooks/useStudioTransport';
 import { getTimelineView, playheadPercent, timelinePercent } from '../../timeline';
-import type { StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from '../../types';
-import { animationGroupOwners, isTimelineAnimation } from '../../connectionValidation';
+import type { AudioClip, StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from '../../types';
 
-export function TimelineEditor({ nodes, edges, events, issue, selectedNodeId, playheadTime, onPlayheadChange, onChange, onSelect, onDelete }: { nodes: StudioNode[]; edges: StudioEdge[]; events: TimelineEvent[]; issue?: ValidationIssue; selectedNodeId: string | null; playheadTime: number; onPlayheadChange: (time: number) => void; onChange: (events: TimelineEvent[]) => void; onSelect: (id: string | null) => void; onDelete: (id: string) => void }) {
-  const totalDuration = Math.max(4, ...events.map((event) => event.start + event.duration));
+const EMPTY_AUDIO_TRACKS: AudioClip[] = [];
+
+export function TimelineEditor({
+  nodes,
+  edges,
+  events,
+  audioTracks = EMPTY_AUDIO_TRACKS,
+  issue,
+  selectedNodeId,
+  transport,
+  onChange,
+  onUpdateAudioClip,
+  onSelect,
+  onDelete,
+  onOpenAudio,
+}: {
+  nodes: StudioNode[];
+  edges: StudioEdge[];
+  events: TimelineEvent[];
+  audioTracks?: AudioClip[];
+  issue?: ValidationIssue;
+  selectedNodeId: string | null;
+  transport: StudioTransportControls;
+  onChange: (events: TimelineEvent[]) => void;
+  onUpdateAudioClip?: (clipId: string, patch: Partial<AudioClip>) => void;
+  onSelect: (id: string | null) => void;
+  onDelete: (id: string) => void;
+  onOpenAudio?: () => void;
+}) {
+  const playheadTime = usePlayheadTime(transport.clock);
+  const totalDuration = useMemo(() => {
+    let end = 4;
+    for (const event of events) end = Math.max(end, event.start + event.duration);
+    for (const clip of audioTracks) end = Math.max(end, clip.start + clip.duration);
+    return end;
+  }, [events, audioTracks]);
   const [zoomFactor, setZoomFactor] = useState(1);
-  const diagnosticControl = useRef<HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>(null);
-  const setDiagnosticControl = useCallback((element: HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null) => {
-    diagnosticControl.current = element;
-  }, []);
   const diagnosticId = useId();
-  useEffect(() => {
-    if (!issue) return;
-    const control = diagnosticControl.current;
-    control?.scrollIntoView({ block: 'nearest' });
-    control?.focus({ preventScroll: true });
-  }, [issue]);
+
   const { duration, visibleDuration, viewStart } = getTimelineView(totalDuration, zoomFactor, playheadTime);
   const playheadPosition = playheadPercent(playheadTime, viewStart, visibleDuration);
   const firstTick = Math.ceil(viewStart);
   const ticks = Array.from({ length: Math.floor(viewStart + visibleDuration) - firstTick + 1 }, (_, index) => firstTick + index);
-  const eventByNodeId = useMemo(() => {
-    const index = new Map<string, TimelineEvent>();
-    for (const event of events) {
-      if (!index.has(event.nodeId)) index.set(event.nodeId, event);
-    }
-    return index;
-  }, [events]);
-  const owners = animationGroupOwners(nodes, edges);
-  const animationNodes = nodes.filter((node) => !owners.has(node.id) && isTimelineAnimation(node.data));
-  return <div className="timeline-editor">
-    {issue && <div className="timeline-diagnostic" id={diagnosticId}>
-      <AlertCircle size={12} aria-hidden="true" />
-      <span>{issue.message}{issue.start != null && issue.end != null && ` (${issue.start}–${issue.end}s)`}{issue.resolution && ` ${issue.resolution}`}</span>
-    </div>}
-    <div className="timeline-ruler"><span className="timeline-row-label">TRACK</span><div className="ruler-track">{ticks.map((tick) => <span key={tick} style={{ left: `${timelinePercent(tick, viewStart, visibleDuration)}%` }}>{tick}<i /></span>)}<i className="timeline-playhead" style={{ left: `${playheadPosition}%` }} /></div></div>
-    <div className="timeline-rows">
-      {animationNodes.length ? animationNodes.map((node) => {
-        const event = eventByNodeId.get(node.id);
-        const primary = Boolean(issue && (issue.eventId ? event?.id === issue.eventId : node.id === issue.nodeId));
-        const affected = primary || Boolean(event && issue?.relatedEventId === event.id);
-        const describeIssue = affected ? diagnosticId : undefined;
-        const focusEasing = issue?.code === 'timeline.physics_easing';
-        const usesAnalyticProjectile = node.data.kind === 'move_along_path' && edges.some((edge) =>
-          edge.target === node.id && edge.targetHandle === 'path'
-          && nodes.some((source) => source.id === edge.source && source.data.componentId === 'physics.projectile_path'));
-        return <div className={`timeline-row ${selectedNodeId === node.id ? 'row-selected' : ''} ${affected ? 'row-diagnostic' : ''}`} key={node.id}>
-          <button className="timeline-row-label" onClick={() => onSelect(node.id)}><span className="timeline-track-dot" />{node.data.name}</button>
-          <div className="timeline-track">
-            <i className="timeline-playhead" style={{ left: `${playheadPosition}%` }} />
-            {event && <button className={`timeline-clip ${node.data.kind === 'wait' ? 'clip-wait' : ''}`} style={{ left: `${timelinePercent(event.start, viewStart, visibleDuration)}%`, width: `${Math.max(1.4, (event.duration / visibleDuration) * 100)}%` }} onClick={() => onSelect(node.id)} title={`${node.data.name}: ${event.start}s–${event.start + event.duration}s`}>
-              <span>{node.data.name}</span><small>{event.duration.toFixed(1)}s</small>
-            </button>}
-            {!event && <button className="add-event-inline" ref={primary ? setDiagnosticControl : undefined} aria-describedby={describeIssue} onClick={() => onChange([...events, { id: crypto.randomUUID(), nodeId: node.id, start: events.reduce((end, item) => Math.max(end, item.start + item.duration), 0), duration: 1, easing: 'linear' }])}><Plus size={12} /> Add event</button>}
+  const seekTo = useCallback((nextTime: number) => {
+    const clamped = Math.min(duration, Math.max(0, nextTime));
+    transport.seek(clamped);
+  }, [duration, transport]);
+
+  const seekFromRuler = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    if ((event.target as Element | null)?.closest('.timeline-marker')) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!(rect.width > 0)) return;
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    seekTo(Math.round((viewStart + ratio * visibleDuration) * 100) / 100);
+  };
+
+  const loop = transport.state.loop;
+  const hasLoopBounds = Boolean(loop && loop.out - loop.in > 1e-6);
+  const markers = transport.state.markers;
+
+  return (
+    <div className="timeline-editor">
+      <PlayheadPosition.Provider value={playheadPosition}>
+        {issue && (
+          <div className="timeline-diagnostic" id={diagnosticId}>
+            <AlertCircle size={12} aria-hidden="true" />
+            <span>
+              {issue.message}
+              {issue.start != null && issue.end != null && ` (${issue.start}–${issue.end}s)`}
+              {issue.resolution && ` ${issue.resolution}`}
+            </span>
           </div>
-          {event && <div className="timeline-edit">
-            <label>Start <input ref={primary && !focusEasing ? setDiagnosticControl : undefined} aria-describedby={describeIssue} aria-label={`${node.data.name} start`} type="number" min="0" step="0.1" value={event.start} onChange={(change) => onChange(events.map((entry) => entry.id === event.id ? { ...entry, start: Math.max(0, Number(change.target.value)) } : entry))} /></label>
-            <label>Dur <input aria-label={`${node.data.name} duration`} type="number" min="0.1" step="0.1" value={event.duration} onChange={(change) => onChange(events.map((entry) => entry.id === event.id ? { ...entry, duration: Math.max(0.1, Number(change.target.value)) } : entry))} /></label>
-            <label>Ease <select ref={primary && focusEasing ? setDiagnosticControl : undefined} aria-describedby={focusEasing ? describeIssue : undefined} aria-label={`${node.data.name} easing`} title={usesAnalyticProjectile ? 'Projectile motion requires linear easing; choose Linear to restore a valid schedule.' : 'Animation easing'} value={event.easing ?? 'linear'} onChange={(change) => onChange(events.map((entry) => entry.id === event.id ? { ...entry, easing: change.target.value as NonNullable<TimelineEvent['easing']> } : entry))}>
-              {usesAnalyticProjectile && event.easing && event.easing !== 'linear' && <option value={event.easing} disabled>{event.easing.replaceAll('_', ' ')}</option>}
-              <option value="linear">Linear</option>
-              {!usesAnalyticProjectile && <><option value="smooth">Smooth</option><option value="ease_in_sine">Ease in</option><option value="ease_out_sine">Ease out</option><option value="ease_in_out_sine">Ease in/out</option></>}
-            </select></label>
-            <button className="icon-button tiny-button" title="Remove event" onClick={() => onDelete(event.id)}><X size={12} /></button>
-          </div>}
-        </div>;
-      }) : <div className="timeline-empty"><Clock3 size={15} /> Add an animation block to create your first timeline track.</div>}
+        )}
+
+        <div className="timeline-ruler">
+          <span className="timeline-row-label">TRACK</span>
+          <div className="ruler-track" onPointerDown={seekFromRuler}>
+            {hasLoopBounds && loop && (
+              <div
+                className={`timeline-loop-region ${loop.enabled ? 'enabled' : ''}`}
+                style={{
+                  left: `${Math.max(0, timelinePercent(loop.in, viewStart, visibleDuration))}%`,
+                  width: `${Math.max(0.5, ((Math.min(viewStart + visibleDuration, loop.out) - Math.max(viewStart, loop.in)) / visibleDuration) * 100)}%`,
+                }}
+                title={`Loop ${loop.in.toFixed(2)}s–${loop.out.toFixed(2)}s${loop.enabled ? '' : ' (disabled)'}`}
+              />
+            )}
+            {ticks.map((tick) => (
+              <span key={tick} style={{ left: `${timelinePercent(tick, viewStart, visibleDuration)}%` }}>
+                {tick}<i />
+              </span>
+            ))}
+            {markers.map((marker) => (
+              <button
+                key={marker.id}
+                type="button"
+                className="timeline-marker"
+                style={{ left: `${timelinePercent(marker.time, viewStart, visibleDuration)}%` }}
+                aria-label={`Jump to ${marker.label} at ${marker.time.toFixed(2)}s`}
+                title={`${marker.label} · ${marker.time.toFixed(2)}s (click to seek, right-click to remove)`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  seekTo(marker.time);
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  transport.removeMarker(marker.id);
+                }}
+              />
+            ))}
+            <TimelinePlayhead />
+          </div>
+        </div>
+
+        <TimelineRows
+          nodes={nodes} edges={edges} events={events} audioTracks={audioTracks} issue={issue}
+          selectedNodeId={selectedNodeId} viewStart={viewStart} visibleDuration={visibleDuration} diagnosticId={diagnosticId}
+          onChange={onChange} onUpdateAudioClip={onUpdateAudioClip} onSelect={onSelect} onDelete={onDelete} onOpenAudio={onOpenAudio}
+        />
+      </PlayheadPosition.Provider>
+
+      <div className="timeline-foot">
+        <div className="timeline-transport" role="group" aria-label="Playback transport">
+          <button
+            type="button"
+            className="transport-btn"
+            aria-label="Step back one frame"
+            title="Step back 1 frame (← · Shift+← for 10)"
+            onClick={() => transport.stepFrames(-1)}
+          >
+            <ChevronLeft size={12} />
+          </button>
+          <button
+            type="button"
+            className={`transport-btn transport-play${transport.state.playing ? ' active' : ''}`}
+            aria-label={transport.state.playing ? 'Pause playback' : 'Play timeline'}
+            title={transport.state.playing ? 'Pause (Space)' : 'Play (Space)'}
+            onClick={transport.toggle}
+          >
+            {transport.state.playing ? <Pause size={11} /> : <Play size={11} />}
+          </button>
+          <button
+            type="button"
+            className="transport-btn"
+            aria-label="Step forward one frame"
+            title="Step forward 1 frame (→ · Shift+→ for 10)"
+            onClick={() => transport.stepFrames(1)}
+          >
+            <ChevronRight size={12} />
+          </button>
+          <span className="transport-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`transport-btn${hasLoopBounds ? ' has-bound' : ''}`}
+            aria-label="Set loop in"
+            title="Set loop in at playhead (I)"
+            onClick={() => transport.setLoopIn()}
+          >
+            I
+          </button>
+          <button
+            type="button"
+            className={`transport-btn${loop?.enabled ? ' active' : ''}`}
+            aria-label="Toggle loop"
+            aria-pressed={Boolean(loop?.enabled)}
+            title={hasLoopBounds && loop
+              ? `Loop ${loop.in.toFixed(1)}s–${loop.out.toFixed(1)}s (click to toggle)`
+              : 'Loop playback'}
+            onClick={() => transport.setLoopEnabled(!loop?.enabled)}
+          >
+            <Repeat size={11} />
+          </button>
+          <button
+            type="button"
+            className={`transport-btn${hasLoopBounds ? ' has-bound' : ''}`}
+            aria-label="Set loop out"
+            title="Set loop out at playhead (O)"
+            onClick={() => transport.setLoopOut()}
+          >
+            O
+          </button>
+          {hasLoopBounds && (
+            <button
+              type="button"
+              className="transport-btn"
+              aria-label="Clear loop"
+              title="Clear loop region"
+              onClick={transport.clearLoop}
+            >
+              <X size={10} />
+            </button>
+          )}
+          <span className="transport-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="transport-btn"
+            aria-label="Add narration marker"
+            title="Add marker at playhead (M)"
+            onClick={() => transport.addMarker()}
+          >
+            <Flag size={11} />
+          </button>
+          <select
+            className="transport-rate"
+            aria-label="Playback rate"
+            value={String(transport.state.playbackRate)}
+            onChange={(event) => transport.setPlaybackRate(Number(event.target.value))}
+          >
+            <option value="0.5">0.5×</option>
+            <option value="1">1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+        <span>
+          {events.length} event{events.length === 1 ? '' : 's'}
+          {audioTracks.length > 0 ? ` · ${audioTracks.length} audio` : ''}
+          {markers.length > 0 ? ` · ${markers.length} marker${markers.length === 1 ? '' : 's'}` : ''}
+          {' · '}0–{duration.toFixed(1)}s
+        </span>
+        <label className="timeline-playhead-control">
+          <span>{playheadTime.toFixed(2)}s</span>
+          <input
+            aria-label="Timeline playhead"
+            type="range"
+            min="0"
+            max={duration}
+            step="0.01"
+            value={Math.min(playheadTime, duration)}
+            onChange={(event) => seekTo(Number(event.target.value))}
+          />
+        </label>
+        <label className="timeline-zoom-control">
+          <span>Zoom</span>
+          <input
+            aria-label="Timeline zoom"
+            type="range"
+            min="1"
+            max="4"
+            step="0.25"
+            value={zoomFactor}
+            onChange={(event) => setZoomFactor(Number(event.target.value))}
+          />
+        </label>
+        <button onClick={() => { seekTo(0); onSelect(null); }}>RESET</button>
+      </div>
     </div>
-    <div className="timeline-foot"><span>{events.length} event{events.length === 1 ? '' : 's'} · 0–{duration.toFixed(1)}s</span><label className="timeline-playhead-control"><span>{playheadTime.toFixed(2)}s</span><input aria-label="Timeline playhead" type="range" min="0" max={duration} step="0.01" value={Math.min(playheadTime, duration)} onChange={(event) => onPlayheadChange(Number(event.target.value))} /></label><label className="timeline-zoom-control"><span>Zoom</span><input aria-label="Timeline zoom" type="range" min="1" max="4" step="0.25" value={zoomFactor} onChange={(event) => setZoomFactor(Number(event.target.value))} /></label><button onClick={() => { onPlayheadChange(0); onSelect(null); }}>RESET</button></div>
-  </div>;
+  );
 }

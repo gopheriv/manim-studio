@@ -5,7 +5,6 @@ import importlib
 import importlib.metadata
 import inspect
 import json
-import os
 import re
 import sys
 from datetime import UTC, datetime
@@ -13,6 +12,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from ..config import get_settings
 from ..registry import COMPONENTS
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
@@ -79,12 +79,13 @@ def load_installed_api_records(
     """
     target_components = components if components is not None else COMPONENTS
     if manim_module is None:
-        cache = os.environ.get("MANIM_STUDIO_API_DOCS_CACHE", "").strip()
+        settings = get_settings()
+        cache = settings.retrieval.api_docs_cache
         if cache:
             cached = _read_cache(Path(cache), version or _installed_version(), target_components)
             if cached is not None:
                 return cached
-        if os.environ.get("MANIM_STUDIO_RENDER_QUEUE", "").strip().lower() == "remote":
+        if settings.render.queue_mode == "remote":
             return []
         try:
             manim_module = importlib.import_module("manim")
@@ -165,7 +166,7 @@ def write_cache(path: Path) -> int:
     payload = {"manimVersion": version, "components": _components_fingerprint(COMPONENTS), "records": records}
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    os.replace(temporary, path)
+    temporary.replace(path)
     return len(records)
 
 

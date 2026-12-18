@@ -1,23 +1,23 @@
 import { memo } from 'react';
 import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react';
 import { Code2 } from 'lucide-react';
-import { useStudio } from '../../store';
+import { getComponentById, useStudio } from '../../store';
 import type { PortDefinition, StudioNode } from '../../types';
-import { accentClass, blockIcon } from '../../blockVisuals';
+import { accentClass } from '../../blockVisuals';
+import { BlockIcon } from '../BlockIcon';
 import { formatSummaryValue, parameterPresentation } from '../../parameterEditing';
 import { canLinkTo, pendingLinkFor } from '../../connectionSuggestions';
 
 const portTop = (index: number) => `${Math.max(42, 60 + index * 22)}px`;
 
 function StudioNodeView({ id, data, selected }: NodeProps<StudioNode>) {
-  const component = useStudio((state) => state.components.find((item) => item.id === data.componentId));
+  const component = useStudio((state) => getComponentById(state.components, data.componentId));
   // Joined strings keep these selectors stable between renders.
   const connected = useStudio((state) => state.edges.filter((edge) => edge.target === id).map((edge) => edge.targetHandle ?? '').join('|'));
   const issues = useStudio((state) => state.nodeIssues[id]);
   // While a wire is being dragged: which block and handle it started from (a string, so cards re-render only when it changes).
   const dragging = useConnection((connection) => connection.inProgress ? `${connection.fromHandle.type}|${connection.fromHandle.nodeId}|${connection.fromHandle.id ?? ''}` : '');
   const presentation = component?.presentation;
-  const Icon = blockIcon(presentation?.icon, data.category);
   const accent = accentClass(data.category);
   const connectedInputs = new Set(connected ? connected.split('|') : []);
   const [fromType, fromNodeId, fromHandleId] = dragging.split('|');
@@ -45,7 +45,7 @@ function StudioNodeView({ id, data, selected }: NodeProps<StudioNode>) {
           title={[port.label, shown?.typeLabel ?? port.type, shown?.accepts && `accepts ${shown.accepts}`, missing && 'required, not connected'].filter(Boolean).join(' · ')} />;
       })}
       <header className="node-title-row">
-        <span className={`node-icon ${accent}`}><Icon size={14} /></span>
+        <span className={`node-icon ${accent}`}><BlockIcon token={presentation?.icon} category={data.category} size={14} /></span>
         <span className="node-title">{data.name}</span>
         {data.proposalChange
           ? <span className="proposal-node-label">{data.proposalChange}</span>

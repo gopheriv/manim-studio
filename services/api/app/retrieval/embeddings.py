@@ -1,11 +1,14 @@
+"""OpenAI embedding provider using pooled HTTP transport and centralized settings."""
 from __future__ import annotations
 
 import json
 import math
-import os
 import urllib.error
 import urllib.request
 from typing import Protocol
+
+from .. import http_client
+from ..config import get_settings
 
 
 class EmbeddingError(RuntimeError):
@@ -23,17 +26,24 @@ class EmbeddingProvider(Protocol):
 class OpenAIEmbeddingProvider:
     """Small synchronous adapter for OpenAI's embeddings endpoint."""
 
-    def __init__(self, *, api_key: str | None = None, model: str | None = None,
-                 dimensions: int | None = None, base_url: str | None = None) -> None:
-        self.api_key = (api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")).strip()
-        self.model = model if model is not None else os.environ.get("MANIM_STUDIO_EMBEDDING_MODEL", "text-embedding-3-small").strip()
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        dimensions: int | None = None,
+        base_url: str | None = None,
+    ) -> None:
+        settings = get_settings()
+        self.api_key = (api_key if api_key is not None else settings.ai.openai_api_key).strip()
+        self.model = model if model is not None else settings.retrieval.embedding_model
         try:
-            self.dimensions = dimensions if dimensions is not None else int(os.environ.get("MANIM_STUDIO_EMBEDDING_DIMENSIONS", "1536"))
+            self.dimensions = (
+                dimensions if dimensions is not None else int(settings.retrieval.embedding_dimensions_raw)
+            )
         except ValueError as error:
             raise EmbeddingError("MANIM_STUDIO_EMBEDDING_DIMENSIONS must be a positive integer.") from error
-        self.base_url = (base_url or os.environ.get(
-            "MANIM_STUDIO_OPENAI_BASE_URL", "https://api.openai.com/v1"
-        )).rstrip("/")
+        self.base_url = (base_url or settings.ai.openai_base_url).rstrip("/")
         if not self.api_key:
             raise EmbeddingError("Set OPENAI_API_KEY to enable semantic component search.")
         if not self.model or self.dimensions < 1:
@@ -52,18 +62,18 @@ class OpenAIEmbeddingProvider:
                 "dimensions": self.dimensions,
                 "encoding_format": "float",
             }
-            request = urllib.request.Request(
-                f"{self.base_url}/embeddings",
-                data=json.dumps(request_body).encode("utf-8"),
-                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                method="POST",
-            )
             try:
-                with urllib.request.urlopen(request, timeout=45) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
-            except urllib.error.HTTPError as error:
-                raise EmbeddingError(f"Embedding provider returned HTTP {error.code}.") from error
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+                payload = http_client.request_json(
+                    "POST",
+                    f"{self.base_url}/embeddings",
+                    payload=request_body,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=45,
+                    urlopen_override=urllib.request.urlopen,
+                )
+            except http_client.HTTPStatusError as error:
+                raise EmbeddingError(f"Embedding provider returned HTTP {error.status}.") from error
+            except (http_client.HTTPTransportError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
                 raise EmbeddingError(f"Could not get embeddings from the configured provider: {error}") from error
 
             if not isinstance(payload, dict):
@@ -94,8 +104,9 @@ class OpenAIEmbeddingProvider:
 
 
 def configured_embedding_provider() -> EmbeddingProvider | None:
-    provider = os.environ.get("MANIM_STUDIO_EMBEDDING_PROVIDER", "openai").casefold()
-    if provider in {"", "none", "disabled"} or not os.environ.get("OPENAI_API_KEY", "").strip():
+    settings = get_settings()
+    provider = settings.retrieval.embedding_provider
+    if provider in {"", "none", "disabled"} or not settings.ai.openai_api_key:
         return None
     if provider != "openai":
         raise EmbeddingError(f"Unsupported embedding provider '{provider}'.")

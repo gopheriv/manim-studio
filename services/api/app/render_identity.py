@@ -17,12 +17,13 @@ import sys
 import time
 from datetime import datetime
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field
 
-from .resource_fingerprints import content_hash, resource_group
+from .resource_fingerprints import _resource_hash, _resource_stamp, content_hash, resource_group
 from .resource_fingerprints import resource_hashes as _hash_files  # noqa: F401  (re-exported for tests)
 from .schemas import StrictModel, preset_pixel_dimensions
 from .visual.contract import VisualReport
@@ -39,12 +40,27 @@ def source_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def compiler_version() -> str:
+def _scan_compiler_sources() -> str:
     root = Path(__file__).parent
     # Include subpackages (catalog compilers live in app/catalog) so any compiler change invalidates cached output.
     sources = {path.relative_to(root).as_posix(): source_digest(path)
                for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts}
     return "m2m.compiler.v1+" + canonical_hash(sources)
+
+
+@lru_cache(maxsize=1)
+def _process_compiler_version(_pid: int) -> str:
+    return _scan_compiler_sources()
+
+
+def compiler_version() -> str:
+    """A worker runs one deployed source tree. Reloading developers must see each edit."""
+    if "--reload" in sys.argv or any(
+        os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+        for name in ("MANIM_STUDIO_DEV_RELOAD", "UVICORN_RELOAD")
+    ):
+        return _scan_compiler_sources()
+    return _process_compiler_version(os.getpid())
 
 
 def renderer_environment() -> dict[str, str]:
@@ -79,10 +95,37 @@ def _run_tool(name: str, arguments: list[str], environment: dict[str, str]) -> s
     return result.stdout.strip()
 
 
-def capture_environment(code: str) -> RenderEnvironment:
+@lru_cache(maxsize=64)
+def _tool_version(executable: Path, stamp: tuple[int, ...], flag: str, environment: tuple[tuple[str, str], ...]) -> str:
+    # Resolve once to the exact binary being hashed, not a second (possibly changed) PATH lookup.
+    output = _run_tool(str(executable), [flag], dict(environment)).splitlines()
+    if not output:
+        raise OSError("The render executable did not report a version.")
+    if _resource_stamp(executable) != stamp:
+        raise OSError("A render executable changed while reporting its version.")
+    return output[0]
+
+
+def _tool_identity(name: str, flag: str, environment: dict[str, str]) -> tuple[str, str]:
+    found = shutil.which(name, path=environment.get("PATH"))
+    if not found:
+        raise FileNotFoundError(f"{name} is unavailable.")
+    # Preserve argv[0] for multi-call installations (e.g. latex -> pdftex). stat/hash follow
+    # the target, but invoking its canonical name could report a different tool/version.
+    executable = Path(found).absolute()
+    settings = tuple(sorted(environment.items()))
+    stamp = _resource_stamp(executable)
+    version = _tool_version(executable, stamp, flag, settings)
+    digest = _resource_hash(executable)
+    if _resource_stamp(executable) != stamp:
+        raise OSError("A render executable changed during dependency capture.")
+    return version, digest
+
+
+def capture_environment(code: str, *, renderer: str = "cairo") -> RenderEnvironment:
     environment = renderer_environment()
     findings: list[str] = []
-    dependencies = {"python": sys.version, "platform": platform.platform(), "renderer": "cairo"}
+    dependencies = {"python": sys.version, "platform": platform.platform(), "renderer": renderer}
     resources: dict[str, str] = {}
     for name in ("manim", "numpy", "scipy", "Pillow", "pycairo", "manimpango", "av", "sympy"):
         try:
@@ -91,9 +134,7 @@ def capture_environment(code: str) -> RenderEnvironment:
             dependencies[name] = "unavailable"
     for name in ("ffmpeg", "ffprobe"):
         try:
-            executable = Path(shutil.which(name, path=environment.get("PATH")) or "")
-            dependencies[name] = _run_tool(name, ["-version"], environment).splitlines()[0]
-            resources[name] = content_hash(executable)
+            dependencies[name], resources[name] = _tool_identity(name, "-version", environment)
         except (OSError, subprocess.SubprocessError) as error:
             findings.append(f"{name} could not be fingerprinted ({type(error).__name__}).")
 
@@ -186,8 +227,7 @@ def capture_environment(code: str) -> RenderEnvironment:
             resources["texFormats"] = resource_group(tuple(root / "miktex/data/le" for root in tex_roots),
                                                     suffixes=frozenset({".fmt", ".base"}))
             for name in ("latex", "dvisvgm"):
-                dependencies[name] = _run_tool(name, ["--version"], environment).splitlines()[0]
-                resources[name] = content_hash(Path(shutil.which(name, path=environment.get("PATH")) or ""))
+                dependencies[name], resources[name] = _tool_identity(name, "--version", environment)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             findings.append(f"TeX dependencies could not be fingerprinted ({type(error).__name__}).")
 
@@ -209,11 +249,23 @@ class RenderIdentity(StrictModel):
         return canonical_hash(self.model_dump(mode="json", by_alias=True))
 
 
-def render_identity(code: str, *, ir_digest: str | None = None,
-                    profile: dict[str, Any] | None = None, compiler: str | None = None) -> RenderIdentity:
-    return RenderIdentity(irDigest=ir_digest, sourceHash=hashlib.sha256(code.encode("utf-8")).hexdigest(),
-                          compilerVersion=compiler or compiler_version(), renderProfile=profile or {},
-                          environment=capture_environment(code))
+def render_identity(
+    code: str,
+    *,
+    ir_digest: str | None = None,
+    profile: dict[str, Any] | None = None,
+    compiler: str | None = None,
+    renderer: str = "cairo",
+    asset_hashes: dict[str, str] | None = None,
+) -> RenderIdentity:
+    return RenderIdentity(
+        irDigest=ir_digest,
+        sourceHash=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        compilerVersion=compiler or compiler_version(),
+        renderProfile=profile or {},
+        assetHashes=asset_hashes or {},
+        environment=capture_environment(code, renderer=renderer),
+    )
 
 
 class VideoVerification(StrictModel):

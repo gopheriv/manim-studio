@@ -22,6 +22,8 @@ services:
       MANIM_STUDIO_DB_APP_PASSWORD: ${MANIM_STUDIO_DB_APP_PASSWORD:?Set a renderer-specific password for the manim_app role}
   api:
     restart: unless-stopped
+    # Do not expose host.docker.internal on the isolated renderer machine.
+    extra_hosts: !reset []
     ports: !override
       # Only the tailnet address: never 0.0.0.0, never a public interface.
       - "${MANIM_STUDIO_RENDERER_BIND:?Set this machine's Tailscale IPv4 address (tailscale ip -4)}:${MANIM_STUDIO_RENDERER_PORT:-8000}:8000"

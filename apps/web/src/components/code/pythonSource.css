@@ -1,0 +1,75 @@
+.python-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #101720;
+  color: #c4d0d9;
+  font: 12px/20px var(--mono, Consolas, monospace);
+}
+
+.python-tools, .python-tools nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.python-tools {
+  justify-content: flex-end;
+  padding: 2px 8px;
+  border-bottom: 1px solid #273442;
+  color: #a9b7c5;
+  font-size: 10px;
+}
+
+.python-tools nav { margin-right: auto; }
+.python-tools button {
+  color: #c4d0d9;
+  background: transparent;
+  border: 1px solid #405264;
+  border-radius: 3px;
+  font: inherit;
+  cursor: pointer;
+}
+.python-tools button:disabled { opacity: .45; cursor: default; }
+
+.python-source {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0 10px;
+  overscroll-behavior: contain;
+  tab-size: 4;
+}
+.python-source:focus-visible { outline: 1px solid #63d6c7; outline-offset: -1px; }
+
+.python-lines { margin: 0; padding: 0; list-style: none; }
+.python-lines li {
+  display: flex;
+  min-height: 20px;
+  padding: 0 8px 0 0;
+  border-left: 2px solid transparent;
+}
+.python-lines li[aria-current="location"] { background: #1c3040; border-left-color: #63d6c7; }
+.python-lines code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.python-number {
+  flex: none;
+  min-width: 5ch;
+  margin-right: 2ch;
+  color: #94a5b5;
+  text-align: right;
+  user-select: none;
+}
+.python-number::before { content: attr(data-number); }
+.python-token-keyword { color: #d7a7ed; }
+.python-token-builtin { color: #9bd6df; }
+.python-token-number { color: #edc795; }
+.python-token-string { color: #a9d7af; }
+.python-token-comment { color: #95a5b5; }

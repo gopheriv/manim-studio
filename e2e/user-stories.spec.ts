@@ -50,14 +50,14 @@ async function clickEmptyCanvas(page: Page) {
 
 test('F01 F05 F06 F02 F07 F08 F09 F15: starter, rename, save, reload, new, open, recover and delete', async ({ page }) => {
   // F01: an empty library opens the starter scene as an unsaved draft.
-  await page.route('**/api/projects', (route) => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue());
+  await page.route('**/api/projects?summary=true', (route) => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue());
   await page.goto('/');
   await expect.soft(page.getByLabel('Project name')).toHaveValue('Circle transformation');
   await expect.soft(saveState(page)).toHaveText('Not saved');
   await expect.soft(nodes(page)).toHaveCount(3);
   await dockTab(page, 'Timeline').click();
   await expect.soft(page.getByLabel(/ start$/)).toHaveCount(2);
-  await page.unroute('**/api/projects');
+  await page.unroute('**/api/projects?summary=true');
 
   // F05, F06: name it and save with Ctrl+S while typing in the name field.
   const name = unique('Story project');
@@ -500,6 +500,24 @@ test('F47 F48 F49 F50 F51: compile, issues, source line, export and stale code',
   await expect.soft(page.locator('.code-panel')).toContainText('GENERATED PYTHON');
   await node(page, 'Circle').click();
   await expect.soft(page.locator('.code-gutter')).toContainText(/Selected block · line \d+/);
+  const source = page.getByRole('region', { name: 'Generated ManimCE Python source' });
+  const selected = source.locator('[aria-current="location"] code');
+  const selectedText = await selected.evaluate((line) => {
+    const region = line.closest<HTMLElement>('[role="region"]')!;
+    region.focus();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(line);
+    region.addEventListener('copy', (event) => {
+      event.preventDefault(); // Observe native Ctrl+C without overwriting the OS clipboard.
+      region.dataset.e2eSourceCopy = selection.toString();
+    }, { once: true });
+    return line.textContent!;
+  });
+  await page.keyboard.press('Control+c');
+  await expect(source).toHaveAttribute('data-e2e-source-copy', selectedText);
+  // Editing and transport keys while reading source must not act on the canvas.
+  await source.dispatchEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true });
+  await expect(nodes(page)).toHaveCount(3);
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export Python' }).click()]);
   expect.soft(download.suggestedFilename()).toBe('compile-story.py');
   // F51

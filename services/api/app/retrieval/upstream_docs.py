@@ -467,7 +467,7 @@ def save_upstream_docs_cache(result: UpstreamDocsLoadResult) -> Path:
     }
     temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     temp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp_path, path)
+    temp_path.replace(path)
     return path
 
 

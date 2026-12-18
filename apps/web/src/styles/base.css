@@ -1,0 +1,366 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  min-width: 1050px;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+::selection {
+  background: #24645e;
+  color: white;
+}
+
+kbd {
+  color: #68788a;
+  font: 9px var(--mono);
+  background: #19232e;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.spin {
+  animation: spin 1.15s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 7px;
+  height: 31px;
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  transition: background .16s, border-color .16s, transform .16s;
+  white-space: nowrap;
+}
+
+.button:active {
+  transform: translateY(1px);
+}
+
+.button.compact {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+.button-quiet {
+  background: transparent;
+  color: #9ba8b7;
+  border-color: transparent;
+}
+
+.button-quiet:hover {
+  background: var(--surface-hover-alt);
+  color: #e6edf4;
+}
+
+.button-outline {
+  background: #131c26;
+  border-color: var(--border-strong);
+  color: #b6c2cf;
+}
+
+.button-outline:hover {
+  border-color: #4f6a77;
+  background: #1a2831;
+  color: white;
+}
+
+.button-save {
+  background: #1e897f;
+  border-color: #26958a;
+  color: #f0fffb;
+  box-shadow: 0 2px 10px #1b8a7e35;
+}
+
+.button-save:hover {
+  background: #27a194;
+}
+
+.button-compile {
+  background: #15242b;
+  border-color: #2c5556;
+  color: #92d9cf;
+}
+
+.button-compile:hover {
+  background: #1b3439;
+}
+
+.button-render {
+  background: #e4ad75;
+  border-color: #efbd87;
+  color: #241b14;
+  box-shadow: 0 2px 11px #d29b6438;
+}
+
+.button-render:hover {
+  background: #f0bc84;
+}
+
+/* The export quality stays on the Render button at every width, even where its text label is hidden. */
+.render-quality-tag {
+  padding: 1px 4px;
+  border: 1px solid #241b1440;
+  border-radius: var(--radius-sm);
+  background: #241b1414;
+  font: 600 8px var(--mono);
+  letter-spacing: .2px;
+}
+
+.icon-button {
+  width: 26px;
+  height: 26px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  color: #748394;
+  background: transparent;
+  border-radius: var(--radius-md);
+  padding: 0;
+}
+
+.icon-button:hover {
+  border-color: #2d3a48;
+  background: var(--surface-hover-alt);
+  color: #c4d0dc;
+}
+
+.stale-output-label {
+  color: #e6bd73;
+  border: 1px solid #705d37;
+  border-radius: 3px;
+  padding: 3px 5px;
+  font: 7px var(--mono);
+  letter-spacing: .35px;
+}
+
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border: 0;
+  background: transparent;
+  color: #7dcebf;
+  font-size: 9px;
+}
+
+.text-button:hover {
+  color: #b4f1e4;
+}
+
+.danger-text {
+  color: #dd8181;
+}
+
+.danger-text:hover {
+  color: #ffaaaa;
+}
+
+.toast {
+  position: absolute;
+  z-index: 20;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(640px, 70vw);
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px 0 12px;
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  border-radius: 7px;
+  box-shadow: 0 8px 30px #0008;
+  color: var(--success-text);
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.toast-error {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.toast span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-height: 72px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 6px 0;
+}
+
+.toast span svg {
+  flex: none;
+}
+
+.toast button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  pointer-events: auto;
+}
+
+.loading-screen {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  color: #8293a1;
+  background: radial-gradient(ellipse at 50% 35%, #14202a 0, var(--bg) 58%);
+  font-size: 12px;
+}
+
+.loading-screen .brand-mark {
+  margin-right: -4px;
+}
+
+.error-screen {
+  color: #f09a91;
+  flex-direction: column;
+  padding: 24px;
+  text-align: center;
+}
+
+.error-screen-message {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.error-screen-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.error-boundary-card {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 440px);
+  padding: 24px;
+  border: 1px solid #482a2c;
+  background: var(--panel);
+  border-radius: 10px;
+  box-shadow: 0 18px 50px #0008;
+}
+
+.error-boundary-card h1 {
+  margin: 0;
+  font: 600 18px var(--display);
+  color: #f09a91;
+}
+
+.error-boundary-detail {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid #352124;
+  border-radius: var(--radius-md);
+  background: #140d0f;
+  color: #e8b4ae;
+  font: 10.5px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.error-boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pane-error-fallback {
+  height: 100%;
+  min-height: 96px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  color: #f09a91;
+  font-size: 11px;
+}
+
+.pane-error-fallback strong {
+  font: 600 12px var(--display);
+}
+
+/* While an example opens, cover the workspace and dock so nothing edits the project being replaced. */
+.workspace-busy {
+  position: absolute;
+  grid-row: 2 / 4;
+  grid-column: 1;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border-radius: 10px;
+  background: #05090db8;
+  backdrop-filter: blur(2px);
+  color: #b6c4cf;
+  font-size: 12px;
+  cursor: progress;
+}

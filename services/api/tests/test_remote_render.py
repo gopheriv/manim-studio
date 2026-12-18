@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from app import remote_renderer
 from app.compiler import compile_analysis, compiler_version
-from app.db import session_scope
+from app.db import dispose_engines, session_scope
 from app.hosted_controls import HostedControls
 from app.ir import migrate_editor_scene
 from app.main import app
@@ -199,6 +199,8 @@ def _no_processes(*args, **kwargs):
 class RemoteRenderTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(dispose_engines)  # Close pooled SQLite handles after workers stop, before removing the DB.
         self.renderer = FakeRenderer()
         self.addCleanup(self.renderer.stop)
         token_file = Path(self.temp_dir.name) / "renderer.token"
@@ -218,7 +220,7 @@ class RemoteRenderTests(unittest.TestCase):
         manager_patch.start()
         self.addCleanup(manager_patch.stop)
         self.client = TestClient(app)
-        self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(self.client.close)
 
     def render(self, scene: dict | None = None) -> str:
         response = self.client.post("/api/renders", json={**SCENE, "scene": scene or {}},
@@ -465,6 +467,7 @@ class RendererRoleTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(dispose_engines)
         environment = patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": self.temp_dir.name, "MANIM_STUDIO_ROLE": "renderer"})
         environment.start()
         self.addCleanup(environment.stop)

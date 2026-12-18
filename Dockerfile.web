@@ -1,9 +1,11 @@
+# syntax=docker/dockerfile:1.7
+
 # Build the static editor bundle.
 FROM node:22.22.2-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY apps/web apps/web
 RUN npm run build --workspace @manim-studio/web
 
@@ -11,14 +13,20 @@ RUN npm run build --workspace @manim-studio/web
 # The official image carries nginx security releases first; nginx-unprivileged lagged behind 1.30.7. It is made
 # unprivileged the same way: no `user` directive, pid and temp files under /tmp (tmpfs in Compose), uid 101.
 FROM nginx:1.30.8-alpine3.24-slim
+
+LABEL org.opencontainers.image.title="Manim Studio Web" \
+      org.opencontainers.image.description="Static editor bundle and unprivileged nginx reverse proxy for Manim Studio." \
+      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio"
+
 # Upgrade every package except nginx: a plain `apk upgrade` swaps nginx.org's build for Alpine's, with another config.
 RUN apk upgrade --no-cache $(apk info -q | grep -v '^nginx') \
     && sed -i -e '/^user /d' -e 's,^pid .*,pid /tmp/nginx.pid;,' /etc/nginx/nginx.conf \
-    && mkdir -p /etc/nginx/conf.d \
+    && mkdir -p /etc/nginx/conf.d /etc/nginx/snippets /etc/nginx/manim-studio-listeners \
     && printf '%s\n' 'client_body_temp_path /tmp/client_temp;' 'proxy_temp_path /tmp/proxy_temp;' \
         'fastcgi_temp_path /tmp/fastcgi_temp;' 'uwsgi_temp_path /tmp/uwsgi_temp;' 'scgi_temp_path /tmp/scgi_temp;' \
         > /etc/nginx/conf.d/00-unprivileged-temp-paths.conf
 USER 101
+COPY deploy/nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 EXPOSE 8080

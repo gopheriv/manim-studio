@@ -1,12 +1,27 @@
 import { create } from 'zustand';
 import { addEdge, type Connection, type Edge, type Node } from '@xyflow/react';
-import type { ComponentDefinition, ProjectDocument, ProjectGraph, SceneConfig, SceneDocument, StudioEdge, StudioNode, StudioNodeData, TimelineEvent } from './types';
+import type {
+  AudioClip,
+  ComponentDefinition,
+  ProjectDocument,
+  ProjectGraph,
+  SceneConfig,
+  SceneDocument,
+  StudioEdge,
+  StudioNode,
+  StudioNodeData,
+  TimelineEvent,
+} from './types';
 import { animationGroupOwners, isTimelineAnimation } from './connectionValidation';
+import { deepEqual } from './utils/deepEqual';
+
+type ParameterEditStamp = { key: string; at: number };
 
 type StudioState = {
   nodes: StudioNode[];
   edges: StudioEdge[];
   timeline: TimelineEvent[];
+  audioTracks: AudioClip[];
   scene: SceneConfig;
   project: ProjectDocument | null;
   dirty: boolean;
@@ -18,6 +33,7 @@ type StudioState = {
   graphLoads: number;
   historyPast: GraphSnapshot[];
   historyFuture: GraphSnapshot[];
+  lastParameterEdit: ParameterEditStamp | null;
   clipboard: GraphClipboard | null;
   pasteCount: number;
   setNodes: (nodes: Node[]) => void;
@@ -26,6 +42,10 @@ type StudioState = {
   setNodeIssues: (issues: Record<string, string[]>) => void;
   setProject: (project: ProjectDocument | null) => void;
   setTimeline: (timeline: TimelineEvent[]) => void;
+  setAudioTracks: (audioTracks: AudioClip[]) => void;
+  addAudioClip: (clip: AudioClip) => void;
+  updateAudioClip: (clipId: string, patch: Partial<AudioClip>) => void;
+  removeAudioClip: (clipId: string) => void;
   setScene: (scene: SceneConfig) => void;
   setSelectedNodeId: (id: string | null) => void;
   beginHistory: () => void;
@@ -38,6 +58,8 @@ type StudioState = {
   /** Add a block already wired to one end of an existing block, as a single undo step. */
   addConnectedNode: (component: ComponentDefinition, position: { x: number; y: number }, link: NodeLink) => string;
   updateParameter: (nodeId: string, name: string, value: unknown) => void;
+  /** Sets several parameters of one node as a single undo step (a stage gizmo drag commits this way). */
+  updateParameters: (nodeId: string, patch: Record<string, unknown>) => void;
   connect: (connection: Connection) => void;
   removeNodes: (ids: string[], edgeIds?: string[]) => void;
   markSaved: (project: ProjectDocument) => void;
@@ -49,7 +71,9 @@ type StudioState = {
 
 export type NodeLink = {
   /** The existing block and the handle the wire starts from. */
-  nodeId: string; handleId: string; handleType: 'source' | 'target';
+  nodeId: string;
+  handleId: string;
+  handleType: 'source' | 'target';
   /** The port of the new block that takes the other end. */
   portId: string;
   /** Select the new block (default) or keep the current selection. */
@@ -60,16 +84,43 @@ type GraphSnapshot = {
   nodes: StudioNode[];
   edges: StudioEdge[];
   timeline: TimelineEvent[];
+  audioTracks: AudioClip[];
   scene: SceneConfig;
 };
 
 type GraphClipboard = Pick<GraphSnapshot, 'nodes' | 'edges' | 'timeline'>;
 
 const HISTORY_LIMIT = 100;
+const PARAMETER_MERGE_MS = 1200;
 
-const defaultScene: SceneConfig = { background: '#101722', quality: 'preview', frameRate: 30, frameWidth: 14.222, frameHeight: 8 };
+const defaultScene: SceneConfig = {
+  background: '#101722',
+  quality: 'preview',
+  frameRate: 30,
+  frameWidth: 14.222,
+  frameHeight: 8,
+};
 
-function nodeDataFor(component: ComponentDefinition): StudioNodeData {
+const componentIndexCache = new WeakMap<readonly ComponentDefinition[], ReadonlyMap<string, ComponentDefinition>>();
+
+/** O(1) component catalog lookup cached per components array identity. */
+export function componentMapFor(components: readonly ComponentDefinition[]): ReadonlyMap<string, ComponentDefinition> {
+  let index = componentIndexCache.get(components);
+  if (!index) {
+    index = new Map(components.map((component) => [component.id, component]));
+    componentIndexCache.set(components, index);
+  }
+  return index;
+}
+
+export function getComponentById(
+  components: readonly ComponentDefinition[],
+  id: string,
+): ComponentDefinition | undefined {
+  return componentMapFor(components).get(id);
+}
+
+function buildNodeData(component: ComponentDefinition, parameters?: Record<string, unknown>): StudioNodeData {
   return {
     componentId: component.id,
     name: component.name,
@@ -77,9 +128,26 @@ function nodeDataFor(component: ComponentDefinition): StudioNodeData {
     description: component.description,
     kind: component.kind,
     executionBehavior: component.executionBehavior,
-    parameters: Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
+    parameters: parameters
+      ?? Object.fromEntries(Object.entries(component.parameters).map(([key, spec]) => [key, spec.default])),
     inputs: component.inputs,
     outputs: component.outputs,
+  };
+}
+
+function buildStudioNode(
+  component: ComponentDefinition,
+  id: string,
+  position: { x: number; y: number },
+  parameters?: Record<string, unknown>,
+  selected?: boolean,
+): StudioNode {
+  return {
+    id,
+    type: 'studio',
+    position,
+    data: buildNodeData(component, parameters),
+    ...(selected !== undefined ? { selected } : {}),
   };
 }
 
@@ -124,24 +192,38 @@ function projectGraph(nodes: StudioNode[], edges: StudioEdge[]): ProjectDocument
   };
 }
 
-function snapshot(state: Pick<StudioState, 'nodes' | 'edges' | 'timeline' | 'scene'>): GraphSnapshot {
-  return structuredClone({ nodes: state.nodes, edges: state.edges, timeline: state.timeline, scene: state.scene });
+function snapshot(state: Pick<StudioState, 'nodes' | 'edges' | 'timeline' | 'audioTracks' | 'scene'>): GraphSnapshot {
+  return structuredClone({
+    nodes: state.nodes,
+    edges: state.edges,
+    timeline: state.timeline,
+    audioTracks: state.audioTracks,
+    scene: state.scene,
+  });
 }
 
 // Consecutive edits of one parameter (typing a number, dragging a slider) form a single undo step.
-const PARAMETER_MERGE_MS = 1200;
-let lastParameterEdit: { key: string; at: number } | null = null;
-
-function historyBeforeChange(state: StudioState, mergeKey?: string): Pick<StudioState, 'historyPast' | 'historyFuture'> {
+function historyBeforeChange(
+  state: StudioState,
+  mergeKey?: string,
+): Pick<StudioState, 'historyPast' | 'historyFuture' | 'lastParameterEdit'> {
   const now = Date.now();
-  if (mergeKey && lastParameterEdit?.key === mergeKey && now - lastParameterEdit.at < PARAMETER_MERGE_MS && state.historyPast.length > 0) {
-    lastParameterEdit = { key: mergeKey, at: now };
-    return { historyPast: state.historyPast, historyFuture: [] };
+  if (
+    mergeKey
+    && state.lastParameterEdit?.key === mergeKey
+    && now - state.lastParameterEdit.at < PARAMETER_MERGE_MS
+    && state.historyPast.length > 0
+  ) {
+    return {
+      historyPast: state.historyPast,
+      historyFuture: [],
+      lastParameterEdit: { key: mergeKey, at: now },
+    };
   }
-  lastParameterEdit = mergeKey ? { key: mergeKey, at: now } : null;
   return {
     historyPast: [...state.historyPast, snapshot(state)].slice(-HISTORY_LIMIT),
     historyFuture: [],
+    lastParameterEdit: mergeKey ? { key: mergeKey, at: now } : null,
   };
 }
 
@@ -150,9 +232,13 @@ function sameNodeGraph(left: StudioNode[], right: StudioNode[]): boolean {
   const rightById = new Map(right.map((node) => [node.id, node]));
   return left.every((node) => {
     const candidate = rightById.get(node.id);
-    return Boolean(candidate && candidate.data.componentId === node.data.componentId
-      && candidate.position.x === node.position.x && candidate.position.y === node.position.y
-      && JSON.stringify(candidate.data.parameters) === JSON.stringify(node.data.parameters));
+    return Boolean(
+      candidate
+      && candidate.data.componentId === node.data.componentId
+      && candidate.position.x === node.position.x
+      && candidate.position.y === node.position.y
+      && deepEqual(candidate.data.parameters, node.data.parameters),
+    );
   });
 }
 
@@ -161,8 +247,13 @@ function edgeGraphChanged(current: StudioEdge[], next: Edge[]): boolean {
   const nextById = new Map(next.map((edge) => [edge.id, edge]));
   return current.some((edge) => {
     const candidate = nextById.get(edge.id);
-    return !candidate || candidate.source !== edge.source || candidate.target !== edge.target
-      || candidate.sourceHandle !== edge.sourceHandle || candidate.targetHandle !== edge.targetHandle;
+    return (
+      !candidate
+      || candidate.source !== edge.source
+      || candidate.target !== edge.target
+      || candidate.sourceHandle !== edge.sourceHandle
+      || candidate.targetHandle !== edge.targetHandle
+    );
   });
 }
 
@@ -174,6 +265,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   nodes: [],
   edges: [],
   timeline: [],
+  audioTracks: [],
   scene: defaultScene,
   project: null,
   dirty: false,
@@ -183,6 +275,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   graphLoads: 0,
   historyPast: [],
   historyFuture: [],
+  lastParameterEdit: null,
   clipboard: null,
   pasteCount: 0,
   setNodes: (nodes) => set((state) => {
@@ -204,36 +297,64 @@ export const useStudio = create<StudioState>((set, get) => ({
   setProject: (project) => set({ project }),
   setTimeline: (timeline) => set((state) => {
     const owners = animationGroupOwners(state.nodes, state.edges);
-    timeline = timeline.filter((event) => !owners.has(event.nodeId));
-    if (JSON.stringify(state.timeline) === JSON.stringify(timeline)) return state;
-    return { ...historyBeforeChange(state), timeline, dirty: true };
+    const filtered = timeline.filter((event) => !owners.has(event.nodeId));
+    if (deepEqual(state.timeline, filtered)) return state;
+    return { ...historyBeforeChange(state), timeline: filtered, dirty: true };
+  }),
+  setAudioTracks: (audioTracks) => set((state) => {
+    if (deepEqual(state.audioTracks, audioTracks)) return state;
+    return { ...historyBeforeChange(state), audioTracks, dirty: true };
+  }),
+  addAudioClip: (clip) => set((state) => ({
+    ...historyBeforeChange(state),
+    audioTracks: [...state.audioTracks, clip],
+    dirty: true,
+  })),
+  updateAudioClip: (clipId, patch) => set((state) => {
+    const existing = state.audioTracks.find((item) => item.id === clipId);
+    if (!existing) return state;
+    const updated = { ...existing, ...patch };
+    if (deepEqual(existing, updated)) return state;
+    return {
+      ...historyBeforeChange(state, `audio::${clipId}`),
+      audioTracks: state.audioTracks.map((item) => (item.id === clipId ? updated : item)),
+      dirty: true,
+    };
+  }),
+  removeAudioClip: (clipId) => set((state) => {
+    if (!state.audioTracks.some((item) => item.id === clipId)) return state;
+    return {
+      ...historyBeforeChange(state),
+      audioTracks: state.audioTracks.filter((item) => item.id !== clipId),
+      dirty: true,
+    };
   }),
   setScene: (scene) => set((state) => {
-    if (JSON.stringify(state.scene) === JSON.stringify(scene)) return state;
+    if (deepEqual(state.scene, scene)) return state;
     return { ...historyBeforeChange(state), scene, dirty: true };
   }),
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   beginHistory: () => set((state) => historyBeforeChange(state)),
   undo: () => set((state) => {
-    lastParameterEdit = null;
     const previous = state.historyPast.at(-1);
-    if (!previous) return state;
+    if (!previous) return { ...state, lastParameterEdit: null };
     return {
       ...previous,
       historyPast: state.historyPast.slice(0, -1),
       historyFuture: [snapshot(state), ...state.historyFuture].slice(0, HISTORY_LIMIT),
+      lastParameterEdit: null,
       selectedNodeId: null,
       dirty: true,
     };
   }),
   redo: () => set((state) => {
-    lastParameterEdit = null;
     const next = state.historyFuture[0];
-    if (!next) return state;
+    if (!next) return { ...state, lastParameterEdit: null };
     return {
       ...next,
       historyPast: [...state.historyPast, snapshot(state)].slice(-HISTORY_LIMIT),
       historyFuture: state.historyFuture.slice(1),
+      lastParameterEdit: null,
       selectedNodeId: null,
       dirty: true,
     };
@@ -298,11 +419,12 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   addNode: (component, position) => {
     const id = nextNodeId();
-    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: true };
+    const node = buildStudioNode(component, id, position, undefined, true);
     set((state) => {
       const nodes = [...state.nodes.map((entry) => ({ ...entry, selected: false })), node];
       const timeline = isTimelineAnimation(component)
-        ? [...state.timeline, makeTimelineEvent(id, state.timeline)] : state.timeline;
+        ? [...state.timeline, makeTimelineEvent(id, state.timeline)]
+        : state.timeline;
       return { ...historyBeforeChange(state), nodes, timeline, selectedNodeId: id, dirty: true };
     });
     return id;
@@ -310,7 +432,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   addConnectedNode: (component, position, link) => {
     const id = nextNodeId();
     const select = link.select ?? true;
-    const node: StudioNode = { id, type: 'studio', position, data: nodeDataFor(component), selected: select };
+    const node = buildStudioNode(component, id, position, undefined, select);
     set((state) => {
       const nodes = [...(select ? state.nodes.map((entry) => ({ ...entry, selected: false })) : state.nodes), node];
       const connection = link.handleType === 'source'
@@ -325,12 +447,25 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
   updateParameter: (nodeId, name, value) => set((state) => {
     const node = state.nodes.find((entry) => entry.id === nodeId);
-    if (!node || JSON.stringify(node.data.parameters[name]) === JSON.stringify(value)) return state;
+    if (!node || deepEqual(node.data.parameters[name], value)) return state;
     return {
       ...historyBeforeChange(state, `${nodeId}::${name}`),
-      nodes: state.nodes.map((node) => node.id === nodeId
-        ? { ...node, data: { ...node.data, parameters: { ...node.data.parameters, [name]: value } } }
-        : node),
+      nodes: state.nodes.map((entry) => entry.id === nodeId
+        ? { ...entry, data: { ...entry.data, parameters: { ...entry.data.parameters, [name]: value } } }
+        : entry),
+      dirty: true,
+    };
+  }),
+  updateParameters: (nodeId, patch) => set((state) => {
+    const node = state.nodes.find((entry) => entry.id === nodeId);
+    if (!node) return state;
+    const changed = Object.entries(patch).filter(([name, value]) => !deepEqual(node.data.parameters[name], value));
+    if (!changed.length) return state;
+    return {
+      ...historyBeforeChange(state),
+      nodes: state.nodes.map((entry) => entry.id === nodeId
+        ? { ...entry, data: { ...entry.data, parameters: { ...entry.data.parameters, ...Object.fromEntries(changed) } } }
+        : entry),
       dirty: true,
     };
   }),
@@ -357,6 +492,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       name: project.name,
       graph: project.graph,
       timeline: project.timeline,
+      audioTracks: project.audioTracks ?? [],
       rendererConfig: project.scene,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
@@ -364,34 +500,26 @@ export const useStudio = create<StudioState>((set, get) => ({
     const active = scenes.find((scene) => scene.id === project.activeSceneId) ?? scenes[0];
     const scene = { ...defaultScene, ...active.rendererConfig };
     const timeline = active.timeline ?? [];
+    const audioTracks = active.audioTracks ?? project.audioTracks ?? [];
     const normalized: ProjectDocument = {
       ...project,
       scenes,
       activeSceneId: active.id,
       graph: active.graph,
       timeline,
+      audioTracks,
       scene,
     };
-    const componentMap = new Map(get().components.map((component) => [component.id, component]));
+    const componentMap = componentMapFor(get().components);
     const nodes: StudioNode[] = active.graph.nodes.map((node) => {
       const component = componentMap.get(node.componentId);
       if (!component) throw new Error(`This project uses an unavailable component: ${node.componentId}`);
-      return {
-        id: node.id,
-        type: 'studio',
-        position: { x: node.position?.x ?? 0, y: node.position?.y ?? 0 },
-        data: {
-          componentId: component.id,
-          name: component.name,
-          category: component.category,
-          description: component.description,
-          kind: component.kind,
-          executionBehavior: component.executionBehavior,
-          parameters: node.parameters ?? {},
-          inputs: component.inputs,
-          outputs: component.outputs,
-        },
-      };
+      return buildStudioNode(
+        component,
+        node.id,
+        { x: node.position?.x ?? 0, y: node.position?.y ?? 0 },
+        node.parameters ?? {},
+      );
     });
     const edges: StudioEdge[] = (active.graph.edges ?? []).map((edge) => ({
       ...edge,
@@ -400,30 +528,29 @@ export const useStudio = create<StudioState>((set, get) => ({
       type: 'smoothstep',
       animated: true,
     }));
-    set({ nodes, edges, timeline, scene, project: normalized, dirty: false, graphLoads: get().graphLoads + 1,
-      selectedNodeId: null, historyPast: [], historyFuture: [], clipboard: null, pasteCount: 0 });
+    set({
+      nodes,
+      edges,
+      timeline,
+      audioTracks,
+      scene,
+      project: normalized,
+      dirty: false,
+      graphLoads: get().graphLoads + 1,
+      selectedNodeId: null,
+      historyPast: [],
+      historyFuture: [],
+      lastParameterEdit: null,
+      clipboard: null,
+      pasteCount: 0,
+    });
   },
   applyGeneratedGraph: (graph, timeline, scene) => {
-    const componentMap = new Map(get().components.map((component) => [component.id, component]));
+    const componentMap = componentMapFor(get().components);
     const nodes: StudioNode[] = graph.nodes.map((node) => {
       const component = componentMap.get(node.componentId);
       if (!component) throw new Error(`Generated graph uses an unavailable component: ${node.componentId}`);
-      return {
-        id: node.id,
-        type: 'studio',
-        position: node.position,
-        data: {
-          componentId: component.id,
-          name: component.name,
-          category: component.category,
-          description: component.description,
-          kind: component.kind,
-          executionBehavior: component.executionBehavior,
-          parameters: node.parameters,
-          inputs: component.inputs,
-          outputs: component.outputs,
-        },
-      };
+      return buildStudioNode(component, node.id, node.position, node.parameters);
     });
     const edges: StudioEdge[] = graph.edges.map((edge) => ({ ...edge, type: 'smoothstep', animated: true }));
     const previous = get();
@@ -432,11 +559,19 @@ export const useStudio = create<StudioState>((set, get) => ({
     const kept = previous.selectedNodeId && nodes.some((node) => node.id === previous.selectedNodeId) ? previous.selectedNodeId : null;
     const selectedNodeId = nodes.find((node) => !previousNodeIds.has(node.id))?.id ?? kept;
     const selectedNodes = nodes.map((node) => node.id === selectedNodeId ? { ...node, selected: true } : node);
-    set((state) => ({ ...historyBeforeChange(state), nodes: selectedNodes, edges, timeline, scene: scene ?? state.scene, selectedNodeId, dirty: true }));
+    set((state) => ({
+      ...historyBeforeChange(state),
+      nodes: selectedNodes,
+      edges,
+      timeline,
+      scene: scene ?? state.scene,
+      selectedNodeId,
+      dirty: true,
+    }));
   },
   insertGraphTemplate: (graph, templateTimeline) => {
     const state = get();
-    const componentMap = new Map(state.components.map((component) => [component.id, component]));
+    const componentMap = componentMapFor(state.components);
     const missing = graph.nodes.find((node) => !componentMap.has(node.componentId));
     if (missing) throw new Error(`Saved graph uses an unavailable component: ${missing.componentId}`);
     if (!graph.nodes.length) return null;
@@ -447,29 +582,22 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
 
     const idMap = new Map(graph.nodes.map((node) => [node.id, nextNodeId()]));
-    if (graph.edges.some((edge) => !idMap.has(edge.source) || !idMap.has(edge.target))
-      || templateTimeline.some((event) => !idMap.has(event.nodeId))) {
+    if (
+      graph.edges.some((edge) => !idMap.has(edge.source) || !idMap.has(edge.target))
+      || templateTimeline.some((event) => !idMap.has(event.nodeId))
+    ) {
       throw new Error('This saved graph contains a connection or timeline event with a missing node.');
     }
     const offset = 72 + (state.nodes.length % 5) * 28;
     const nodes: StudioNode[] = graph.nodes.map((node, index) => {
       const component = componentMap.get(node.componentId)!;
-      const data: StudioNodeData = {
-        componentId: component.id,
-        name: component.name,
-        category: component.category,
-        description: component.description,
-        kind: component.kind,
-        executionBehavior: component.executionBehavior,
-        parameters: structuredClone(node.parameters),
-        inputs: component.inputs,
-        outputs: component.outputs,
-      };
-      return {
-        id: idMap.get(node.id)!, type: 'studio',
-        position: { x: node.position.x + offset, y: node.position.y + offset }, data,
-        selected: index === 0,
-      };
+      return buildStudioNode(
+        component,
+        idMap.get(node.id)!,
+        { x: node.position.x + offset, y: node.position.y + offset },
+        structuredClone(node.parameters),
+        index === 0,
+      );
     });
     const edges: StudioEdge[] = graph.edges.map((edge) => ({
       id: crypto.randomUUID(),
@@ -510,6 +638,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       activeSceneId: nextScene.id,
       graph: nextScene.graph,
       timeline: nextScene.timeline,
+      audioTracks: nextScene.audioTracks ?? [],
       scene: nextScene.rendererConfig,
       updatedAt: new Date().toISOString(),
     };
@@ -529,6 +658,7 @@ export function toProjectDocument(state: StudioState, name?: string, project = s
     name: previousActive?.name ?? 'Main',
     graph,
     timeline: state.timeline,
+    audioTracks: state.audioTracks,
     rendererConfig: state.scene,
     createdAt: previousActive?.createdAt ?? project?.createdAt ?? now,
     updatedAt: now,
@@ -540,6 +670,7 @@ export function toProjectDocument(state: StudioState, name?: string, project = s
     name: (name ?? project?.name ?? 'Untitled Scene').trim() || 'Untitled Scene',
     graph,
     timeline: state.timeline,
+    audioTracks: state.audioTracks,
     scene: state.scene,
     scenes,
     activeSceneId: sceneId,

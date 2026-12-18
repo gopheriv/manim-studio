@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentDefinition } from '../../types';
-import { accentClass, blockIcon } from '../../blockVisuals';
+import { accentClass } from '../../blockVisuals';
+import { BlockIcon } from '../BlockIcon';
 import { suggestBlocks, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
 
 /** Shown where a wire was dropped on empty canvas: pick a block to add there, already connected. */
@@ -30,15 +31,23 @@ export function ConnectMenu({ components, pending, left, top, onPick, onClose }:
     <div className="connect-menu-title">{direction}</div>
     <input autoFocus type="search" aria-label="Filter blocks" placeholder="Filter…" value={query} onChange={(event) => setQuery(event.target.value)} />
     <div className="connect-menu-list" role="listbox" aria-label="Compatible blocks">
-      {suggestions.map((suggestion, index) => {
-        const Icon = blockIcon(suggestion.component.presentation?.icon, suggestion.component.category);
-        return <button key={suggestion.component.id} type="button" role="option" aria-selected={index === active}
-          className={index === active ? 'is-active' : undefined} onPointerEnter={() => setActive(index)} onClick={() => onPick(suggestion)}>
-          <span className={`connect-menu-icon ${accentClass(suggestion.component.category)}`}><Icon size={12} /></span>
+      {suggestions.map((suggestion, index) => (
+        <button
+          key={suggestion.component.id}
+          type="button"
+          role="option"
+          aria-selected={index === active}
+          className={index === active ? 'is-active' : undefined}
+          onPointerEnter={() => setActive(index)}
+          onClick={() => onPick(suggestion)}
+        >
+          <span className={`connect-menu-icon ${accentClass(suggestion.component.category)}`}>
+            <BlockIcon token={suggestion.component.presentation?.icon} category={suggestion.component.category} size={12} />
+          </span>
           <span className="connect-menu-name">{suggestion.component.name}</span>
           <small>{suggestion.port.label}</small>
-        </button>;
-      })}
+        </button>
+      ))}
       {!suggestions.length && <div className="connect-menu-empty">No block has a matching port.</div>}
     </div>
   </div>;

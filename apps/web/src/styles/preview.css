@@ -1,0 +1,599 @@
+.inspector-panel {
+  display: grid;
+  grid-template-rows: minmax(225px, .88fr) minmax(170px, 1fr);
+  gap: 9px;
+  min-height: 0;
+}
+
+/* The lesson card needs its own space: without this the wrapped controls row slid under it and could not be clicked. */
+.inspector-panel:has(.preview-panel.with-lesson) {
+  grid-template-rows: minmax(250px, .88fr) minmax(140px, 1fr);
+}
+
+.preview-panel,
+.properties-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.compact-heading {
+  padding: 12px 13px 8px;
+  min-height: 49px;
+}
+
+.compact-heading h2 {
+  font-size: 12px;
+}
+
+.preview-quality {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #718394;
+  font: 8px var(--mono);
+}
+
+.preview-quality .live-dot {
+  width: 5px;
+  height: 5px;
+}
+
+.preview-stage {
+  margin: 0 10px;
+  flex: 1;
+  min-height: 95px;
+  border: 1px solid #202e3a;
+  border-radius: 7px;
+  background: radial-gradient(ellipse, #111c26, var(--surface-deep) 76%);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.preview-stage.has-video {
+  background: #05070a;
+}
+
+.preview-stage video,
+.preview-stage .preview-still {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: #05070a;
+}
+
+.preview-panel.with-lesson .preview-stage {
+  min-height: 55px;
+}
+
+.preview-empty {
+  padding: 9px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  text-align: center;
+}
+
+.preview-empty strong {
+  color: #cbd7df;
+  font: 600 10px var(--display);
+}
+
+.preview-empty > span {
+  color: #718194;
+  font-size: 8px;
+  line-height: 1.4;
+  max-width: 220px;
+}
+
+.preview-graphic {
+  width: 65px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  margin-bottom: 2px;
+}
+
+.preview-circle {
+  width: 23px;
+  height: 23px;
+  border: 1px solid #6bd5c3;
+  border-radius: 50%;
+  box-shadow: 0 0 15px #42b9a342, inset 0 0 8px #42b9a320;
+  z-index: 1;
+}
+
+.orbit {
+  position: absolute;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #346f70, transparent);
+  transform: rotate(-31deg);
+  width: 72px;
+}
+
+.orbit-b {
+  transform: rotate(31deg);
+  opacity: .55;
+}
+
+.preview-cross {
+  position: absolute;
+  right: 6px;
+  top: 0;
+  color: #dba86f;
+  font: 13px var(--mono);
+}
+
+.preview-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  color: #b9e6df;
+  font: 11px var(--sans);
+}
+
+.preview-progress small {
+  color: #a0afbb;
+  font-size: 10px;
+}
+
+.preview-progress .progress-elapsed {
+  color: #a0afbb;
+  font: 10px var(--mono);
+}
+
+/* The warm-up note sits on its own line under the stage and timer. */
+.preview-progress .progress-note {
+  flex-basis: 100%;
+  line-height: 1.35;
+}
+
+.preview-controls {
+  min-height: 31px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  color: #6d7c8c;
+  font: 8px var(--mono);
+}
+
+.preview-controls > span,
+.preview-controls > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.preview-controls select {
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: #98a8b6;
+  font: 8px var(--mono);
+  max-width: 104px;
+}
+
+.preview-controls .preview-frame-error {
+  flex-basis: 100%;
+  color: #f18d88;
+  font: 9px var(--sans);
+}
+
+.renderer-unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #482a2c;
+  background: #241a1c;
+  border-radius: 7px;
+  color: #e8b4ae;
+  font: 10.5px/1.4 var(--sans);
+}
+
+.renderer-unavailable strong {
+  color: #f0c4be;
+  font-weight: 600;
+}
+
+.renderer-unavailable span {
+  flex: 1 1 260px;
+}
+
+/* A non-modal report: fixed below the header (60 px, 52 px in narrow windows) so the header's controls stay clear and usable. */
+.visual-checks-dialog {
+  position: fixed;
+  inset: 72px 0 auto;
+  z-index: 30;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 96px);
+  overflow: auto;
+  margin: 0 auto;
+  padding: 18px;
+  color: #cbd7df;
+  background: #111b25;
+  border: 1px solid #344759;
+  border-radius: var(--radius-lg);
+  box-shadow: 0 22px 80px #000b;
+  font: 13px var(--sans);
+}
+
+.visual-checks-dialog p {
+  color: #a3b6c5;
+  margin: 8px 0;
+  line-height: 1.4;
+}
+
+.visual-checks-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.visual-checks-heading h2 {
+  font-size: 17px;
+  margin: 0;
+}
+
+.visual-findings,
+.visual-check-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.visual-findings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid #273846;
+}
+
+.visual-findings button {
+  flex: none;
+}
+
+.visual-findings small {
+  color: #93b6b4;
+}
+
+.visual-finding-action {
+  display: block;
+  margin-top: 6px;
+}
+
+.visual-check-list li {
+  padding: 5px 0;
+  line-height: 1.4;
+}
+
+.visual-check-list strong {
+  margin-right: 5px;
+  color: #8ccbc1;
+}
+
+.vision-review {
+  padding: 12px 0;
+  border-top: 1px solid #243647;
+}
+
+.vision-review h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.vision-review label {
+  display: grid;
+  gap: 5px;
+}
+
+.vision-review label span {
+  display: inline;
+  color: #a3b6c5;
+}
+
+.vision-review textarea {
+  width: 100%;
+  padding: 7px;
+  resize: vertical;
+  color: inherit;
+  background: #0d1720;
+  border: 1px solid #344759;
+  border-radius: 5px;
+  font: inherit;
+}
+
+.preview-stage:has(.approximate-preview) {
+  position: relative;
+}
+
+.approximate-preview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.approximate-preview canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.approximate-time {
+  position: absolute;
+  bottom: 6px;
+  right: 8px;
+  padding: 3px 6px;
+  color: #c4d0d9;
+  background: #101722de;
+  font: 10px var(--sans);
+}
+
+.approximate-preview .approximate-framing {
+  position: absolute;
+  bottom: 6px;
+  left: 8px;
+  background: #101722ed;
+  border: 1px solid #476273;
+  border-radius: var(--radius-sm);
+  font: 10px var(--sans);
+}
+
+.approximate-preview .approximate-framing:focus-visible {
+  outline: 2px solid #9cdbcf;
+}
+
+.approximate-framing-result {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.approximate-preview canvas {
+  transition: opacity 120ms ease;
+}
+
+.approximate-preview.is-updating canvas {
+  opacity: .92;
+}
+
+.stage-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.approximate-preview.is-dragging .stage-overlay {
+  cursor: grabbing;
+}
+
+.stage-gizmo-bounds {
+  fill: none;
+  stroke: #9cdbcf;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.stage-gizmo-ghost {
+  fill: #9cdbcf1f;
+  stroke: #e9fffa;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+
+.stage-gizmo-handle {
+  fill: #101722;
+  stroke: #9cdbcf;
+  stroke-width: 1.5;
+  cursor: grab;
+}
+
+.stage-gizmo-handle.handle-move {
+  fill: #9cdbcf;
+  stroke: #101722;
+  cursor: move;
+}
+
+.stage-gizmo-handle.handle-radius,
+.stage-gizmo-handle.handle-size,
+.stage-gizmo-handle.handle-font {
+  cursor: nwse-resize;
+}
+
+.stage-gizmo-handle:hover,
+.stage-gizmo-handle.active {
+  fill: #e4ad75;
+  stroke: #fff4e6;
+}
+
+.stage-readout {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  max-width: 70%;
+  padding: 3px 6px;
+  overflow: hidden;
+  color: #dff7f2;
+  background: #101722e6;
+  border: 1px solid #2f5d5a;
+  border-radius: var(--radius-sm);
+  font: 10px var(--mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.approximate-fidelity {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 3px 6px;
+  color: #f2d39a;
+  background: #2a2216e6;
+  border: 1px solid #6b5530;
+  border-radius: var(--radius-sm);
+  font: 10px var(--sans);
+}
+
+.lesson-card {
+  flex: 0 0 auto;
+  padding: 6px 11px 7px;
+  border-top: 1px solid var(--border);
+  background: #0d151e;
+}
+
+.lesson-eyebrow {
+  margin-bottom: 3px;
+  color: #76bdb2;
+  font: 7px var(--mono);
+  letter-spacing: .8px;
+}
+
+.lesson-card strong {
+  color: #dce7ed;
+  font: 600 9px var(--display);
+}
+
+.lesson-card p {
+  margin: 3px 0 5px;
+  color: #8797a7;
+  font: 8px/1.35 var(--sans);
+}
+
+.lesson-card code {
+  color: #e6bc88;
+  font: 8px var(--mono);
+}
+
+.lesson-card .button {
+  height: 23px;
+  font-size: 8px;
+}
+
+.lesson-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.twin-summary {
+  display: grid;
+  gap: 4px;
+  margin: 6px 12px 0;
+  padding: 8px 10px;
+  border: 1px solid #2a3b4b;
+  border-radius: var(--radius-md);
+  background: #121c26;
+  font-size: 10px;
+  color: #cbd7df;
+}
+
+.twin-summary header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.twin-summary header strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.twin-summary header small {
+  flex: 1;
+  color: #7d8f9e;
+}
+
+.twin-summary ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 90px;
+  overflow: auto;
+}
+
+.twin-summary .text-button {
+  text-align: left;
+}
+
+.engine-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.engine-status-group .engine-status {
+  margin-right: 0;
+}
+
+.engine-settings-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid #2a3b4b;
+  border-radius: 20px;
+  background: #111b25;
+  color: #8eb0be;
+  font: 9px var(--mono);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.engine-settings-button:hover {
+  border-color: #3f6a73;
+  color: #9be8da;
+}
+
+.engine-settings-button:focus-visible {
+  outline: 2px solid #9cdbcf;
+  outline-offset: 1px;
+}
+
+.renderer-pill-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #8eb0be;
+}
+
+.renderer-pill-button:hover {
+  color: #9be8da;
+}
+
+.audio-muxed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid #2c6e63;
+  background: #112625;
+  color: #7ee3d2;
+  font: 8px var(--mono);
+}

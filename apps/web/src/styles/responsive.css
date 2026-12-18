@@ -1,0 +1,123 @@
+/* The status bar already reports ManimCE, so its header chip goes before any action loses its label. 1580 px leaves the
+   project bar room for the Render button's quality tag even with Linux's wider fallback fonts (DM Sans is not bundled). */
+@media (max-width: 1580px) {
+  .engine-status {
+    display: none;
+  }
+}
+
+/* Action labels give way by priority: secondary ones first, then all but the icons. Every button keeps its tooltip and name. */
+@media (max-width: 1500px) {
+  .top-action-label.secondary {
+    display: none;
+  }
+}
+
+@media (max-width: 1300px) {
+  .top-action-label {
+    display: none;
+  }
+
+  .workspace-grid {
+    grid-template-columns: var(--library-panel-width, 215px) 9px minmax(320px, 1fr) 9px var(--inspector-panel-width, 290px);
+  }
+
+  .brand-lockup {
+    width: max-content;
+    min-width: max-content;
+  }
+
+  .brand-name small {
+    display: none;
+  }
+
+  .topbar {
+    gap: 12px;
+  }
+
+  .engine-status {
+    display: none;
+  }
+
+  .project-crumb {
+    display: none;
+  }
+
+  .timeline-ruler,
+  .timeline-row,
+  .timeline-playhead-overlay {
+    grid-template-columns: 112px minmax(160px, 1fr) 220px;
+  }
+}
+
+@media (max-width: 1050px) {
+  html,
+  body,
+  #root {
+    min-width: 900px;
+  }
+
+  .studio-shell {
+    min-height: 0;
+    grid-template-rows: max-content minmax(0, 1fr) 190px 20px;
+    gap: 7px;
+    padding: 0 8px 4px;
+  }
+
+  .topbar {
+    min-height: 52px;
+    gap: 8px;
+  }
+
+  .brand-lockup {
+    width: 140px;
+    min-width: 140px;
+  }
+
+  .project-bar {
+    gap: 5px;
+  }
+
+  .project-crumb {
+    display: none;
+  }
+
+  .project-bar > .project-name {
+    flex-basis: 160px;
+  }
+
+  .project-name {
+    min-width: 70px;
+  }
+
+  .top-actions {
+    gap: 4px;
+  }
+
+  .top-actions .button.compact {
+    padding: 0 7px;
+    font-size: 9px;
+  }
+
+  .top-action-label {
+    display: none;
+  }
+
+  .workspace-grid {
+    grid-template-columns: minmax(160px, min(var(--library-panel-width, 235px), 25vw)) 8px minmax(300px, 1fr) 8px minmax(220px, min(var(--inspector-panel-width, 290px), 30vw));
+  }
+
+  .panel-resizer {
+    width: 8px;
+    min-width: 8px;
+  }
+
+  .project-bar > .scene-control {
+    flex-basis: 96px;
+  }
+
+  .approximate-preview .approximate-framing {
+    bottom: auto;
+    top: 6px;
+  }
+}

@@ -63,6 +63,31 @@ def test_overlapping_labels_are_separated():
     assert not [item for item in twin(fixed).findings if item.code == "twin.overlap"]
 
 
+def test_held_labels_check_overlap_once_without_losing_new_arrivals(monkeypatch):
+    from app.pipeline import visual_twin
+
+    calls = []
+    overlap = visual_twin._overlap
+
+    def counted(left, right):
+        calls.append((left, right))
+        return overlap(left, right)
+
+    monkeypatch.setattr(visual_twin, "_overlap", counted)
+    nodes, edges, timeline = [], [], []
+    for index, name in enumerate(("first", "second", "third")):
+        w, e = write(f"w{index}", name)
+        nodes.extend((text(name), w))
+        edges.append(e)
+        timeline.append({"nodeId": w["id"], "start": index * 2, "duration": 2})
+    report = twin(scene(nodes, edges, timeline))
+    assert report.samples > 20
+    assert [(f.node_id, f.related_node_id, f.time) for f in report.findings] == [
+        ("second", "first", 2), ("third", "first", 4), ("third", "second", 4)]
+    # Only the reveal frames need collision tests: one pair, then three pairs.
+    assert len(calls) == 4
+
+
 def test_empty_stretch_and_unused_object_are_reported():
     request = scene([
         {"id": "circle", "componentId": "geometry.circle"},
@@ -91,7 +116,9 @@ def test_moving_an_object_off_frame_is_caught_mid_animation():
         {"id": "b", "source": "circle", "target": "move", "sourceHandle": "object", "targetHandle": "object"},
     ], [{"nodeId": "draw", "start": 0, "duration": 1}, {"nodeId": "move", "start": 1, "duration": 2}])
     findings = twin(request).findings
-    assert any(item.code == "twin.offscreen" and item.node_id == "circle" and item.time > 1 for item in findings)
+    # Held geometry before the move must not mask the first crossing during motion.
+    assert [(f.code, f.time, f.bounds) for f in findings if f.node_id == "circle"] == [
+        ("twin.offscreen", 2.5, (8.5, -0.5, 9.5, 0.5)), ("twin.clipped", 2.25, (7.0, -0.5, 8.0, 0.5))]
 
 
 def test_blocks_it_cannot_size_are_coverage_gaps_not_passes():

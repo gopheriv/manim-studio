@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
 import type { RenderJob, VisionReview, VisionReviewState, VisualFinding, VisualReport } from '../../types';
+import { queryKeys } from '../../workspace/queries';
 
 const evidenceLabels: Record<VisualFinding['evidence'], string> = {
   pixels: 'Decoded pixels',
@@ -39,10 +40,10 @@ export default function VisualChecks({ job, onJump, canRepair, onRepair, repairi
   const titleId = useId();
   const dialogId = useId();
   const queryClient = useQueryClient();
-  const manifest = useQuery({ queryKey: ['render-manifest', job.id], queryFn: () => api.renderManifest(job.id),
+  const manifest = useQuery({ queryKey: queryKeys.renderManifest(job.id), queryFn: () => api.renderManifest(job.id),
     enabled: open, staleTime: Infinity });
   const report = manifest.data?.visualReport;
-  const visionKey = ['vision-review', job.id];
+  const visionKey = queryKeys.visionReview(job.id);
   const vision = useQuery({ queryKey: visionKey, queryFn: () => api.visionReview(job.id),
     enabled: open && Boolean(report?.samples.length), refetchInterval: (query) => query.state.data?.running ? 1500 : false });
   const review = vision.data?.review;

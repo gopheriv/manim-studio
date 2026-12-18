@@ -252,8 +252,8 @@ def apply_graph_patch(request: PatchApplication) -> GraphPatchResult:
             del nodes[node_id]
         elif isinstance(operation, ReplaceNode):
             previous = nodes.get(operation.node.id)
-            require(previous is not None, f"Node '{operation.node.id}' does not exist.")
-            assert previous is not None
+            if previous is None:
+                raise PatchConflict(f"Node '{operation.node.id}' does not exist.")
             require(operation.node.position == previous.position, "Replacing a block must preserve its position.")
             nodes[operation.node.id] = operation.node
         elif isinstance(operation, UpdateParameters):

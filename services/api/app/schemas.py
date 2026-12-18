@@ -65,11 +65,35 @@ def preset_pixel_dimensions(quality: str) -> tuple[int, int]:
     return (854, 480) if quality == "preview" else (1920, 1080)
 
 
+class AudioClip(StrictModel):
+    id: str = Field(default_factory=lambda: str(uuid4()), min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=120)
+    kind: Literal["voiceover", "music", "sfx"] = "voiceover"
+    asset_id: str = Field(alias="assetId", min_length=1, max_length=80)
+    start: float = Field(default=0.0, ge=0.0, le=3600.0)
+    trim_start: float = Field(default=0.0, alias="trimStart", ge=0.0, le=3600.0)
+    duration: float | None = Field(default=None, gt=0.0, le=3600.0)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    fade_in: float = Field(default=0.0, alias="fadeIn", ge=0.0, le=60.0)
+    fade_out: float = Field(default=0.0, alias="fadeOut", ge=0.0, le=60.0)
+    muted: bool = False
+    caption_text: str | None = Field(default=None, alias="captionText", max_length=2000)
+
+    @field_validator("label")
+    @classmethod
+    def clip_label_not_blank(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Audio clip label cannot be blank")
+        return normalized
+
+
 class SceneDocument(StrictModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str = Field(min_length=1, max_length=120)
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
+    audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
     renderer_config: SceneConfig = Field(default_factory=SceneConfig, alias="rendererConfig")
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="createdAt")
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="updatedAt")
@@ -149,12 +173,20 @@ class SavedComponentDocument(SavedComponentSummary):
     timeline: list[TimelineEvent]
 
 
+class ProjectSummary(StrictModel):
+    id: str
+    name: str
+    updated_at: datetime = Field(alias="updatedAt")
+    scene_count: int = Field(alias="sceneCount", ge=1)
+
+
 class ProjectDocument(StrictModel):
     schema_version: Literal["1.0.0"] = Field(default="1.0.0", alias="schemaVersion")
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str = Field(default="Untitled Scene", min_length=1, max_length=120)
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
+    audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
     scene: SceneConfig = Field(default_factory=SceneConfig)
     scenes: list[SceneDocument] = Field(default_factory=list, max_length=100)
     active_scene_id: str | None = Field(default=None, alias="activeSceneId")
@@ -184,6 +216,7 @@ class SceneCompileRequest(GraphRequest):
 
 class PreviewFrameRequest(GraphRequest):
     time: float = Field(default=0, ge=0, le=3600)
+    renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
 
 
 class ValidationIssue(StrictModel):
@@ -282,6 +315,8 @@ class RenderRequest(StrictModel):
     graph: NodeGraph
     timeline: list[TimelineEvent] = Field(default_factory=list)
     scene: SceneConfig = Field(default_factory=SceneConfig)
+    audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
+    renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
 
 
 ActiveRenderStage = Literal["preparing", "running", "encoding", "verifying"]
@@ -308,6 +343,58 @@ class RenderJobResponse(StrictModel):
     visual_finding_count: int = Field(default=0, alias="visualFindingCount", ge=0)
     budget_seconds: int | None = Field(default=None, alias="budgetSeconds", ge=1)
     budget_deadline: datetime | None = Field(default=None, alias="budgetDeadline")
+    has_audio: bool = Field(default=False, alias="hasAudio")
+    subtitles_url: str | None = Field(default=None, alias="subtitlesUrl")
+
+
+class RendererConfigUpdateRequest(StrictModel):
+    queue_mode: Literal["local", "remote"] = Field(alias="queueMode")
+    default_backend: Literal["cairo", "opengl"] = Field(default="cairo", alias="defaultBackend")
+    url: str | None = Field(default=None, max_length=300)
+    name: str | None = Field(default=None, max_length=60)
+    token: str | None = Field(default=None, max_length=512)
+    token_file: str | None = Field(default=None, alias="tokenFile", max_length=512)
+
+
+class RendererConnectionTestRequest(StrictModel):
+    url: str = Field(min_length=1, max_length=300)
+    name: str | None = Field(default=None, max_length=60)
+    token: str | None = Field(default=None, max_length=512)
+    token_file: str | None = Field(default=None, alias="tokenFile", max_length=512)
+
+
+class AudioProbeResponse(StrictModel):
+    duration: float
+    sample_rate: int | None = Field(default=None, alias="sampleRate")
+    channels: int | None = None
+    codec: str | None = None
+    peaks: list[float] = Field(default_factory=list)
+
+
+class TtsSynthesizeRequest(StrictModel):
+    text: str = Field(min_length=1, max_length=2000)
+    label: str | None = Field(default=None, max_length=120)
+    start: float = Field(default=0.0, ge=0.0, le=3600.0)
+    provider: Literal["auto", "openai", "local"] = "auto"
+    voice: str | None = Field(default=None, max_length=120)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    kind: Literal["voiceover", "music", "sfx"] = "voiceover"
+
+    @field_validator("text")
+    @classmethod
+    def tts_text_not_blank(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Voiceover script text cannot be blank")
+        return normalized
+
+
+class TtsSynthesizeResponse(StrictModel):
+    asset: ProjectAsset
+    probe: AudioProbeResponse
+    clip: AudioClip
+    provider: str
 
 
 class StoredRender(StrictModel):
@@ -354,6 +441,7 @@ class GenerateGraphRequest(StrictModel):
     prompt: str = Field(min_length=5, max_length=1200)
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
+    audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
     scene: SceneConfig = Field(default_factory=SceneConfig)
 
 

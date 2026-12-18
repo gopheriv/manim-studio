@@ -7,11 +7,11 @@ function storageKey(identity: SceneRevisionIdentity): string {
   return `manim-studio.proposal-run.v1:${JSON.stringify(identityParts)}`;
 }
 
-export function readProposalRun(identity: SceneRevisionIdentity): string | null {
+export function readProposalRun(identity: SceneRevisionIdentity, currentRevision?: () => string): string | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(storageKey(identity)) ?? 'null');
-    return value?.revision === identity.revision && typeof value.id === 'string'
-      && /^[0-9a-f-]{36}$/.test(value.id) ? value.id : null;
+    if (!value || typeof value.id !== 'string' || !/^[0-9a-f-]{36}$/.test(value.id)) return null;
+    return value.revision === (currentRevision ? currentRevision() : identity.revision) ? value.id : null;
   } catch {
     return null;
   }

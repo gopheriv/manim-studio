@@ -76,6 +76,8 @@ def download_my_data(request: Request) -> FileResponse:
         path = export_account(account.id)
     except ExportBusy as error:
         raise HTTPException(429, str(error)) from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
     name = f"manim-studio-{account.username}-{datetime.now(UTC):%Y%m%d}.zip"
     return FileResponse(path, media_type="application/zip", filename=name,
                         background=BackgroundTask(path.unlink, missing_ok=True))

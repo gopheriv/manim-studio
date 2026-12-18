@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 from typing import BinaryIO, Protocol
 from urllib.parse import unquote, urlsplit
+
+from .config import get_settings
 
 
 def _local_path_in_data_root(location: str) -> Path | None:
@@ -25,7 +26,16 @@ class ArtifactStore(Protocol):
     def local_path(self, location: str) -> Path | None: ...
     def open(self, location: str) -> BinaryIO: ...
     def read_text(self, location: str) -> str: ...
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None: ...
     def delete(self, location: str) -> None: ...
+
+
+def _local_tail(path: Path, limit: int) -> tuple[int, bytes]:
+    with path.open("rb") as stream:
+        end = stream.seek(0, 2)
+        start = max(0, end - limit)
+        stream.seek(start)
+        return start, stream.read(end - start)
 
 
 class LocalArtifactStore:
@@ -72,6 +82,10 @@ class LocalArtifactStore:
         if path is None:
             raise ValueError("An S3 artifact cannot be read by the local store.")
         return path.read_text(encoding="utf-8", errors="replace")
+
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None:
+        path = self.local_path(location)
+        return _local_tail(path, limit) if path is not None else None
 
     def delete(self, location: str) -> None:
         path = self.local_path(location)
@@ -135,19 +149,43 @@ class S3ArtifactStore:
         finally:
             body.close()
 
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None:
+        path = self.local_path(location)
+        if path is not None:
+            return _local_tail(path, limit)
+        bucket, key = self._location_parts(location)
+        # A missing/rotating log must not break status updates. Never fetch an entire object as a fallback.
+        try:
+            response = self.client.get_object(Bucket=bucket, Key=key, Range=f"bytes=-{limit}")
+            body = response["Body"]
+            try:
+                span = response.get("ContentRange", "")
+                if span.startswith("bytes "):
+                    start = int(span.removeprefix("bytes ").split("-", 1)[0])
+                elif 0 <= response.get("ContentLength", -1) <= limit:
+                    start = 0
+                else:
+                    return None
+                return start, body.read(limit)
+            finally:
+                body.close()
+        except Exception:
+            return None
+
     def delete(self, location: str) -> None:
         bucket, key = self._location_parts(location)
         self.client.delete_object(Bucket=bucket, Key=key)
 
 
 def create_artifact_store() -> ArtifactStore:
-    store_kind = os.environ.get("MANIM_STUDIO_ARTIFACT_STORE", "local").strip().lower()
+    cfg = get_settings().storage
+    store_kind = cfg.backend
     if store_kind == "local":
         return LocalArtifactStore()
     if store_kind != "s3":
         raise ValueError("MANIM_STUDIO_ARTIFACT_STORE must be 'local' or 's3'.")
 
-    bucket = os.environ.get("MANIM_STUDIO_S3_BUCKET", "").strip()
+    bucket = cfg.s3_bucket
     if not bucket:
         raise ValueError("MANIM_STUDIO_S3_BUCKET is required when artifact storage is S3.")
 
@@ -156,25 +194,27 @@ def create_artifact_store() -> ArtifactStore:
 
     client_options: dict[str, object] = {
         "service_name": "s3",
-        "region_name": os.environ.get("MANIM_STUDIO_S3_REGION") or None,
-        "endpoint_url": os.environ.get("MANIM_STUDIO_S3_ENDPOINT_URL") or None,
+        "region_name": cfg.s3_region,
+        "endpoint_url": cfg.s3_endpoint_url,
     }
-    credential_names = {
-        "aws_access_key_id": "MANIM_STUDIO_S3_ACCESS_KEY_ID",
-        "aws_secret_access_key": "MANIM_STUDIO_S3_SECRET_ACCESS_KEY",
-        "aws_session_token": "MANIM_STUDIO_S3_SESSION_TOKEN",
-    }
-    for option, env_name in credential_names.items():
-        value = os.environ.get(env_name)
-        if value:
-            client_options[option] = value
-    addressing_style = os.environ.get("MANIM_STUDIO_S3_ADDRESSING_STYLE", "auto").strip().lower()
+    if cfg.s3_access_key_id:
+        client_options["aws_access_key_id"] = cfg.s3_access_key_id
+    if cfg.s3_secret_access_key:
+        client_options["aws_secret_access_key"] = cfg.s3_secret_access_key
+    if cfg.s3_session_token:
+        client_options["aws_session_token"] = cfg.s3_session_token
+    addressing_style = cfg.s3_addressing_style
     if addressing_style not in {"auto", "path", "virtual"}:
         raise ValueError("MANIM_STUDIO_S3_ADDRESSING_STYLE must be auto, path, or virtual.")
-    client_options["config"] = Config(s3={"addressing_style": addressing_style})
+    client_options["config"] = Config(
+        connect_timeout=10,
+        read_timeout=30,
+        retries={"max_attempts": 3, "mode": "standard"},
+        s3={"addressing_style": addressing_style},
+    )
     client = boto3.client(**client_options)
     return S3ArtifactStore(
         bucket=bucket,
         client=client,
-        prefix=os.environ.get("MANIM_STUDIO_S3_PREFIX", ""),
+        prefix=cfg.s3_prefix,
     )

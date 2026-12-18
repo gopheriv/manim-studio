@@ -8,12 +8,15 @@ dependencies = [
     "uvicorn[standard]==0.41.0",
     "pydantic==2.13.3",
     "manim==0.21.0",
+    "av==17.0.1",
     "sympy==1.14.0",
     "SQLAlchemy==2.1.8",
     "alembic==1.20.1",
     "celery[redis]==5.7.0",
     "psycopg[binary]==3.3.6",
     "boto3==1.43.126",
+    "certifi==2026.10.18",
+    "urllib3==2.8.0",
     "python-multipart==0.0.33",
     "snowballstemmer==3.1.1",
 ]
@@ -35,10 +38,8 @@ constraint-dependencies = [
     "annotated-doc==0.0.4",
     "annotated-types==0.7.0",
     "anyio==4.14.2",
-    "av==17.0.1",
     "beautifulsoup4==4.14.3",
     "botocore==1.43.126",
-    "certifi==2026.10.18",
     "click==8.5.0",
     "cloup==3.0.9",
     "decorator==5.2.1",
@@ -65,7 +66,6 @@ constraint-dependencies = [
     "typing-extensions==4.15.0",
     "typing-inspection==0.4.2",
     "tzdata==2026.2",
-    "urllib3==2.8.0",
     "watchdog==6.0.0",
     "watchfiles==1.2.0",
     "wcwidth==0.8.1",
@@ -82,7 +82,11 @@ line-length = 140
 extend-exclude = ["migrations/versions"]
 
 [tool.ruff.lint]
-# Correctness-focused rules; style is left to review until the codebase is reformatted.
-select = ["E9", "F", "B", "UP", "I"]
+# Production correctness, safety, modern FastAPI/async, logging, and pathlib rules.
+select = ["E9", "F", "B", "UP", "I", "S101", "FAST", "ASYNC", "LOG", "G", "PTH101", "PTH105", "RUF100"]
 # B905: zip() calls rely on documented equal-length inputs; strict= would change failure behaviour.
-ignore = ["B008", "B905", "UP040", "UP047"]
+ignore = ["B905", "UP040", "UP047"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "PTH101", "RUF100"]
+"scripts/**/*.py" = ["S101", "PTH101", "PTH105", "RUF100"]
