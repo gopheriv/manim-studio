@@ -254,8 +254,10 @@ class RenderRepository:
         manifest: ArtifactManifest,
         *,
         extra_metadata: dict[str, Any] | None = None,
+        subtitles: dict[str, Path] | None = None,
     ) -> RenderJob | None:
         from .. import rendering as rendering_pkg
+        from .finalizer import SUBTITLE_MEDIA_TYPES
 
         persisted: list[str] = []
         try:
@@ -264,7 +266,8 @@ class RenderRepository:
                 if record is None:
                     return None
                 if record.owner_id is not None:
-                    ensure_storage_space(session, record.owner_id, manifest.verification.size_bytes)
+                    subtitle_bytes = sum(path.stat().st_size for path in (subtitles or {}).values() if path.is_file())
+                    ensure_storage_space(session, record.owner_id, manifest.verification.size_bytes + subtitle_bytes)
                 session.refresh(record, with_for_update=True)
                 if record.cancel_requested or record.status != "running":
                     return self.manager._job_from_record(record)
@@ -279,12 +282,24 @@ class RenderRepository:
                 persisted.append(
                     self.manager.artifact_store.persist_file(manifest_path, f"renders/{job_id}/manifest.json", "application/json")
                 )
+                metadata = dict(extra_metadata or {})
+                subtitle_locations: dict[str, str] = {}
+                for ext, path in sorted((subtitles or {}).items()):
+                    if ext not in SUBTITLE_MEDIA_TYPES or not path.is_file():
+                        continue
+                    location = self.manager.artifact_store.persist_file(
+                        path, f"renders/{job_id}/subtitles.{ext}", SUBTITLE_MEDIA_TYPES[ext]
+                    )
+                    persisted.append(location)
+                    subtitle_locations[ext] = location
+                if subtitle_locations:
+                    metadata.update(hasSubtitles=True, subtitleLocations=subtitle_locations)
                 completed = self.manager._set_status(
                     job_id,
                     "succeeded",
                     "Render completed and the MP4 artifact was verified.",
                     manifest=published,
-                    extra_metadata=extra_metadata,
+                    extra_metadata=metadata or None,
                     transaction=session,
                 )
                 if completed is None or completed.status != "succeeded":
@@ -348,6 +363,31 @@ class RenderRepository:
             return location if path.is_file() else None
         return location
 
+    def subtitle_location(self, job_id: str, ext: str) -> str | None:
+        """Where a completed job's caption track is stored (ArtifactStore location), or None when it has none.
+
+        Jobs published before captions moved into the ArtifactStore kept them only in the local job directory.
+        """
+        from .. import rendering as rendering_pkg
+
+        with rendering_pkg.session_scope() as session:
+            record = session.get(RenderJobRecord, job_id)
+            if record is None or record.status != "succeeded":
+                return None
+            metadata = record.request_data or {}
+            stored = metadata.get("subtitleLocations") or {}
+            location = stored.get(ext) if isinstance(stored, dict) else None
+            legacy = bool(metadata.get("hasSubtitles"))
+        if location:
+            path = self.manager.artifact_store.local_path(location)
+            if path is None or path.is_file():
+                return location
+        if legacy:
+            fallback = self.manager._job_dir(job_id) / f"subtitles.{ext}"
+            if fallback.is_file():
+                return str(fallback)
+        return None
+
     def queued_ahead(self, job_id: str) -> int | None:
         """How many renders, from any account, are queued or running ahead of this queued one."""
         from .. import rendering as rendering_pkg
@@ -388,7 +428,10 @@ class RenderRepository:
                     return None
                 if changed:
                     task_id = record.task_id
-                    if self.manager.queue_mode == "remote" and (record.request_data or {}).get("remoteJobId"):
+                    if (
+                        self.manager.queue_mode == "remote"
+                        or (record.request_data or {}).get("executionTarget") == "remote"
+                    ) and (record.request_data or {}).get("remoteJobId"):
                         record.request_data = {**record.request_data, "remoteCancelPending": True}
                     if active is not None:
                         active.cancelled.set()
@@ -420,6 +463,9 @@ class RenderRepository:
                 locations = [location for location in (record.artifact_path, record.logs_path) if location]
                 if record.artifact_path and record.artifact_path.endswith("/output.mp4"):
                     locations.append(f"{record.artifact_path.removesuffix('/output.mp4')}/manifest.json")
+                subtitle_locations = (record.request_data or {}).get("subtitleLocations") or {}
+                if isinstance(subtitle_locations, dict):
+                    locations.extend(str(location) for location in subtitle_locations.values() if location)
                 session.delete(record)
         for location in dict.fromkeys(locations):
             if self.manager.artifact_store.local_path(location) is not None:

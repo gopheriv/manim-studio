@@ -17,6 +17,7 @@ from ..proposal_runs import read_proposal_run
 from ..remote_renderer import effective_default_backend, renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import (
     RenderJobResponse,
@@ -93,6 +94,13 @@ def create_render(
             missing_assets = [clip.asset_id for clip in request.audio_tracks if clip.asset_id not in owned_asset_ids]
             if missing_assets:
                 raise HTTPException(status_code=422, detail=f"Unknown or unowned audio asset ID(s): {', '.join(missing_assets[:5])}")
+            audible = any(not clip.muted for clip in request.audio_tracks)
+            if audible and api_support.render_manager.queue_mode == "remote" and not ffmpeg_available():
+                raise HTTPException(
+                    status_code=422,
+                    detail="Remote renders add audio tracks on this machine after download. Install FFmpeg here, "
+                           "or mute the audio tracks to render the animation alone.",
+                )
         api_support.require_scene_access(project_id, request.scene_id)
         analysis = migrate_editor_scene(request.graph, request.timeline, request.scene,
                                         project_id=request.project_id if final_export else project_id, scene_id=request.scene_id)
@@ -268,13 +276,35 @@ def render_artifact(job_id: str) -> FileResponse | StreamingResponse:
 
 
 @router.get("/api/renders/{job_id}/subtitles.{ext}", response_model=None)
-def render_subtitles(job_id: str, ext: Literal["srt", "vtt"]) -> FileResponse:
+def render_subtitles(job_id: str, ext: Literal["srt", "vtt"]) -> FileResponse | StreamingResponse:
     canonical_id = parse_render_id(job_id)
-    job = api_support.render_manager.get(canonical_id)
-    if job is None:
+    manager = api_support.render_manager
+    if manager.get(canonical_id) is None:
         raise HTTPException(status_code=404, detail="Render job not found")
-    subtitle_path = api_support.render_manager._job_dir(canonical_id) / f"subtitles.{ext}"
-    if not subtitle_path.is_file():
+    location = manager.subtitle_location(canonical_id, ext)
+    if location is None:
         raise HTTPException(status_code=404, detail="This render has no subtitle track")
-    media_type = "text/vtt; charset=utf-8" if ext == "vtt" else "text/plain; charset=utf-8"
-    return FileResponse(subtitle_path, media_type=media_type, filename=f"manim-studio-{canonical_id}.{ext}")
+    media_type = SUBTITLE_MEDIA_TYPES[ext]
+    filename = f"manim-studio-{canonical_id}.{ext}"
+    path = manager.artifact_store.local_path(location)
+    if path is not None:
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="This render has no subtitle track")
+        return FileResponse(path, media_type=media_type, filename=filename)
+    try:
+        body = manager.artifact_store.open(location)
+    except Exception as error:
+        raise HTTPException(status_code=409, detail="The subtitle track is unavailable in object storage") from error
+
+    def stream_subtitles():
+        try:
+            while chunk := body.read(256 * 1024):
+                yield chunk
+        finally:
+            body.close()
+
+    return StreamingResponse(
+        stream_subtitles(),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

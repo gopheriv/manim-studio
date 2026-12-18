@@ -365,6 +365,97 @@
   overflow-wrap: anywhere;
 }
 
+.approximate-preview canvas {
+  transition: opacity 120ms ease;
+}
+
+.approximate-preview.is-updating canvas {
+  opacity: .92;
+}
+
+.stage-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.approximate-preview.is-dragging .stage-overlay {
+  cursor: grabbing;
+}
+
+.stage-gizmo-bounds {
+  fill: none;
+  stroke: #9cdbcf;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.stage-gizmo-ghost {
+  fill: #9cdbcf1f;
+  stroke: #e9fffa;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  pointer-events: none;
+}
+
+.stage-gizmo-handle {
+  fill: #101722;
+  stroke: #9cdbcf;
+  stroke-width: 1.5;
+  cursor: grab;
+}
+
+.stage-gizmo-handle.handle-move {
+  fill: #9cdbcf;
+  stroke: #101722;
+  cursor: move;
+}
+
+.stage-gizmo-handle.handle-radius,
+.stage-gizmo-handle.handle-size,
+.stage-gizmo-handle.handle-font {
+  cursor: nwse-resize;
+}
+
+.stage-gizmo-handle:hover,
+.stage-gizmo-handle.active {
+  fill: #e4ad75;
+  stroke: #fff4e6;
+}
+
+.stage-readout {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  max-width: 70%;
+  padding: 3px 6px;
+  overflow: hidden;
+  color: #dff7f2;
+  background: #101722e6;
+  border: 1px solid #2f5d5a;
+  border-radius: var(--radius-sm);
+  font: 10px var(--mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.approximate-fidelity {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 3px 6px;
+  color: #f2d39a;
+  background: #2a2216e6;
+  border: 1px solid #6b5530;
+  border-radius: var(--radius-sm);
+  font: 10px var(--sans);
+}
+
 .lesson-card {
   flex: 0 0 auto;
   padding: 6px 11px 7px;
@@ -449,14 +540,39 @@
   text-align: left;
 }
 
-.engine-status-button {
-  cursor: pointer;
-  font: inherit;
-  transition: border-color 140ms ease, filter 140ms ease;
+.engine-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
-.engine-status-button:hover {
-  filter: brightness(1.12);
+.engine-status-group .engine-status {
+  margin-right: 0;
+}
+
+.engine-settings-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid #2a3b4b;
+  border-radius: 20px;
+  background: #111b25;
+  color: #8eb0be;
+  font: 9px var(--mono);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.engine-settings-button:hover {
+  border-color: #3f6a73;
+  color: #9be8da;
+}
+
+.engine-settings-button:focus-visible {
+  outline: 2px solid #9cdbcf;
+  outline-offset: 1px;
 }
 
 .renderer-pill-button {

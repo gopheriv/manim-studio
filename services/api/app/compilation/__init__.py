@@ -1,6 +1,7 @@
 """Modular scene compilation package (IR models, analysis, emitters, and source generation)."""
 from __future__ import annotations
 
+from ..ir import SceneRequirements, compute_scene_requirements
 from .analysis import _animation_tree, _initially_visible, _lower_scene, _topological_nodes, follow_anchors, lower_scene
 from .compiler import _generate_code, compile_analysis, compile_graph, compile_ir
 from .emitters import (
@@ -41,6 +42,7 @@ __all__ = [
     "AnimationIR",
     "ObjectIR",
     "SceneIR",
+    "SceneRequirements",
     "_analytic_path_position",
     "_animation_expression",
     "_animation_tree",
@@ -65,6 +67,7 @@ __all__ = [
     "compile_analysis",
     "compile_graph",
     "compile_ir",
+    "compute_scene_requirements",
     "follow_anchors",
     "lower_scene",
 ]

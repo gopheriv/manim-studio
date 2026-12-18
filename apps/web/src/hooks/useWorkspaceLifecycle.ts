@@ -15,6 +15,7 @@ import {
 import { toProjectDocument, useStudio } from '../store';
 import type { ProjectAsset, ProjectDocument, SavedGraphComponentSummary } from '../types';
 import { projectSavedMessage } from '../workspaceLabels';
+import { pruneDeletedAssetClips } from '../workspace/audioClips';
 import {
   makeStarterGraph,
   portableAssetFile,
@@ -443,10 +444,21 @@ export function useWorkspaceLifecycle({
         ?? [];
       const nextAssets = previous.filter((asset) => asset.id !== assetId);
       queryClient.setQueryData(queryKeys.projectAssets(projectId), nextAssets);
-      useStudio.setState((state) => (
-        state.project?.id === projectId ? { project: { ...state.project, assets: nextAssets } } : {}
-      ));
-      setMessage({ kind: 'success', text: 'Asset removed from the project.' });
+      // Clips that played the deleted file would fail the next render, so they leave the scenes and the history too.
+      let prunedClips = 0;
+      useStudio.setState((state) => {
+        if (state.project?.id !== projectId) return {};
+        const withAssets = { ...state, project: { ...state.project, assets: nextAssets } };
+        const { removed, patch } = pruneDeletedAssetClips(withAssets, assetId);
+        prunedClips = removed;
+        return { project: withAssets.project, ...patch, ...(removed ? { dirty: true } : {}) };
+      });
+      setMessage({
+        kind: 'success',
+        text: prunedClips
+          ? `Asset removed from the project, with ${prunedClips} audio clip${prunedClips === 1 ? '' : 's'} that played it.`
+          : 'Asset removed from the project.',
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.accountStorage });
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Asset deletion failed.' });

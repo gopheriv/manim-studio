@@ -22,15 +22,15 @@ from ..compiler import _var
 from ..config import get_settings
 from ..engine import get_engine
 from ..ir import AnimationSceneIR
-from ..models import ProjectRecord, RenderJobRecord
+from ..models import RenderJobRecord
 from ..observability.logging import bind_request_id, current_request_id
-from ..render_identity import ArtifactManifest, VideoVerification, canonical_hash, content_hash, verify_profile
-from ..schemas import AudioClip, ProjectAsset, ValidationIssue
-from ..services.audio import build_subtitles, mux_audio_tracks
+from ..render_identity import ArtifactManifest, VideoVerification, verify_profile
+from ..schemas import AudioClip, ValidationIssue
 from ..telemetry import elapsed_ms, stage
 from ..telemetry import record as record_telemetry
 from ..visual.contract import VisualReport
 from .diagnostics import SANDBOX_BUSY, _record_sandbox_memory, _runtime_diagnostics, sandbox_required
+from .finalizer import AUDIO_INPUTS_DIR, audio_clips_from_metadata
 from .models import (
     _CANDIDATE_BUDGET_MESSAGE,
     _NATIVE_LOCK,
@@ -100,11 +100,9 @@ class RenderExecutionRunner:
         diagnostics: list[ValidationIssue] = []
         media_dir = job_dir / f"media-{job.attempt}"
         output_path = job_dir / "output.mp4"
-        audio_inputs_dir = job_dir / "audio_inputs"
+        audio_inputs_dir = job_dir / AUDIO_INPUTS_DIR
         renderer_backend = str(metadata.get("rendererBackend") or "cairo")
-        raw_audio_tracks = metadata.get("audioTracks") or []
-        audio_clips = [AudioClip.model_validate(item) for item in raw_audio_tracks] if raw_audio_tracks else []
-        active_audio_clips = [clip for clip in audio_clips if not clip.muted]
+        active_audio_clips = audio_clips_from_metadata(metadata)
         try:
             if renderer_backend == "opengl" and sandbox_required():
                 raise RuntimeError(
@@ -118,7 +116,7 @@ class RenderExecutionRunner:
             env = self.manager._renderer_environment()
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
             code = (job_dir / "scene.py").read_text(encoding="utf-8")
-            materialized_audio, audio_asset_hashes = self._materialize_audio_clips(
+            materialized_audio, audio_asset_hashes = self.manager.finalizer.materialize_audio(
                 job.project_id,
                 active_audio_clips,
                 audio_inputs_dir,
@@ -222,24 +220,6 @@ class RenderExecutionRunner:
                     if artifact.read(8)[4:8] != b"ftyp":
                         raise RuntimeError("ManimCE output did not contain a valid MP4 file signature.")
                 shutil.copy2(candidates[0], output_path)
-                has_audio = False
-                has_subtitles = False
-                if materialized_audio:
-                    log.write(f"\nMuxing {len(materialized_audio)} audio track(s) into output.mp4...\n")
-                    log.flush()
-                    muxed_path = job_dir / "output-muxed.mp4"
-                    mux_audio_tracks(
-                        output_path,
-                        materialized_audio,
-                        muxed_path,
-                        timeout=_candidate_budget_remaining(deadline, min(120.0, float(self.manager.timeout_seconds))),
-                    )
-                    muxed_path.replace(output_path)
-                    has_audio = True
-                if any(clip.caption_text and clip.caption_text.strip() for clip in active_audio_clips):
-                    (job_dir / "subtitles.srt").write_text(build_subtitles(active_audio_clips, "srt"), encoding="utf-8")
-                    (job_dir / "subtitles.vtt").write_text(build_subtitles(active_audio_clips, "vtt"), encoding="utf-8")
-                    has_subtitles = True
                 with stage("artifact_verification", job_id=job_id, attempt=job.attempt):
                     if deadline is None:
                         verification = rendering_pkg.verify_video(output_path, self.manager.timeout_seconds)
@@ -262,6 +242,21 @@ class RenderExecutionRunner:
                         sampled_frames=len(visual_report.samples),
                         finding_count=len(visual_report.findings) + visual_report.omitted_findings,
                     )
+                # Audio and captions are applied after the silent video was verified and its frames assessed, so
+                # sampled timestamps and native label traces keep matching; a changed MP4 is verified again.
+                with stage("render_finalization", job_id=job_id, attempt=job.attempt, audio_tracks=len(materialized_audio)):
+                    media = self.manager.finalizer.finalize(
+                        job_dir=job_dir,
+                        output_path=output_path,
+                        clips=active_audio_clips,
+                        materialized=materialized_audio,
+                        timeout=_candidate_budget_remaining(deadline, min(120.0, float(self.manager.timeout_seconds))),
+                        verify_timeout=self.manager.timeout_seconds,
+                        log=log,
+                    )
+                if media.verification is not None:
+                    verify_profile(media.verification, identity.render_profile)
+                    verification = media.verification
                 environment_after = rendering_pkg.capture_environment(code, renderer=renderer_backend)
                 if active.cancelled.is_set() or self.manager._cancel_requested(job_id):
                     final_job = self.manager._set_status(job_id, "cancelled", "Render cancelled during verification.")
@@ -283,8 +278,13 @@ class RenderExecutionRunner:
                     diagnostics=identity.environment.findings + environment_after.findings,
                     visualReport=visual_report,
                 )
-                extra_meta = {"hasAudio": has_audio, "hasSubtitles": has_subtitles} if (has_audio or has_subtitles) else None
-                final_job = self.manager._publish_output(job_id, output_path, manifest, extra_metadata=extra_meta)
+                final_job = self.manager._publish_output(
+                    job_id,
+                    output_path,
+                    manifest,
+                    extra_metadata=media.extra_metadata(),
+                    subtitles=media.subtitles or None,
+                )
                 if final_job is None or final_job.status != "succeeded":
                     return
                 log.write(f"\nVerified output.mp4 ({(job_dir / 'output.mp4').stat().st_size} bytes) in {time.monotonic() - started:.1f}s.\n")
@@ -335,50 +335,8 @@ class RenderExecutionRunner:
         clips: list[AudioClip],
         dest_dir: Path,
     ) -> tuple[list[tuple[AudioClip, Path]], dict[str, str]]:
-        """Materialize project-owned audio assets into ``dest_dir`` and return deterministic hashes."""
-        if not clips:
-            return [], {}
-        if not project_id:
-            raise RuntimeError("Audio tracks require a saved project with uploaded audio assets.")
-        from .. import rendering as rendering_pkg
-        from ..api_support import asset_location_is_owned
-
-        with rendering_pkg.session_scope() as session:
-            record = session.get(ProjectRecord, project_id)
-            raw_assets = (record.document or {}).get("assets", []) if record is not None else []
-        assets_by_id = {
-            asset.id: asset
-            for raw in raw_assets
-            for asset in [ProjectAsset.model_validate(raw)]
-            if asset_location_is_owned(asset.location, project_id, asset.id)
-        }
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        store = self.manager.artifact_store
-        materialized: list[tuple[AudioClip, Path]] = []
-        hashes: dict[str, str] = {}
-        for index, clip in enumerate(clips):
-            asset = assets_by_id.get(clip.asset_id)
-            if asset is None:
-                raise RuntimeError(f"Audio asset '{clip.asset_id}' was not found in this project.")
-            suffix = Path(asset.name).suffix or ".audio"
-            local_source = store.local_path(asset.location)
-            target = dest_dir / f"clip-{index}{suffix}"
-            if local_source is not None and local_source.is_file():
-                shutil.copy2(local_source, target)
-            else:
-                body = store.open(asset.location)
-                try:
-                    with target.open("wb") as out:
-                        while chunk := body.read(1024 * 1024):
-                            out.write(chunk)
-                finally:
-                    body.close()
-            hashes[f"audio:{clip.id}"] = canonical_hash({
-                "assetSha256": content_hash(target),
-                "clip": clip.model_dump(mode="json", by_alias=True),
-            })
-            materialized.append((clip, target))
-        return materialized, hashes
+        """Compatibility delegate: audio materialization lives in the shared RenderFinalizer."""
+        return self.manager.finalizer.materialize_audio(project_id, clips, dest_dir)
 
     @staticmethod
     def remove_earlier_attempts(job_dir: Path, current: Path) -> None:

@@ -4,17 +4,105 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, JsonValue
 
 from .registry import COMPONENT_BY_ID
 from .schemas import GraphEdge, GraphNode, GraphRequest, NodeGraph, SceneConfig, StrictModel, SymbolicClaim, TimelineEvent, ValidationIssue
 from .telemetry import stage
-from .temporal import EventAccess, event_end, stable_event_ids
+from .temporal import (
+    FIXED_OVERLAY_CAMERA_KINDS,
+    EventAccess,
+    event_end,
+    is_2d_camera_kind,
+    is_3d_camera_kind,
+    stable_event_ids,
+)
 from .validator import ValidationOutcome, validate_graph
 from .verification.math import symbolic_claim
+
+TEX_MANIM_SYMBOLS = frozenset({
+    "MathTex",
+    "Tex",
+    "Matrix",
+    "BraceLabel",
+    "DecimalNumber",
+    "Integer",
+    "MathTable",
+    "BulletedList",
+    "Title",
+    "BarChart",
+})
+TEX_KINDS = frozenset({
+    "formula",
+    "math_terms",
+    "matrix",
+    "transform_matching_tex",
+    "text_decimal_number",
+    "text_integer",
+    "text_brace_label",
+    "text_bullet_list",
+    "text_title",
+    "text_math_table",
+    "text_formula_substitution",
+    "text_select_tex_part",
+    "text_number_line_labels",
+    "text_matrix_entry_label",
+    "binding_decimal_readout",
+    "binding_coordinate_label",
+    "binding_distance_segment",
+    "statistics_bar_chart",
+})
+
+
+@dataclass(frozen=True)
+class SceneRequirements:
+    needs_3d: bool = False
+    needs_moving_camera: bool = False
+    needs_tex: bool = False
+    needs_fixed_overlay: bool = False
+
+    @property
+    def scene_class(self) -> Literal["Scene", "MovingCameraScene", "ThreeDScene"]:
+        if self.needs_3d:
+            return "ThreeDScene"
+        if self.needs_moving_camera:
+            return "MovingCameraScene"
+        return "Scene"
+
+
+def compute_scene_requirements(
+    definitions: Iterable[Mapping[str, Any]],
+    parameters: Iterable[Mapping[str, Any]] | None = None,
+) -> SceneRequirements:
+    items = list(definitions)
+    param_list = list(parameters) if parameters is not None else [{} for _ in items]
+    needs_3d = False
+    needs_moving_camera = False
+    needs_tex = False
+    needs_fixed_overlay = False
+    for definition, params in zip(items, param_list, strict=True):
+        kind = str(definition.get("kind", ""))
+        if kind.startswith("three_d_") or is_3d_camera_kind(kind) or kind == "plot_volume_of_revolution":
+            needs_3d = True
+        if is_2d_camera_kind(kind):
+            needs_moving_camera = True
+        if kind in FIXED_OVERLAY_CAMERA_KINDS:
+            needs_fixed_overlay = True
+        symbols = set(definition.get("manimSymbols", ()))
+        if kind in TEX_KINDS or bool(symbols & TEX_MANIM_SYMBOLS) or (
+            kind in {"plot_number_line", "number_line"} and bool(params.get("include_numbers", False))
+        ):
+            needs_tex = True
+    return SceneRequirements(
+        needs_3d=needs_3d,
+        needs_moving_camera=needs_moving_camera,
+        needs_tex=needs_tex,
+        needs_fixed_overlay=needs_fixed_overlay,
+    )
 
 
 class IRModel(StrictModel):
@@ -124,7 +212,7 @@ class RendererIR(IRModel):
     engine: Literal["manim_ce"] = "manim_ce"
     engine_version: Literal["0.21.0"] = "0.21.0"
     renderer: Literal["cairo"] = "cairo"
-    scene_class: Literal["Scene", "ThreeDScene"] = "Scene"
+    scene_class: Literal["Scene", "MovingCameraScene", "ThreeDScene"] = "Scene"
 
 
 class AnimationSceneIR(IRModel):
@@ -146,6 +234,13 @@ class AnimationSceneIR(IRModel):
 
     def digest(self) -> str:
         return hashlib.sha256(self.canonical_bytes()).hexdigest()
+
+    @property
+    def requirements(self) -> SceneRequirements:
+        return compute_scene_requirements(
+            (COMPONENT_BY_ID.get(node.component_id, {"kind": node.component_id}) for node in self.nodes),
+            (node.parameters for node in self.nodes),
+        )
 
 
 class IRMigrationRequest(GraphRequest):
@@ -268,14 +363,14 @@ def migrate_editor_scene(graph: NodeGraph, timeline: list[TimelineEvent], config
             read_set=tuple(IRResource(node_id=item.node_id, property=item.property) for item in sorted(access.reads)),
             write_set=tuple(IRResource(node_id=item.node_id, property=item.property) for item in sorted(access.writes)),
         ))
-    three_d = any(
-        definition["kind"].startswith(("three_d_", "camera_")) or definition["kind"] == "plot_volume_of_revolution"
-        for definition in definitions.values()
+    requirements = compute_scene_requirements(
+        definitions.values(),
+        (validation.parameters[node_id] for node_id in definitions),
     )
     return IRAnalysis(AnimationSceneIR(
         project_id=project_id, scene_id=scene_id, source_graph_version=graph.schema_version,
         nodes=nodes, connections=tuple(connections), events=tuple(events), constraints=tuple(constraints),
-        config=config, backend=RendererIR(scene_class="ThreeDScene" if three_d else "Scene"),
+        config=config, backend=RendererIR(scene_class=requirements.scene_class),
     ), validation)
 
 

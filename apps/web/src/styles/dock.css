@@ -421,6 +421,44 @@
   background-size: 12.5% 100%;
 }
 
+.ruler-track {
+  cursor: pointer;
+}
+
+.timeline-loop-region {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: #4e9a8f1f;
+  border-left: 1px solid #59a99d66;
+  border-right: 1px solid #59a99d66;
+  pointer-events: none;
+}
+
+.timeline-loop-region.enabled {
+  background: #52baa933;
+  border-left-color: #7ee3d2;
+  border-right-color: #7ee3d2;
+}
+
+.timeline-marker {
+  position: absolute;
+  top: 1px;
+  z-index: 4;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  transform: translateX(-50%) rotate(45deg);
+  border: 1px solid #f7d996;
+  background: #e4ad75;
+  cursor: pointer;
+}
+
+.timeline-marker:hover {
+  background: #fff0c7;
+}
+
 .timeline-playhead {
   position: absolute;
   z-index: 3;
@@ -518,6 +556,15 @@
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.timeline-clip.is-dragging {
+  cursor: grabbing;
+  border-color: #9cdbcf;
+  box-shadow: 0 0 0 1px #9cdbcf66;
+  z-index: 4;
 }
 
 .timeline-clip:hover {
@@ -677,6 +724,62 @@
 
 .timeline-foot button:hover {
   color: #93d8ce;
+}
+
+.timeline-transport {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.timeline-foot .transport-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 4px;
+  border: 1px solid #263440;
+  border-radius: var(--radius-sm);
+  background: #121c25;
+  color: #9bb0bf;
+  font: 600 8px var(--mono);
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+.timeline-foot .transport-btn:hover {
+  border-color: #3e6b6a;
+  color: #dff7f2;
+}
+
+.timeline-foot .transport-btn.active {
+  border-color: #63c5b5;
+  background: #163332;
+  color: #9be8da;
+}
+
+.timeline-foot .transport-btn.has-bound {
+  border-color: #426d68;
+  color: #95d3c8;
+}
+
+.transport-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: #24323e;
+}
+
+.transport-rate {
+  height: 21px;
+  padding: 0 4px;
+  border: 1px solid #263440;
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: #9bb0bf;
+  font: 8px var(--mono);
+  cursor: pointer;
 }
 
 /* Assets */

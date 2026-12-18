@@ -38,17 +38,28 @@ class PreviewRenderer:
         compiler: str | None = None,
         profile: dict[str, Any] | None = None,
         source_map: list[SourceMapEntry] | None = None,
+        renderer: str = "cairo",
     ) -> tuple[bytes, int]:
         """Render one cached low-quality scene and extract a still frame at the requested time."""
         from .. import rendering as rendering_pkg
 
+        if renderer not in {"cairo", "opengl"}:
+            raise ValueError(f"Unsupported preview renderer '{renderer}'.")
+        if renderer == "opengl" and sandbox_required():
+            raise ValueError(
+                "OpenGL GPU previews are unavailable inside the CPU container sandbox. "
+                "Switch to Cairo or a GPU remote renderer."
+            )
         started = time.monotonic()
         preview_root = data_root() / "previews"
         if owner := account_id.get():
             preview_root /= owner
         preview_root.mkdir(parents=True, exist_ok=True)
         with stage("preview_dependencies"):
-            identity = rendering_pkg.render_identity(code, ir_digest=ir_digest, compiler=compiler, profile=profile)
+            # The backend is part of the dependency inventory, so Cairo and OpenGL previews never share a cache entry.
+            identity = rendering_pkg.render_identity(
+                code, ir_digest=ir_digest, compiler=compiler, profile=profile, renderer=renderer
+            )
         key = identity.cache_key()
         entry = preview_root / key
         with preview_slot(self.manager.timeout_seconds), self.manager.preview_lock:
@@ -62,6 +73,7 @@ class PreviewRenderer:
                     entry.mkdir(parents=True, exist_ok=True)
                     video = entry / f"output-{rendering_pkg.uuid4().hex}.mp4"
                     started_at = datetime.now(UTC)
+                    backend_options = {"renderer": renderer} if renderer != "cairo" else {}
                     with stage("preview_native_render"):
                         self.manager._render_preview_video(
                             code,
@@ -69,10 +81,11 @@ class PreviewRenderer:
                             entry,
                             source_map=source_map,
                             reuse_native=identity.environment.cacheable,
+                            **backend_options,
                         )
                     verification = rendering_pkg.verify_video(video, self.manager.timeout_seconds)
                     verify_profile(verification, identity.render_profile)
-                    environment_after = rendering_pkg.capture_environment(code)
+                    environment_after = rendering_pkg.capture_environment(code, **backend_options)
                     manifest = ArtifactManifest(
                         identity=identity,
                         startedAt=started_at,
@@ -101,13 +114,17 @@ class PreviewRenderer:
         *,
         source_map: list[SourceMapEntry] | None = None,
         reuse_native: bool = True,
+        renderer: str = "cairo",
     ) -> None:
         from .. import rendering as rendering_pkg
 
         if self.manager.queue_mode == "remote":
             raise RuntimeError("Still frames render on the private renderer in remote mode.")
         isolated = sandbox_required()
-        job_dir = preview_root / ("native" if reuse_native and not isolated else f"native-{rendering_pkg.uuid4().hex}")
+        if renderer == "opengl" and isolated:
+            raise ValueError("OpenGL GPU previews are unavailable inside the CPU container sandbox.")
+        native_name = "native" if renderer == "cairo" else f"native-{renderer}"
+        job_dir = preview_root / (native_name if reuse_native and not isolated else f"native-{rendering_pkg.uuid4().hex}")
         job_dir.mkdir(parents=True, exist_ok=True)
         if source_map:
             (job_dir / "source-map.json").write_bytes(_source_map_adapter.dump_json(source_map, by_alias=True))
@@ -115,7 +132,7 @@ class PreviewRenderer:
             source = job_dir / "scene.py"
             source.write_text(code, encoding="utf-8")
             media_dir = job_dir / "media"
-            command = get_engine().render_command(source, media_dir, "preview")
+            command = get_engine().render_command(source, media_dir, "preview", renderer=renderer)
             if isolated:
                 media_dir.mkdir()
                 command = self.manager._sandbox_command(source, media_dir, "preview")

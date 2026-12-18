@@ -88,6 +88,18 @@ def _json(archive: zipfile.ZipFile, name: str, payload: object) -> None:
     )
 
 
+def _subtitle_locations(job: RenderJobRecord) -> list[tuple[str, str]]:
+    """Stored caption tracks of a render: ArtifactStore locations, or the legacy job-directory copies."""
+    metadata = job.request_data or {}
+    stored = metadata.get("subtitleLocations")
+    if isinstance(stored, dict) and stored:
+        return [(ext, str(location)) for ext, location in sorted(stored.items()) if ext in {"srt", "vtt"} and location]
+    if metadata.get("hasSubtitles"):
+        job_dir = api_support.render_manager._job_dir(job.id)
+        return [(ext, str(job_dir / f"subtitles.{ext}")) for ext in ("srt", "vtt")]
+    return []
+
+
 def _exports_dir() -> Path:
     directory = data_root() / "exports"
     directory.mkdir(parents=True, exist_ok=True)
@@ -175,6 +187,7 @@ def _write_export(owner: str, path: Path) -> None:
                 },
                 job.artifact_path,
                 job.logs_path,
+                _subtitle_locations(job),
             )
             for job in renders
         ]
@@ -193,7 +206,8 @@ def _write_export(owner: str, path: Path) -> None:
             "README.txt",
             "Manim Studio data export.\n\nprojects/<id>/project.json: each project with its scenes, "
             "graphs and timelines; revisions.json: saved scene revisions; assets/: uploaded files.\n"
-            "renders/<id>/render.json: render details and manifest; output.mp4 and render.log when stored.\n"
+            "renders/<id>/render.json: render details and manifest; output.mp4, render.log and subtitles.srt/.vtt "
+            "captions when stored.\n"
             "templates/: saved graph components. ai-runs/: AI proposal runs.\n",
         )
         for folder, payload, asset_entries in project_snapshots:
@@ -202,11 +216,13 @@ def _write_export(owner: str, path: Path) -> None:
                 copy_stored(archive, location, archive_name)
         for project_id, entries in revisions_by_project.items():
             _json(archive, f"projects/{project_id}/revisions.json", entries)
-        for job_id, payload, artifact_path, logs_path in render_snapshots:
+        for job_id, payload, artifact_path, logs_path, subtitle_locations in render_snapshots:
             folder = f"renders/{job_id}"
             _json(archive, f"{folder}/render.json", payload)
             copy_stored(archive, artifact_path, f"{folder}/output.mp4")
             copy_stored(archive, logs_path, f"{folder}/render.log")
+            for ext, location in subtitle_locations:
+                copy_stored(archive, location, f"{folder}/subtitles.{ext}")
         for template_id, payload in template_snapshots:
             _json(archive, f"templates/{template_id}.json", payload)
         for run_id, payload in run_snapshots:

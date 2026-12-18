@@ -10,6 +10,8 @@ export type SceneOutput = {
   compiledIdentity?: SceneRevisionIdentity;
   job?: RenderJob | null;
   renderIdentity?: SceneRevisionIdentity;
+  /** Composition (scene + audio mix + backend) the job rendered; absent for jobs picked from history. */
+  renderComposition?: SceneRevisionIdentity;
 };
 
 export type SceneOutputMap = Record<string, SceneOutput>;

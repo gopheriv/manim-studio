@@ -1,18 +1,27 @@
 import { useEffect, type RefObject } from 'react';
-import { getEditorShortcut } from '../keyboard';
+import { getEditorShortcut, getTransportShortcut } from '../keyboard';
 import { useStudio } from '../store';
+import type { StudioTransportControls } from './useStudioTransport';
 
 export function useWorkspaceShortcuts({
   openingExample,
   librarySearchRef,
   onSave,
   onCompile,
+  transport,
 }: {
   openingExample: boolean;
   librarySearchRef: RefObject<HTMLInputElement | null>;
   onSave: () => Promise<boolean>;
   onCompile: () => Promise<void>;
+  transport?: Pick<StudioTransportControls, 'toggle' | 'stepFrames' | 'setLoopIn' | 'setLoopOut' | 'addMarker'>;
 }) {
+  const toggleTransport = transport?.toggle;
+  const stepFrames = transport?.stepFrames;
+  const setLoopIn = transport?.setLoopIn;
+  const setLoopOut = transport?.setLoopOut;
+  const addMarker = transport?.addMarker;
+
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest('dialog[open], [role="dialog"]')) return;
@@ -61,9 +70,36 @@ export function useWorkspaceShortcuts({
       } else if (action === 'compile') {
         event.preventDefault();
         void onCompile();
+      } else if (toggleTransport && stepFrames && setLoopIn && setLoopOut && addMarker) {
+        const playback = getTransportShortcut(event);
+        if (playback === 'toggle') {
+          event.preventDefault();
+          toggleTransport();
+        } else if (playback === 'step-back') {
+          event.preventDefault();
+          stepFrames(-1);
+        } else if (playback === 'step-forward') {
+          event.preventDefault();
+          stepFrames(1);
+        } else if (playback === 'step-back-10') {
+          event.preventDefault();
+          stepFrames(-10);
+        } else if (playback === 'step-forward-10') {
+          event.preventDefault();
+          stepFrames(10);
+        } else if (playback === 'loop-in') {
+          event.preventDefault();
+          setLoopIn();
+        } else if (playback === 'loop-out') {
+          event.preventDefault();
+          setLoopOut();
+        } else if (playback === 'marker') {
+          event.preventDefault();
+          addMarker();
+        }
       }
     };
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
-  }, [librarySearchRef, onCompile, onSave, openingExample]);
+  }, [addMarker, librarySearchRef, onCompile, onSave, openingExample, setLoopIn, setLoopOut, stepFrames, toggleTransport]);
 }

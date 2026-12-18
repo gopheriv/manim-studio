@@ -21,8 +21,14 @@ from ..graph_patches import (
 from ..ir import AnimationSceneIR, IRMigrationRequest, IRMigrationResponse, migrate_editor_scene
 from ..pipeline.visual_twin import TwinReport, run_twin
 from ..proposal_runs import read_proposal_run, record_proposal_approval
-from ..remote_renderer import RendererRejected, RendererUnavailable, remote_queue, require_available_renderer
-from ..rendering import PreviewRenderFailed
+from ..remote_renderer import (
+    RendererRejected,
+    RendererUnavailable,
+    effective_default_backend,
+    remote_queue,
+    require_available_renderer,
+)
+from ..rendering import PreviewRenderFailed, sandbox_required
 from ..retrieval.knowledge import knowledge_index
 from ..scene_evaluator import EvaluatedScene, evaluate_scene
 from ..schemas import (
@@ -117,20 +123,28 @@ def compile_canonical_scene(ir: AnimationSceneIR) -> CompileResult:
 @router.post("/api/graphs/preview-frame", response_model=None)
 def preview_frame(request: PreviewFrameRequest) -> Response:
     admit_preview()
+    backend = request.renderer_backend or effective_default_backend()
     if remote_queue():
-        return _remote_preview_frame(request)
+        return _remote_preview_frame(request, backend)
+    if backend == "opengl" and sandbox_required():
+        raise HTTPException(
+            status_code=422,
+            detail="OpenGL GPU previews are unavailable inside the CPU container sandbox. "
+                   "Switch the preview to Cairo or use a GPU remote renderer.",
+        )
     preview_scene = request.scene.model_copy(update={"quality": "preview"})
     compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
     if not compiled.valid or compiled.code is None:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
     duration = max((event.start + event.duration for event in request.timeline), default=0.2)
     requested_time = min(request.time, duration)
+    backend_options = {"renderer_backend": backend} if backend != "cairo" else {}
     try:
         with stage("native_preview"):
             image, duration_ms = api_support.render_manager.preview_frame(
                 compiled.code, requested_time, ir_digest=compiled.ir_digest, compiler=compiled.compiler_version,
                 profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-                source_map=compiled.source_map,
+                source_map=compiled.source_map, **backend_options,
             )
     except PreviewRenderFailed as error:
         detail = [issue.model_dump(by_alias=True) for issue in error.diagnostics]
@@ -146,17 +160,19 @@ def preview_frame(request: PreviewFrameRequest) -> Response:
     })
 
 
-def _remote_preview_frame(request: PreviewFrameRequest) -> Response:
+def _remote_preview_frame(request: PreviewFrameRequest, backend: str = "cairo") -> Response:
     """Still frames come from the private renderer too; Manim never starts on this machine in remote mode."""
     preview_scene = request.scene.model_copy(update={"quality": "preview"})
     compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
     if not compiled.valid or compiled.code is None:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
+    payload = request.model_dump(mode="json", by_alias=True)
+    if backend != "cairo":  # The renderer applies the selected backend (it rejects OpenGL inside a CPU sandbox).
+        payload["rendererBackend"] = backend
     try:
         renderer = require_available_renderer()
         with stage("remote_preview"):
-            image, headers = renderer.preview_frame(request.model_dump(mode="json", by_alias=True),
-                                                    timeout=api_support.render_manager.timeout_seconds + 30)
+            image, headers = renderer.preview_frame(payload, timeout=api_support.render_manager.timeout_seconds + 30)
     except RendererUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except RendererRejected as error:

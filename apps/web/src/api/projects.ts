@@ -28,8 +28,8 @@ export const projectsApi = {
   audioCapabilities: () => request<AudioCapabilities>('/api/audio/capabilities'),
   synthesizeVoiceover: (projectId: string, payload: TtsSynthesizeRequest) =>
     request<TtsSynthesizeResponse>(`/api/projects/${projectId}/audio/tts`, { method: 'POST', body: JSON.stringify(payload) }),
-  probeAudioAsset: (projectId: string, assetId: string) =>
-    request<AudioProbe>(`/api/projects/${projectId}/assets/${assetId}/probe`),
+  probeAudioAsset: (projectId: string, assetId: string, signal?: AbortSignal) =>
+    request<AudioProbe>(`/api/projects/${projectId}/assets/${assetId}/probe`, { signal }),
   components: () => request<ComponentDefinition[]>('/api/components'),
   projects: () => request<ProjectDocument[]>('/api/projects'),
   examples: () => request<ProjectDocument[]>('/api/examples'),

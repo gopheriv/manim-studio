@@ -17,11 +17,12 @@ from sqlalchemy.orm import Session
 from ..account_context import account_id
 from ..account_quotas import admit_queued_render, ensure_render_storage, lock_account
 from ..artifact_storage import ArtifactStore, create_artifact_store
-from ..config import get_settings, parse_positive_int_env
+from ..config import parse_positive_int_env
 from ..ir import AnimationSceneIR
 from ..models import RenderJobRecord, RenderSubmissionRecord
 from ..observability.logging import current_request_id
 from ..proposal_runs import active_pipeline_render_owner, link_candidate_render
+from ..remote_renderer import resolve_queue_mode
 from ..render_cache import cache_lock
 from ..render_identity import ArtifactManifest, VideoVerification, renderer_environment
 from ..schemas import ActiveRenderStage, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue
@@ -29,10 +30,13 @@ from ..storage import data_root
 from ..visual.contract import VisualReport
 from .diagnostics import _source_map_adapter
 from .dispatcher import RenderDispatcher
+from .finalizer import RenderFinalizer
 from .models import _EXECUTION_LOCK, JobStatus, RenderJob, RenderSubmission, _ActiveJob
 from .preview import PreviewRenderer
 from .repository import RenderRepository
 from .runner import RenderExecutionRunner
+
+ExecutionTarget = str  # "local" | "remote" | "celery"; persisted per job as request_data["executionTarget"]
 
 
 class RenderManager:
@@ -59,7 +63,7 @@ class RenderManager:
             raise ValueError("MANIM_STUDIO_RENDER_WORKERS must be at least 1.")
         if timeout_seconds < 1:
             raise ValueError("MANIM_STUDIO_RENDER_TIMEOUT_SECONDS must be at least 1.")
-        self.queue_mode = (queue_mode if queue_mode is not None else get_settings().render.queue_mode).lower()
+        self.queue_mode = (queue_mode if queue_mode is not None else resolve_queue_mode()).lower()
         if self.queue_mode not in {"local", "celery", "worker", "remote"}:
             raise ValueError("MANIM_STUDIO_RENDER_QUEUE must be 'local', 'celery' or 'remote'.")
         if self.queue_mode == "remote":
@@ -85,6 +89,7 @@ class RenderManager:
         self._preview = PreviewRenderer(self)
         self._runner = RenderExecutionRunner(self)
         self._dispatcher = RenderDispatcher(self)
+        self.finalizer = RenderFinalizer(self)
 
     def shutdown(self, wait: bool = False) -> None:
         """Detach active renders cleanly for restart recovery and shut down the local executor."""
@@ -107,22 +112,49 @@ class RenderManager:
                 self.executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="manim-render")
 
     def reconfigure_queue_mode(self, queue_mode: str) -> None:
-        """Switch between local and remote rendering at runtime (local workspace mode only)."""
+        """Switch between local and remote rendering at runtime (local workspace mode only).
+
+        Each job keeps the execution target it was created with, so jobs already queued or running are never silently
+        redirected: the remote follower stays available to drain remote jobs, and a resized executor lets the previous
+        one finish its in-flight and queued work before its threads exit.
+        """
         normalized = queue_mode.lower()
         if normalized not in {"local", "remote"}:
             raise ValueError("Runtime queue_mode must be 'local' or 'remote'.")
+        retired: ThreadPoolExecutor | None = None
         with self.lock:
+            if self.queue_mode not in {"local", "remote"}:
+                # Explicit Celery/worker deployments keep the queue they were started with.
+                return
             self.queue_mode = normalized
+            desired_workers = self.max_workers
             if normalized == "remote":
+                self._ensure_remote_runner()
+                desired_workers = max(self.max_workers, 4)
+            executor = self.executor
+            unusable = executor is None or getattr(executor, "_shutdown", False)
+            if unusable or desired_workers != self.max_workers:
+                self.max_workers = desired_workers
+                self.executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="manim-render")
+                retired = None if unusable else executor
+        if retired is not None:
+            retired.shutdown(wait=False, cancel_futures=False)
+
+    def _ensure_remote_runner(self):
+        """The remote follower, created on demand so remote-pinned jobs can always be followed and drained."""
+        with self.lock:
+            if self.remote is None:
                 from ..remote_rendering import RemoteRenderRunner
 
-                if self.remote is None:
-                    self.remote = RemoteRenderRunner(self)
-                self.max_workers = max(self.max_workers, 4)
-            else:
-                self.remote = None
-            if self.executor is None or getattr(self.executor, "_shutdown", False):
-                self.executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="manim-render")
+                self.remote = RemoteRenderRunner(self)
+            return self.remote
+
+    def _execution_target(self) -> ExecutionTarget:
+        if self.queue_mode == "remote":
+            return "remote"
+        if self.queue_mode in {"celery", "worker"}:
+            return "celery"
+        return "local"
 
     @property
     def root(self) -> Path:
@@ -143,9 +175,16 @@ class RenderManager:
         compiler: str | None = None,
         profile: dict[str, Any] | None = None,
         source_map: list[SourceMapEntry] | None = None,
+        renderer_backend: str = "cairo",
     ) -> tuple[bytes, int]:
         return self._preview.preview_frame(
-            code, time_seconds, ir_digest=ir_digest, compiler=compiler, profile=profile, source_map=source_map
+            code,
+            time_seconds,
+            ir_digest=ir_digest,
+            compiler=compiler,
+            profile=profile,
+            source_map=source_map,
+            renderer=renderer_backend,
         )
 
     def _render_preview_video(
@@ -156,8 +195,12 @@ class RenderManager:
         *,
         source_map: list[SourceMapEntry] | None = None,
         reuse_native: bool = True,
+        renderer: str = "cairo",
     ) -> None:
-        self._preview.render_preview_video(code, cached_video, preview_root, source_map=source_map, reuse_native=reuse_native)
+        backend_options = {"renderer": renderer} if renderer != "cairo" else {}
+        self._preview.render_preview_video(
+            code, cached_video, preview_root, source_map=source_map, reuse_native=reuse_native, **backend_options
+        )
 
     def _extract_preview_frame(self, video: Path, time_seconds: float, *, frame_rate: int = 30) -> bytes:
         return self._preview.extract_preview_frame(video, time_seconds, frame_rate=frame_rate)
@@ -214,8 +257,14 @@ class RenderManager:
         manifest: ArtifactManifest,
         *,
         extra_metadata: dict[str, Any] | None = None,
+        subtitles: dict[str, Path] | None = None,
     ) -> RenderJob | None:
-        return self._repo.publish_output(job_id, output_path, manifest, extra_metadata=extra_metadata)
+        return self._repo.publish_output(
+            job_id, output_path, manifest, extra_metadata=extra_metadata, subtitles=subtitles
+        )
+
+    def subtitle_location(self, job_id: str, ext: str) -> str | None:
+        return self._repo.subtitle_location(job_id, ext)
 
     def manifest(self, job_id: str) -> ArtifactManifest | None:
         return self._repo.manifest(job_id)
@@ -311,6 +360,8 @@ class RenderManager:
             metadata["rendererBackend"] = renderer_backend
         if audio_tracks:
             metadata["audioTracks"] = audio_tracks
+        target = self._execution_target()
+        metadata["executionTarget"] = target
         if proposal_run_id is not None:
             budget = int(os.environ.get("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "240"))
             if not 1 <= budget <= 86400:
@@ -376,7 +427,7 @@ class RenderManager:
             if created_dir and job_dir.exists() and not job_dir.is_symlink():
                 shutil.rmtree(job_dir, ignore_errors=True)
             raise
-        if self.queue_mode in {"local", "remote"}:
+        if target in {"local", "remote"}:
             self._submit_local(job.id)
         else:
             self._dispatch_celery(job.id)
@@ -417,16 +468,23 @@ class RenderManager:
 
         try:
             job_dir = self._job_dir(job_id)
-            if self.remote is not None:
-                with cache_lock(job_dir, _EXECUTION_LOCK, 0) as acquired:
-                    if acquired:  # Another editor process may already follow this job.
-                        self.remote.run(job_id, active)
-                return
             with rendering_pkg.session_scope() as session:
                 record = session.get(RenderJobRecord, job_id)
-                if record is None or record.status not in {"queued", "running"} or record.cancel_requested:
+                if record is None:
                     return
-                quality = record.quality
+                target = (record.request_data or {}).get("executionTarget")
+                status, cancel_requested, quality = record.status, record.cancel_requested, record.quality
+            if target is None:  # Jobs queued before targets were recorded follow the current queue mode.
+                target = "remote" if self.queue_mode == "remote" else "local"
+            if target == "remote":
+                # The remote follower also finishes forwarding cancellations, so cancelled jobs reach it too.
+                runner = self._ensure_remote_runner()
+                with cache_lock(job_dir, _EXECUTION_LOCK, 0) as acquired:
+                    if acquired:  # Another editor process may already follow this job.
+                        runner.run(job_id, active)
+                return
+            if status not in {"queued", "running"} or cancel_requested:
+                return
             if not (job_dir / "scene.py").is_file():
                 self._set_status(job_id, "failed", "The saved render source is unavailable. Render the scene again.")
                 return

@@ -302,4 +302,15 @@ describe('studio graph state', () => {
     useStudio.getState().loadProject(doc);
     expect(useStudio.getState().lastParameterEdit).toBeNull();
   });
+
+  it('commits multi-parameter gizmo edits as a single undo step', () => {
+    const nodeId = useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    const historyBefore = useStudio.getState().historyPast.length;
+    useStudio.getState().updateParameters(nodeId, { radius: 2.5, color: '#ff9900' });
+    expect(useStudio.getState().historyPast.length).toBe(historyBefore + 1);
+    expect(useStudio.getState().nodes[0].data.parameters).toEqual({ radius: 2.5, color: '#ff9900' });
+
+    useStudio.getState().undo();
+    expect(useStudio.getState().nodes[0].data.parameters).toEqual({ radius: 1 });
+  });
 });

@@ -1,29 +1,53 @@
 """Tests for GPU/OpenGL backend selection, live local renderer config, audio TTS/probing, FFmpeg muxing, and subtitles."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import math
 import shutil
 import struct
 import subprocess
 import wave
+import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app import api_support, remote_renderer
-from app.artifact_storage import create_artifact_store
+from app import account_lifecycle, api_support, remote_renderer
+from app.account_context import account_id
+from app.artifact_storage import S3ArtifactStore, create_artifact_store
 from app.config import reset_settings_cache
-from app.db import dispose_engines
+from app.db import dispose_engines, session_scope
 from app.engine import ManimCEEngine, renderer_capabilities
+from app.hosted_controls import HostedControls, RateLimit, route_class
+from app.http_client import HTTPResponse, HTTPStatusError
 from app.main import app
-from app.render_identity import verify_video
+from app.models import AccountRecord, DailyUsageRecord, RenderJobRecord
+from app.remote_rendering import RemoteRenderRunner, _Stop
+from app.render_identity import (
+    ArtifactManifest,
+    RenderEnvironment,
+    RenderIdentity,
+    render_identity,
+    verify_video,
+)
+from app.rendering import RenderManager, _ActiveJob
 from app.routers.system import probe_renderer_connection, update_renderer_config
 from app.schemas import AudioClip, RendererConfigUpdateRequest, RendererConnectionTestRequest
-from app.services.audio import build_subtitles, list_tts_capabilities, mux_audio_tracks, probe_audio_file
+from app.services.audio import (
+    AudioServiceError,
+    build_subtitles,
+    list_tts_capabilities,
+    mux_audio_tracks,
+    probe_audio_file,
+    synthesize_speech,
+)
 
 
 def _write_sine_wav(path: Path, *, duration_s: float = 1.2, sample_rate: int = 16000, freq_hz: float = 440.0) -> None:
@@ -353,3 +377,486 @@ def test_audio_tts_endpoint_probe_and_render_asset_ownership(monkeypatch: pytest
             assert len(materialized) == 1
             assert materialized[0][1].is_file()
             assert f"audio:{clip_obj.id}" in hashes
+
+
+class _FakeS3Client:
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    def upload_file(self, filename: str, bucket: str, key: str, ExtraArgs: dict | None = None) -> None:  # noqa: N803
+        self.objects[(bucket, key)] = Path(filename).read_bytes()
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, object]:  # noqa: N803
+        if (Bucket, Key) not in self.objects:
+            raise KeyError((Bucket, Key))
+        return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
+
+    def delete_object(self, Bucket: str, Key: str) -> None:  # noqa: N803
+        self.objects.pop((Bucket, Key), None)
+
+
+def test_tts_auto_prefers_local_and_openai_quota_reserve_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_env(monkeypatch, tmp_path, access_mode="hosted")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-tts-key")
+    monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_BILLING_MODEL", "gpt-4o-mini-tts")
+    monkeypatch.setenv("MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION", "0.60")
+    monkeypatch.setenv("MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION", "12.00")
+    monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY", "5")
+    monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_MICROUSD_PER_DAY", "100000")
+    reset_settings_cache()
+
+    # Local-first "auto" policy: defaultProvider is "local" when both local and OpenAI are available.
+    with patch("app.services.audio._windows_sapi_voices", return_value=("TestVoice",)), \
+            patch("app.services.audio._linux_tts_binary", return_value="/usr/bin/espeak-ng"):
+        caps = list_tts_capabilities()
+        assert caps["defaultProvider"] == "local"
+        assert caps["providers"]["openai"]["available"] is True
+        assert caps["providers"]["local"]["available"] is True
+
+        def fake_local(text: str, *, voice: str | None, speed: float, dest_dir: Path):
+            out = dest_dir / "voiceover.wav"
+            _write_sine_wav(out, duration_s=0.5)
+            return out, "audio/wav", "local"
+
+        with patch("app.services.audio._synthesize_local", side_effect=fake_local):
+            _, _, chosen = synthesize_speech("Hello world", provider="auto", dest_dir=tmp_path)
+            assert chosen == "local"
+
+    # When local TTS is unavailable, "auto" falls back to OpenAI and reserves/keeps/releases hosted quotas cleanly.
+    owner = str(uuid4())
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        session.add(AccountRecord(id=owner, username="tts-user", password_hash="x", created_at=now))
+
+    token = account_id.set(owner)
+    try:
+        with patch("app.services.audio._windows_sapi_voices", return_value=()), \
+                patch("app.services.audio._linux_tts_binary", return_value=None):
+            assert list_tts_capabilities()["defaultProvider"] == "openai"
+
+            # 1. Successful OpenAI TTS call reserves and keeps quota (no TypeError!).
+            with patch("app.services.audio.request_bytes", return_value=HTTPResponse(200, b"ID3fake-mp3-data", {})):
+                path, media_type, chosen = synthesize_speech("Linear maps preserve lines.", provider="auto", dest_dir=tmp_path)
+            assert chosen == "openai" and media_type == "audio/mpeg" and path.is_file()
+            with session_scope() as session:
+                usage = session.get(DailyUsageRecord, (owner, now.date()))
+                assert usage is not None
+                assert usage.ai_calls == 1
+                assert usage.reserved_microusd > 0
+                spent_after_first = usage.reserved_microusd
+
+            # 2. Failed OpenAI HTTP request releases the reservation back cleanly.
+            with patch("app.services.audio.request_bytes", side_effect=HTTPStatusError(502, b"bad gateway")), \
+                    pytest.raises(AudioServiceError, match="OpenAI TTS request failed"):
+                synthesize_speech("Will fail.", provider="openai", dest_dir=tmp_path)
+            with session_scope() as session:
+                usage = session.get(DailyUsageRecord, (owner, now.date()))
+                assert usage is not None
+                assert usage.ai_calls == 1
+                assert usage.reserved_microusd == spent_after_first
+
+            # 3. Exhausted budget returns 429 QuotaExceededError (HTTPException), never swallowed.
+            monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY", "1")
+            with pytest.raises(HTTPException) as exc_quota:
+                synthesize_speech("Over daily limit.", provider="openai", dest_dir=tmp_path)
+            assert exc_quota.value.status_code == 429
+
+            # 4. Mismatched billing model returns 503 ServiceUnavailableError.
+            monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_AI_CALLS_PER_DAY", "5")
+            monkeypatch.setenv("MANIM_STUDIO_ACCOUNT_BILLING_MODEL", "gpt-5-other")
+            with pytest.raises(HTTPException) as exc_model:
+                synthesize_speech("Wrong billing model.", provider="openai", dest_dir=tmp_path)
+            assert exc_model.value.status_code == 503
+    finally:
+        account_id.reset(token)
+
+
+def test_hosted_audio_rate_limits_classify_tts_and_probe() -> None:
+    assert route_class("POST", "/api/projects/p1/audio/tts") == "ai"
+    assert route_class("GET", "/api/projects/p1/assets/a1/probe") == "render"
+    assert route_class("GET", "/api/projects/p1/assets/a1") is None
+
+    mini = FastAPI()
+
+    @mini.post("/api/projects/{project_id}/audio/tts")
+    def fake_tts(project_id: str) -> dict[str, str]:
+        return {"ok": project_id}
+
+    @mini.get("/api/projects/{project_id}/assets/{asset_id}/probe")
+    def fake_probe(project_id: str, asset_id: str) -> dict[str, str]:
+        return {"ok": asset_id}
+
+    clock = [0.0]
+    mini.add_middleware(
+        HostedControls,
+        rate_limits={"ai": RateLimit(1, 60.0), "render": RateLimit(1, 60.0)},
+        clock=lambda: clock[0],
+    )
+    client = TestClient(mini)
+    assert client.post("/api/projects/p1/audio/tts").status_code == 200
+    tts_limited = client.post("/api/projects/p1/audio/tts")
+    assert tts_limited.status_code == 429
+    assert "retry-after" in tts_limited.headers
+
+    assert client.get("/api/projects/p1/assets/a1/probe").status_code == 200
+    probe_limited = client.get("/api/projects/p1/assets/a1/probe")
+    assert probe_limited.status_code == 429
+    assert "retry-after" in probe_limited.headers
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg/ffprobe required")
+def test_mux_audio_longer_than_video_holds_last_frame_without_truncation(tmp_path: Path) -> None:
+    video_in = tmp_path / "short.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video_in),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    wav_long = tmp_path / "long-narration.wav"
+    _write_sine_wav(wav_long, duration_s=2.2)
+
+    out_extended = tmp_path / "extended.mp4"
+    long_clip = AudioClip(
+        id="long-1",
+        label="Long Narration",
+        kind="voiceover",
+        assetId=str(uuid4()),
+        start=0.2,
+        duration=2.2,
+        volume=1.0,
+    )
+    mux_ext = mux_audio_tracks(video_in, [(long_clip, wav_long)], out_extended)
+    assert mux_ext.extended is True
+    assert mux_ext.held_seconds >= 1.3
+    verified_ext = verify_video(out_extended, 30)
+    assert verified_ext.decoded is True
+    assert verified_ext.width == 320 and verified_ext.height == 180
+    assert verified_ext.duration >= 2.3
+
+    # Shorter audio keeps fast video stream copy without extending duration.
+    wav_short = tmp_path / "short-narration.wav"
+    _write_sine_wav(wav_short, duration_s=0.4)
+    out_copied = tmp_path / "copied.mp4"
+    short_clip = AudioClip(
+        id="short-1", label="Short", kind="voiceover", assetId=str(uuid4()), start=0.1, duration=0.4
+    )
+    mux_copy = mux_audio_tracks(video_in, [(short_clip, wav_short)], out_copied)
+    assert mux_copy.extended is False
+    assert mux_copy.held_seconds == 0.0
+    assert verify_video(out_copied, 30).duration < 1.2
+
+
+def test_startup_remote_queue_hydration_and_job_target_pinning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_env(monkeypatch, tmp_path, access_mode="local")
+    secret_token = "hydrated-remote-token-0123456789abcdef"
+    remote_renderer.save_runtime_override(
+        queue_mode="remote",
+        default_backend="opengl",
+        url="http://127.0.0.1:18000",
+        name="Colab GPU",
+        token=secret_token,
+    )
+
+    # Fresh RenderManager hydrates persisted remote queue mode on startup.
+    hydrated = RenderManager()
+    try:
+        assert hydrated.queue_mode == "remote"
+        assert hydrated.remote is not None
+        assert hydrated.max_workers >= 4
+        assert remote_renderer.resolve_renderer_config().default_backend == "opengl"
+    finally:
+        hydrated.shutdown(wait=True)
+
+    # Explicit celery/worker queue modes ignore local runtime overrides.
+    monkeypatch.setenv("MANIM_STUDIO_RENDER_QUEUE", "celery")
+    reset_settings_cache()
+    assert remote_renderer.resolve_queue_mode() == "celery"
+    assert remote_renderer.local_renderer_configurable() is False
+    celery_mgr = RenderManager()
+    assert celery_mgr.queue_mode == "celery"
+    assert celery_mgr.remote is None
+
+    # Switching local -> remote resizes executor; switching remote -> local still routes remote-pinned jobs remotely.
+    monkeypatch.setenv("MANIM_STUDIO_RENDER_QUEUE", "local")
+    reset_settings_cache()
+    live_mgr = RenderManager(queue_mode="local", max_workers=1)
+    try:
+        live_mgr.reconfigure_queue_mode("remote")
+        assert live_mgr.queue_mode == "remote"
+        assert live_mgr.max_workers >= 4
+        assert live_mgr.remote is not None
+
+        job_id = str(uuid4())
+        job_dir = live_mgr._job_dir(job_id)
+        job_dir.mkdir(parents=True)
+        (job_dir / "scene.py").write_text("from manim import Scene\nclass Main(Scene):\n    def construct(self): pass\n", encoding="utf-8")
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            session.add(
+                RenderJobRecord(
+                    id=job_id,
+                    status="queued",
+                    quality="preview",
+                    created_at=now,
+                    updated_at=now,
+                    request_data={"executionTarget": "remote"},
+                    cancel_requested=False,
+                    logs_path=str(job_dir / "render.log"),
+                )
+            )
+        # Switch live manager back to local BEFORE the pinned remote job runs.
+        live_mgr.reconfigure_queue_mode("local")
+        assert live_mgr.queue_mode == "local"
+        seen_remote: list[str] = []
+        with patch.object(live_mgr.remote, "run", side_effect=lambda jid, _act: seen_remote.append(jid)):
+            live_mgr._execute(job_id, _ActiveJob())
+        assert seen_remote == [job_id]
+    finally:
+        live_mgr.shutdown(wait=True)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg/ffprobe required")
+def test_remote_finalizer_audio_subtitles_artifact_store_gdpr_and_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_env(monkeypatch, tmp_path, access_mode="hosted")
+    fake_s3 = _FakeS3Client()
+    s3_store = S3ArtifactStore("studio-bucket", fake_s3, prefix="env")
+    manager = RenderManager(queue_mode="remote", artifact_store=s3_store)
+    monkeypatch.setattr(api_support, "render_manager", manager)
+
+    owner = str(uuid4())
+    now = datetime.now(UTC)
+    project_payload = _make_project_payload()
+    project_id = project_payload["id"]
+
+    # Create a real silent MP4 as what the remote renderer returns, plus a longer WAV audio asset owned by the project.
+    remote_mp4 = tmp_path / "remote-silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(remote_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    remote_verification = verify_video(remote_mp4, 30)
+
+    wav_src = tmp_path / "narration.wav"
+    _write_sine_wav(wav_src, duration_s=1.6)
+    asset_id = str(uuid4())
+    asset_loc = s3_store.persist_file(wav_src, f"projects/{project_id}/assets/{asset_id}/narration.wav", "audio/wav")
+
+    token = account_id.set(owner)
+    try:
+        with session_scope() as session:
+            session.add(AccountRecord(id=owner, username="audio-remote-user", password_hash="x", created_at=now))
+        from app.models import ProjectRecord
+
+        project_payload["assets"] = [
+            {
+                "id": asset_id,
+                "name": "narration.wav",
+                "mediaType": "audio/wav",
+                "location": asset_loc,
+                "sizeBytes": wav_src.stat().st_size,
+            }
+        ]
+        with session_scope() as session:
+            session.add(
+                ProjectRecord(
+                    id=project_id,
+                    name="Remote Audio Project",
+                    schema_version="1.0.0",
+                    document=project_payload,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        job_id = str(uuid4())
+        job_dir = manager._job_dir(job_id)
+        job_dir.mkdir(parents=True)
+        code = "from manim import Scene\nclass Main(Scene):\n    def construct(self): pass\n"
+        (job_dir / "scene.py").write_text(code, encoding="utf-8")
+        (job_dir / "render.log").write_text("Queued.\n", encoding="utf-8")
+        profile = {"quality": "preview", "pixelWidth": 320, "pixelHeight": 180, "frameRate": 30}
+        clip = AudioClip(
+            id="vo-1",
+            label="Voiceover",
+            kind="voiceover",
+            assetId=asset_id,
+            start=0.2,
+            duration=1.6,
+            captionText="Watch the narration extend the final frame cleanly.",
+        )
+        remote_manifest = ArtifactManifest(
+            jobId="rem-job-1",
+            projectId=project_id,
+            identity=RenderIdentity(
+                irDigest="d" * 64,
+                sourceHash=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+                compilerVersion="cmp-v1",
+                renderProfile=profile,
+                environment=RenderEnvironment(
+                    fingerprint="e" * 64,
+                    engineVersion="0.21.0",
+                    dependencies={"renderer": "cairo"},
+                    resources={},
+                    cacheable=True,
+                    findings=[],
+                ),
+            ),
+            startedAt=now,
+            completedAt=now,
+            artifact="/remote/output.mp4",
+            verification=remote_verification,
+            environmentStable=True,
+        )
+
+        with session_scope() as session:
+            session.add(
+                RenderJobRecord(
+                    id=job_id,
+                    project_id=project_id,
+                    status="running",
+                    quality="preview",
+                    created_at=now,
+                    updated_at=now,
+                    request_data={
+                        "projectId": project_id,
+                        "irDigest": "d" * 64,
+                        "compilerVersion": "cmp-v1",
+                        "renderProfile": profile,
+                        "remoteJobId": "rem-job-1",
+                        "executionTarget": "remote",
+                        "audioTracks": [clip.model_dump(mode="json", by_alias=True)],
+                    },
+                    cancel_requested=False,
+                    logs_path=str(job_dir / "render.log"),
+                )
+            )
+
+        class _FakeRemoteClient:
+            name = "colab-gpu"
+            config = type("Cfg", (), {"host": "127.0.0.1:18000"})()
+
+            def manifest(self, rid: str) -> dict:
+                return remote_manifest.model_dump(mode="json", by_alias=True)
+
+            def download(self, rid: str, dest: Path, expected_size: int) -> tuple[str, int]:
+                data = remote_mp4.read_bytes()
+                dest.write_bytes(data)
+                return hashlib.sha256(data).hexdigest(), len(data)
+
+            def logs(self, rid: str) -> str:
+                return "Remote ManimCE render finished.\n"
+
+            def delete(self, rid: str) -> None:
+                return None
+
+        runner = RemoteRenderRunner(manager, client_factory=_FakeRemoteClient)
+        with pytest.raises(_Stop):
+            runner._collect(job_id, _FakeRemoteClient(), "rem-job-1", _ActiveJob())
+
+        completed = manager.get(job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+        assert completed.has_audio is True
+        assert completed.has_subtitles is True
+
+        # Manifest reflects audio provenance + extended muxed video duration (>= 1.7s, not truncated at 1.0s).
+        saved_manifest = manager.manifest(job_id)
+        assert saved_manifest is not None
+        assert f"audio:{clip.id}" in saved_manifest.identity.asset_hashes
+        assert saved_manifest.verification.duration >= 1.7
+
+        # Subtitles are persisted in S3 ArtifactStore and served even if local job_dir copies are removed.
+        srt_loc = manager.subtitle_location(job_id, "srt")
+        vtt_loc = manager.subtitle_location(job_id, "vtt")
+        assert srt_loc is not None and srt_loc.startswith("s3://studio-bucket/")
+        assert vtt_loc is not None and vtt_loc.startswith("s3://studio-bucket/")
+        (job_dir / "subtitles.srt").unlink(missing_ok=True)
+        (job_dir / "subtitles.vtt").unlink(missing_ok=True)
+        assert "Watch the narration extend" in s3_store.read_text(vtt_loc)
+
+        # Subtitle HTTP route streams directly from ArtifactStore.
+        from app.routers.renders import render_subtitles
+
+        vtt_resp = render_subtitles(job_id, "vtt")
+        assert vtt_resp.media_type == "text/vtt; charset=utf-8"
+
+        # GDPR account export includes stored subtitles.srt and subtitles.vtt from ArtifactStore.
+        export_zip = account_lifecycle.export_account(owner)
+        try:
+            with zipfile.ZipFile(export_zip) as archive:
+                names = set(archive.namelist())
+                assert f"renders/{job_id}/subtitles.srt" in names
+                assert f"renders/{job_id}/subtitles.vtt" in names
+                assert "Watch the narration extend" in archive.read(f"renders/{job_id}/subtitles.vtt").decode("utf-8")
+        finally:
+            export_zip.unlink(missing_ok=True)
+
+        # Deleting the render cleans up subtitles from S3 ArtifactStore too.
+        assert manager.delete(job_id) is True
+        assert ("studio-bucket", f"env/renders/{job_id}/subtitles.srt") not in fake_s3.objects
+        assert ("studio-bucket", f"env/renders/{job_id}/subtitles.vtt") not in fake_s3.objects
+    finally:
+        account_id.reset(token)
+        manager.shutdown(wait=True)
+
+
+def test_preview_frame_honors_renderer_backend_and_rejects_opengl_in_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _isolated_env(monkeypatch, tmp_path, access_mode="local")
+    code = "from manim import Scene\nclass Main(Scene):\n    def construct(self): pass\n"
+    cairo_id = render_identity(code, renderer="cairo")
+    opengl_id = render_identity(code, renderer="opengl")
+    assert cairo_id.cache_key() != opengl_id.cache_key()
+
+    payload = _make_project_payload()
+    seen_backends: list[str] = []
+
+    def fake_preview(code_str, t, *, renderer_backend="cairo", **kwargs):
+        seen_backends.append(renderer_backend)
+        return b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, 12
+
+    with TestClient(app) as client:
+        with patch.object(api_support.render_manager, "preview_frame", side_effect=fake_preview):
+            res = client.post(
+                "/api/graphs/preview-frame",
+                json={
+                    "graph": payload["graph"],
+                    "timeline": payload["timeline"],
+                    "scene": payload["scene"],
+                    "time": 0.5,
+                    "rendererBackend": "opengl",
+                },
+            )
+            assert res.status_code == 200
+            assert seen_backends == ["opengl"]
+
+        # Inside a CPU container sandbox, OpenGL previews must be explicitly rejected (422), never silently Cairo.
+        with patch("app.routers.graphs.sandbox_required", return_value=True):
+            rejected = client.post(
+                "/api/graphs/preview-frame",
+                json={
+                    "graph": payload["graph"],
+                    "timeline": payload["timeline"],
+                    "scene": payload["scene"],
+                    "time": 0.5,
+                    "rendererBackend": "opengl",
+                },
+            )
+            assert rejected.status_code == 422
+            assert "OpenGL" in rejected.json()["detail"]

@@ -13,7 +13,7 @@ from ..ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_im
 from ..render_identity import compiler_version
 from ..schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue, preset_pixel_dimensions
 from ..telemetry import stage
-from ..temporal import event_end, timeline_windows
+from ..temporal import event_end, is_3d_camera_kind, timeline_windows
 from .analysis import _animation_tree, _initially_visible, _lower_scene, follow_anchors
 from .emitters import (
     _animation_expression,
@@ -27,7 +27,7 @@ from .ir_models import EASING_RATE_FUNCTIONS, AnimationIR, ObjectIR, SceneIR, _c
 
 def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
     three_d_view = any(obj.kind.startswith("three_d_") for obj in ir.objects) or any(
-        animation.kind.startswith("camera_") for animation in ir.animations
+        is_3d_camera_kind(animation.kind) for animation in ir.animations
     )
     scene_base = ir.scene_class
     lines = [

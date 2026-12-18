@@ -4,9 +4,10 @@ import { api, ApiError } from '../api';
 import { formatBytes } from '../components/dock/AssetsPanel';
 import { useElapsedSeconds } from '../renderStatus';
 import { sceneOutputKey, updateSceneOutputMap, type SceneOutput } from '../sceneOutputs';
-import { sameSceneRevision, sceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
+import { compositionRevision, sameSceneRevision, sceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
 import { toProjectDocument, useStudio } from '../store';
 import type {
+  AudioClip,
   ProjectDocument,
   ProjectGraph,
   RenderBackend,
@@ -40,12 +41,14 @@ type PreviewFrameSnapshot = {
   time: number;
   durationMs: number;
   identity: SceneRevisionIdentity;
+  backend: RenderBackend;
 };
 
 export function useRenderAndPreview({
   currentGraph,
   currentIdentity,
   otherQualityIdentity,
+  audioTracks,
   currentSceneId,
   activeDraftKeyRef,
   latestDraftProjectRef,
@@ -61,6 +64,8 @@ export function useRenderAndPreview({
   currentGraph: ProjectGraph;
   currentIdentity: SceneRevisionIdentity;
   otherQualityIdentity: SceneRevisionIdentity;
+  /** The audio mix muxed into renders; part of the composition identity that decides render staleness. */
+  audioTracks: AudioClip[];
   currentSceneId: string;
   activeDraftKeyRef: RefObject<string | null>;
   latestDraftProjectRef: RefObject<ProjectDocument | null>;
@@ -107,6 +112,26 @@ export function useRenderAndPreview({
   const [backendOverride, setBackendOverride] = useState<RenderBackend | null>(null);
   const rendererBackend: RenderBackend = backendOverride ?? rendererQuery.data?.defaultBackend ?? 'cairo';
 
+  // What a rendered MP4 depends on beyond the graph revision: the audio mix and the render backend.
+  const compositionIdentity = useMemo<SceneRevisionIdentity>(() => ({
+    ...currentIdentity,
+    revision: compositionRevision(
+      currentIdentity.projectId, currentIdentity.sceneId, currentGraph, timeline, scene, audioTracks, rendererBackend,
+    ),
+  }), [audioTracks, currentGraph, currentIdentity, rendererBackend, scene, timeline]);
+  const otherQualityCompositionIdentity = useMemo<SceneRevisionIdentity>(() => ({
+    ...currentIdentity,
+    revision: compositionRevision(
+      currentIdentity.projectId,
+      currentIdentity.sceneId,
+      currentGraph,
+      timeline,
+      { ...scene, quality: scene.quality === 'production' ? 'preview' : 'production' },
+      audioTracks,
+      rendererBackend,
+    ),
+  }), [audioTracks, currentGraph, currentIdentity, rendererBackend, scene, timeline]);
+
   const currentOutputKey = sceneOutputKey({
     projectId: currentIdentity.projectId,
     sceneId: currentSceneId,
@@ -121,17 +146,26 @@ export function useRenderAndPreview({
   const compiledStale = Boolean(
     currentOutput?.compiledIdentity && !sameSceneRevision(currentOutput.compiledIdentity, currentIdentity),
   );
-  // An export at the other render quality still shows the current scene, so only edits make it stale.
+  // An export at the other render quality still shows the current scene, so only edits make it stale. Renders started
+  // here also record their composition, so audio edits and backend switches mark them stale too; jobs picked from
+  // history only know their graph revision.
+  const renderComposition = currentOutput?.renderComposition;
   const renderStale = Boolean(
     currentOutput?.renderIdentity
-    && !sameSceneRevision(currentOutput.renderIdentity, currentIdentity)
-    && !sameSceneRevision(currentOutput.renderIdentity, otherQualityIdentity),
+    && (renderComposition
+      ? !sameSceneRevision(renderComposition, compositionIdentity)
+        && !sameSceneRevision(renderComposition, otherQualityCompositionIdentity)
+      : !sameSceneRevision(currentOutput.renderIdentity, currentIdentity)
+        && !sameSceneRevision(currentOutput.renderIdentity, otherQualityIdentity)),
   );
   const mathFindings = currentOutput?.mathIdentity && sameSceneRevision(currentOutput.mathIdentity, currentIdentity)
     ? currentOutput.mathFindings
     : undefined;
   const previewFrameCurrent = Boolean(
-    previewFrame && sameSceneRevision(previewFrame.identity, currentIdentity) && Math.abs(previewFrame.time - playheadTime) < 0.02,
+    previewFrame
+    && sameSceneRevision(previewFrame.identity, currentIdentity)
+    && previewFrame.backend === rendererBackend
+    && Math.abs(previewFrame.time - playheadTime) < 0.02,
   );
 
   const updateSceneOutput = useCallback((identity: SceneRevisionIdentity, update: (previous: SceneOutput) => SceneOutput) => {
@@ -237,7 +271,8 @@ export function useRenderAndPreview({
     const video = previewVideoRef.current;
     if (!video || !Number.isFinite(video.duration)) return;
     const targetTime = Math.min(playheadTime, video.duration);
-    if (Math.abs(video.currentTime - targetTime) > 0.05) video.currentTime = targetTime;
+    const tolerance = video.paused ? 0.005 : 0.12;
+    if (Math.abs(video.currentTime - targetTime) > tolerance) video.currentTime = targetTime;
   }, [job?.id, job?.status, playheadTime]);
 
   const compile = useCallback(async () => {
@@ -291,7 +326,7 @@ export function useRenderAndPreview({
       setManimWarm(true);
       if (!sameSceneRevision(identity, getLatestIdentity())) return;
       const url = URL.createObjectURL(result.blob);
-      setPreviewFrame({ blob: result.blob, url, time: result.time, durationMs: result.durationMs, identity });
+      setPreviewFrame({ blob: result.blob, url, time: result.time, durationMs: result.durationMs, identity, backend: rendererBackend });
       setPlayheadTime((current) => current === time ? result.time : current);
       onPreviewFrameReady?.(result.time);
     } catch (error) {
@@ -374,6 +409,12 @@ export function useRenderAndPreview({
       const renderIdentity = requestScene === state.scene
         ? identity
         : { ...identity, revision: sceneRevision(identity.projectId, identity.sceneId, requestGraph, state.timeline, requestScene) };
+      const renderComposition: SceneRevisionIdentity = {
+        ...identity,
+        revision: compositionRevision(
+          identity.projectId, identity.sceneId, requestGraph, state.timeline, requestScene, state.audioTracks, rendererBackend,
+        ),
+      };
       const result = await api.render(
         approval ? identity.projectId : state.project?.id ?? null,
         requestGraph,
@@ -388,7 +429,7 @@ export function useRenderAndPreview({
           rendererBackend,
         },
       );
-      updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity }));
+      updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity, renderComposition }));
       if (result.status === 'succeeded') onRenderSucceeded?.(result);
       setRenderClock({ jobId: result.id, startedAt });
       // An approved lesson is compiled for a 1080p final export whatever the scene's quality says.
@@ -442,7 +483,7 @@ export function useRenderAndPreview({
       sceneId: selected.sceneId ?? currentSceneId,
       revision: selected.revision ?? '',
     };
-    updateSceneOutput(identity, (previous) => ({ ...previous, job: selected, renderIdentity: identity }));
+    updateSceneOutput(identity, (previous) => ({ ...previous, job: selected, renderIdentity: identity, renderComposition: undefined }));
     setPlayheadTime(0);
   }, [currentIdentity.projectId, currentSceneId, setPlayheadTime, updateSceneOutput]);
 
@@ -560,6 +601,7 @@ export function useRenderAndPreview({
     renderElapsed,
     compiledStale,
     renderStale,
+    compositionIdentity,
     previewMode,
     setPreviewMode,
     previewVideoRef,

@@ -231,27 +231,37 @@ export type MathFinding = {
   override: boolean;
 };
 
+/** How faithfully Fast geometry reproduces one object: exactly, approximately, frozen at its last known state, or not at all. */
+export type EvaluatedObjectFidelity = 'exact' | 'approximate' | 'frozen' | 'unavailable';
+
+export type EvaluatedObject = {
+  nodeId: string;
+  paths: Array<Array<[number, number]>>;
+  closed: boolean;
+  position: [number, number];
+  /** Row-major affine `[a, b, c, d, tx, ty]`: world = (a·x + b·y + tx, c·x + d·y + ty) from block parameter space. */
+  transform: [number, number, number, number, number, number];
+  bounds: [number, number, number, number];
+  color: string;
+  fillOpacity: number;
+  strokeOpacity: number;
+  visible: boolean;
+  framePlacement: 'hidden' | 'inside' | 'crossing' | 'outside';
+  /** Absent from older servers, which only return exactly evaluated objects. */
+  fidelity?: EvaluatedObjectFidelity;
+};
+
 export type EvaluatedScene = {
   mode: 'approximate';
   supported: boolean;
+  /** True when some blocks need a Manim frame but the remaining objects are still drawn. */
+  partial?: boolean;
   time: number;
   duration: number;
   irDigest: string;
   frameWidth: number;
   frameHeight: number;
   background: string;
-  objects: Array<{
-    nodeId: string;
-    paths: Array<Array<[number, number]>>;
-    closed: boolean;
-    position: [number, number];
-    transform: [number, number, number, number, number, number];
-    bounds: [number, number, number, number];
-    color: string;
-    fillOpacity: number;
-    strokeOpacity: number;
-    visible: boolean;
-    framePlacement: 'hidden' | 'inside' | 'crossing' | 'outside';
-  }>;
+  objects: EvaluatedObject[];
   warnings: Array<{ nodeId: string; operation: string; category: 'stateful' | 'unsupported'; message: string }>;
 };

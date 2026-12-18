@@ -38,7 +38,11 @@ export type PreviewPanelProps = {
   selectedNodeId: string | null;
   currentIdentity: SceneRevisionIdentity;
   playheadTime: number;
+  playing?: boolean;
+  transportAttached?: boolean;
   onPlayheadTimeChange: (time: number) => void;
+  onStageSelect?: (nodeId: string | null) => void;
+  onCommitParameters?: (nodeId: string, patch: Record<string, unknown>) => void;
   previewVideoRef: RefObject<HTMLVideoElement | null>;
   previewFrame: { time: number; durationMs: number } | null;
   previewFrameUrl: string | null;
@@ -91,7 +95,11 @@ export function PreviewPanel({
   selectedNodeId,
   currentIdentity,
   playheadTime,
+  playing = false,
+  transportAttached = false,
   onPlayheadTimeChange,
+  onStageSelect,
+  onCommitParameters,
   previewVideoRef,
   previewFrame,
   previewFrameUrl,
@@ -163,8 +171,12 @@ export function PreviewPanel({
                 time={playheadTime}
                 revision={currentIdentity.revision}
                 selectedNodeId={selectedNodeId}
+                nodes={nodes}
                 nodeNames={nodeNames}
+                playing={playing}
                 onSelect={(nodeId) => onFocusIssue({ code: 'preview.framing', message: '', nodeId })}
+                onStageSelect={onStageSelect}
+                onCommitParameters={onCommitParameters}
               />
             </Suspense>
           ) : previewFrameCurrent && previewFrameUrl ? (
@@ -180,7 +192,7 @@ export function PreviewPanel({
               controls
               playsInline
               src={job.artifactUrl}
-              onTimeUpdate={(event) => onPlayheadTimeChange(event.currentTarget.currentTime)}
+              onTimeUpdate={transportAttached ? undefined : (event) => onPlayheadTimeChange(event.currentTarget.currentTime)}
               onLoadedMetadata={(event) => {
                 event.currentTarget.currentTime = Math.min(playheadTime, event.currentTarget.duration);
               }}

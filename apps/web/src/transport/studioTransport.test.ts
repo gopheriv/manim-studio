@@ -1,0 +1,288 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AudioClip } from '../types';
+import {
+  advancePlayback,
+  clipGain,
+  clipPlayback,
+  compositionDuration,
+  frameStepTime,
+  StudioTransport,
+  WebAudioClipPlayer,
+  type TransportAudio,
+  type TransportClock,
+  type TransportMedia,
+} from './studioTransport';
+
+const makeClip = (overrides: Partial<AudioClip> = {}): AudioClip => ({
+  id: 'clip-1',
+  label: 'Narration',
+  kind: 'voiceover',
+  assetId: 'asset-1',
+  start: 1,
+  trimStart: 0.5,
+  duration: 3,
+  volume: 0.8,
+  fadeIn: 0.5,
+  fadeOut: 0.5,
+  muted: false,
+  ...overrides,
+});
+
+function createManualClock() {
+  let now = 0;
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  const clock: TransportClock = {
+    now: () => now,
+    requestFrame: (cb) => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id) => {
+      pending.delete(id);
+    },
+  };
+  return {
+    clock,
+    step(ms: number) {
+      now += ms;
+      const callbacks = Array.from(pending.values());
+      pending.clear();
+      for (const cb of callbacks) cb();
+    },
+    pendingCount: () => pending.size,
+  };
+}
+
+function createFakeMedia(withVideoFrameCallback: boolean) {
+  const listeners = new Map<string, Set<() => void>>();
+  let nextHandle = 1;
+  const vfc = new Map<number, (now: number, metadata: { mediaTime?: number }) => void>();
+  const media: TransportMedia & {
+    _paused: boolean;
+    emit: (type: string) => void;
+    fireFrame: (mediaTime: number) => void;
+  } = {
+    currentTime: 0,
+    duration: 5,
+    _paused: true,
+    get paused() {
+      return this._paused;
+    },
+    playbackRate: 1,
+    play() {
+      this._paused = false;
+      this.emit('play');
+    },
+    pause() {
+      this._paused = true;
+      this.emit('pause');
+    },
+    addEventListener(type, listener) {
+      const set = listeners.get(type) ?? new Set();
+      set.add(listener);
+      listeners.set(type, set);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    emit(type) {
+      for (const listener of listeners.get(type) ?? []) listener();
+    },
+    fireFrame(mediaTime) {
+      this.currentTime = mediaTime;
+      const callbacks = Array.from(vfc.values());
+      vfc.clear();
+      for (const cb of callbacks) cb(0, { mediaTime });
+    },
+    ...(withVideoFrameCallback
+      ? {
+          requestVideoFrameCallback: (cb) => {
+            const id = nextHandle++;
+            vfc.set(id, cb);
+            return id;
+          },
+          cancelVideoFrameCallback: (id) => {
+            vfc.delete(id);
+          },
+        }
+      : {}),
+  };
+  return media;
+}
+
+describe('studio transport helpers', () => {
+  it('steps cleanly on the frame grid and clamps to bounds', () => {
+    expect(frameStepTime(0, 1, 30, 4)).toBeCloseTo(1 / 30, 5);
+    expect(frameStepTime(0.5, 10, 30, 4)).toBeCloseTo(25 / 30, 5);
+    expect(frameStepTime(0.01, -5, 30, 4)).toBe(0);
+    expect(frameStepTime(3.99, 5, 30, 4)).toBe(4);
+  });
+
+  it('computes audio clip playback windows, fades, mute, and composition duration', () => {
+    const clip = makeClip();
+    expect(clipPlayback(clip, 0.25)).toEqual({ delay: 0.75, offset: 0.5, length: 3 });
+    expect(clipPlayback(clip, 2, 3.5)).toEqual({ delay: 0, offset: 1.5, length: 1.5 });
+    expect(clipPlayback(clip, 4.1)).toBeNull();
+    expect(clipPlayback(makeClip({ muted: true }), 1.5)).toBeNull();
+
+    expect(clipGain(clip, 0.5)).toBe(0);
+    expect(clipGain(clip, 1.25)).toBeCloseTo(0.4, 5);
+    expect(clipGain(clip, 2.5)).toBeCloseTo(0.8, 5);
+    expect(clipGain(clip, 3.75)).toBeCloseTo(0.4, 5);
+    expect(compositionDuration(2, [clip])).toBe(4);
+  });
+
+  it('wraps inside enabled loop bounds and stops at duration otherwise', () => {
+    expect(advancePlayback({
+      time: 2.8, elapsed: 0.5, rate: 1, duration: 5, loop: { in: 1, out: 3, enabled: true },
+    })).toEqual({ time: 1.3, wrapped: true, ended: false });
+    expect(advancePlayback({
+      time: 4.7, elapsed: 0.5, rate: 1, duration: 5, loop: { in: 0, out: 0, enabled: false },
+    })).toEqual({ time: 5, wrapped: false, ended: true });
+  });
+});
+
+describe('StudioTransport', () => {
+  it('drives live playback, audio sync, looping, stepping, playback rate, and narration markers', () => {
+    const manual = createManualClock();
+    const audio: TransportAudio = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const transport = new StudioTransport({ clock: manual.clock, audio });
+    const times: number[] = [];
+    transport.setTimeListener((time) => times.push(time));
+    transport.setDuration(4);
+    transport.setFrameRate(30);
+    const clip = makeClip();
+    transport.setAudioClips([clip]);
+
+    transport.play();
+    expect(transport.getSnapshot().playing).toBe(true);
+    expect(audio.start).toHaveBeenCalledWith([clip], 0, 1, null);
+
+    manual.step(500);
+    expect(transport.getTime()).toBeCloseTo(0.5, 5);
+
+    // Loop 0.5s -> 1.5s wraps and reschedules audio cleanly.
+    transport.setLoopIn(0.5);
+    transport.setLoopOut(1.5);
+    expect(transport.getSnapshot().loop).toEqual({ in: 0.5, out: 1.5, enabled: true });
+    manual.step(1250);
+    expect(transport.getTime()).toBeCloseTo(0.75, 5);
+    expect(audio.start).toHaveBeenLastCalledWith([clip], 0.75, 1, 1.5);
+
+    // Playback rate 2x doubles progress per wall second.
+    transport.setPlaybackRate(2);
+    manual.step(200);
+    expect(transport.getTime()).toBeCloseTo(1.15, 5);
+
+    // Step frames pauses and steps cleanly.
+    transport.stepFrames(1);
+    expect(transport.getSnapshot().playing).toBe(false);
+    expect(audio.stop).toHaveBeenCalled();
+
+    // Markers deduplicate on the same frame and stay sorted.
+    const m1 = transport.addMarker(2.0, 'Theorem');
+    const m2 = transport.addMarker(0.5, 'Intro');
+    expect(transport.addMarker(2.0)).toBe(m1);
+    expect(transport.getSnapshot().markers.map((m) => m.id)).toEqual([m2.id, m1.id]);
+    transport.removeMarker(m2.id);
+    expect(transport.getSnapshot().markers.map((m) => m.id)).toEqual([m1.id]);
+
+    // Stopping at end when loop is cleared.
+    transport.clearLoop();
+    transport.seek(3.8);
+    transport.setPlaybackRate(1);
+    transport.play();
+    manual.step(300);
+    expect(transport.getTime()).toBe(4);
+    expect(transport.getSnapshot().playing).toBe(false);
+    expect(times.at(-1)).toBe(4);
+    transport.dispose();
+    expect(audio.dispose).toHaveBeenCalled();
+  });
+
+  it('follows rendered video via requestVideoFrameCallback and timeupdate fallback with loop wrapping', () => {
+    const transport = new StudioTransport();
+    transport.setDuration(5);
+    const times: number[] = [];
+    transport.setTimeListener((time) => times.push(time));
+
+    const vfcMedia = createFakeMedia(true);
+    transport.attachMedia(vfcMedia);
+    expect(transport.getSnapshot().mode).toBe('media');
+    transport.setLoopIn(1);
+    transport.setLoopOut(2);
+    transport.play();
+    expect(vfcMedia.currentTime).toBe(1);
+    vfcMedia.fireFrame(1.4);
+    expect(transport.getTime()).toBeCloseTo(1.4, 5);
+    vfcMedia.fireFrame(2.05);
+    expect(vfcMedia.currentTime).toBe(1);
+    expect(transport.getTime()).toBe(1);
+
+    // Fallback path without requestVideoFrameCallback uses timeupdate.
+    const fallbackMedia = createFakeMedia(false);
+    transport.attachMedia(fallbackMedia);
+    transport.clearLoop();
+    transport.play();
+    fallbackMedia.currentTime = 2.5;
+    fallbackMedia.emit('timeupdate');
+    expect(transport.getTime()).toBeCloseTo(2.5, 5);
+    transport.pause();
+    expect(fallbackMedia.paused).toBe(true);
+    expect(times.length).toBeGreaterThan(0);
+  });
+
+  it('schedules decoded clips through WebAudioClipPlayer with trim, volume and fades', async () => {
+    const startMock = vi.fn();
+    const stopMock = vi.fn();
+    const setValueAtTime = vi.fn();
+    const linearRampToValueAtTime = vi.fn();
+    const fakeContext = {
+      state: 'running',
+      currentTime: 10,
+      destination: {},
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      decodeAudioData: vi.fn().mockResolvedValue({ duration: 10 } as AudioBuffer),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        playbackRate: { value: 1 },
+        connect: vi.fn().mockReturnThis(),
+        start: startMock,
+        stop: stopMock,
+        disconnect: vi.fn(),
+        onended: null,
+      })),
+      createGain: vi.fn(() => ({
+        gain: { setValueAtTime, linearRampToValueAtTime },
+        connect: vi.fn().mockReturnThis(),
+      })),
+    } as unknown as AudioContext;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)),
+    } as Response);
+
+    try {
+      const player = new WebAudioClipPlayer((id) => `/api/assets/${id}`, () => fakeContext);
+      player.start([makeClip()], 0.5, 1, null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(startMock).toHaveBeenCalledWith(10.5, 0.5, 3);
+      expect(setValueAtTime).toHaveBeenCalled();
+      expect(linearRampToValueAtTime).toHaveBeenCalled();
+      player.stop();
+      expect(stopMock).toHaveBeenCalled();
+      player.dispose();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});

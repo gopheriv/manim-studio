@@ -1,6 +1,8 @@
 import type { FormEvent } from 'react';
-import { Activity, AlertCircle, Clapperboard, LoaderCircle, Plus, Search, Shapes, Sparkles } from 'lucide-react';
+import { Activity, AlertCircle, Clapperboard, LoaderCircle, Plus, Search, Sparkles } from 'lucide-react';
+import { accentClass } from '../../blockVisuals';
 import type { SearchResult } from '../../types';
+import { BlockIcon } from '../BlockIcon';
 
 export type SearchPanelProps = {
   query: string;
@@ -132,8 +134,8 @@ export function SearchPanel({
         <div className="search-results">
           {results.map((result) => (
             <button key={result.component.id} onClick={() => onAdd(result.component.id)}>
-              <span className={`library-item-icon accent-${result.component.category.toLowerCase()}`}>
-                <Shapes size={14} />
+              <span className={`library-item-icon ${accentClass(result.component.category)}`}>
+                <BlockIcon token={result.component.presentation?.icon} category={result.component.category} size={14} />
               </span>
               <span>
                 <strong>{result.component.name}</strong>

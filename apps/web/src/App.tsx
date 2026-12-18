@@ -18,12 +18,14 @@ import { useDiagnosticNavigation } from './hooks/useDiagnosticNavigation';
 import { usePanelLayout } from './hooks/usePanelLayout';
 import { useParabolaLesson } from './hooks/useParabolaLesson';
 import { useRenderAndPreview } from './hooks/useRenderAndPreview';
+import { useStudioTransport } from './hooks/useStudioTransport';
 import { useWorkspaceLifecycle } from './hooks/useWorkspaceLifecycle';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
 import { chooseNodeScreenPosition } from './nodePlacement';
 import { exportFormat } from './renderStatus';
 import { sceneRevision, type SceneRevisionIdentity } from './sceneRevision';
 import { getComponentById, useStudio } from './store';
+import { compositionDuration } from './transport/studioTransport';
 import type { SceneDocument } from './types';
 import { deepEqual } from './utils/deepEqual';
 import { apiGraph, IS_MAC } from './workspace/projectDocuments';
@@ -68,6 +70,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const updateAudioClip = useStudio((state) => state.updateAudioClip);
   const removeAudioClip = useStudio((state) => state.removeAudioClip);
   const setScene = useStudio((state) => state.setScene);
+  const updateParameters = useStudio((state) => state.updateParameters);
   const removeNodes = useStudio((state) => state.removeNodes);
 
   const [playheadTime, setPlayheadTime] = useState(0);
@@ -119,6 +122,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     currentGraph,
     currentIdentity,
     otherQualityIdentity,
+    audioTracks,
     currentSceneId: lifecycle.currentSceneId,
     activeDraftKeyRef: lifecycle.activeDraftKeyRef,
     latestDraftProjectRef: lifecycle.latestDraftProjectRef,
@@ -158,11 +162,48 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     setDockTab,
   });
 
+  const timelineEnd = useMemo(
+    () => timeline.reduce((max, event) => Math.max(max, event.start + event.duration), 0),
+    [timeline],
+  );
+  const transportDuration = useMemo(
+    () => Math.max(4, compositionDuration(timelineEnd, audioTracks)),
+    [audioTracks, timelineEnd],
+  );
+  const mediaActive = rendering.previewMode === 'manim'
+    && !rendering.previewFrameCurrent
+    && rendering.job?.status === 'succeeded'
+    && Boolean(rendering.job.artifactUrl);
+  const transport = useStudioTransport({
+    projectId: currentProject?.id ?? null,
+    sceneId: lifecycle.currentSceneId,
+    duration: transportDuration,
+    frameRate: scene.frameRate,
+    audioTracks,
+    playheadTime,
+    setPlayheadTime,
+    previewVideoRef: rendering.previewVideoRef,
+    mediaActive,
+    mediaKey: mediaActive ? (rendering.job?.id ?? null) : null,
+  });
+
+  const selectFromStage = useCallback((nodeId: string | null) => {
+    const state = useStudio.getState();
+    if (state.nodes.some((node) => Boolean(node.selected) !== (node.id === nodeId))) {
+      state.setNodes(state.nodes.map((node) => {
+        const selected = node.id === nodeId;
+        return Boolean(node.selected) === selected ? node : { ...node, selected };
+      }));
+    }
+    state.setSelectedNodeId(nodeId);
+  }, []);
+
   useWorkspaceShortcuts({
     openingExample: lifecycle.openingExample,
     librarySearchRef,
     onSave: lifecycle.save,
     onCompile: rendering.compile,
+    transport,
   });
 
   const addById = useCallback((id: string, position?: { x: number; y: number }) => {
@@ -394,7 +435,11 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             selectedNodeId={selectedNodeId}
             currentIdentity={currentIdentity}
             playheadTime={playheadTime}
-            onPlayheadTimeChange={setPlayheadTime}
+            playing={transport.state.playing}
+            transportAttached={mediaActive}
+            onPlayheadTimeChange={transport.seek}
+            onStageSelect={selectFromStage}
+            onCommitParameters={updateParameters}
             previewVideoRef={rendering.previewVideoRef}
             previewFrame={rendering.previewFrame}
             previewFrameUrl={rendering.previewFrameUrl}
@@ -478,7 +523,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         projectName={lifecycle.projectName}
         selectedNodeId={selectedNodeId}
         playheadTime={playheadTime}
-        onPlayheadChange={setPlayheadTime}
+        transport={transport}
+        onPlayheadChange={transport.seek}
         onTimelineChange={setTimeline}
         onAddAudioClip={addAudioClip}
         onUpdateAudioClip={updateAudioClip}

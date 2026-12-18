@@ -1,0 +1,562 @@
+import type { AudioClip } from '../types';
+
+/**
+ * One playback clock for the whole editor. In live mode (Fast geometry, or no rendered video) it advances the playhead
+ * itself and plays the project's audio clips through Web Audio; in media mode it follows the rendered MP4 (which has
+ * its audio muxed) using `requestVideoFrameCallback`, falling back to `timeupdate`. Loop in/out, frame stepping,
+ * playback rate and narration markers work the same in both modes.
+ *
+ * The playhead time is reported through `setTimeListener` rather than the subscribed snapshot, so components that
+ * only show play state do not re-render every frame.
+ */
+
+export type TransportClock = {
+  now: () => number;
+  requestFrame: (callback: () => void) => number;
+  cancelFrame: (handle: number) => void;
+};
+
+export type TransportMarker = { id: string; time: number; label: string };
+
+export type TransportLoop = { in: number; out: number; enabled: boolean };
+
+export type TransportSnapshot = {
+  playing: boolean;
+  mode: 'live' | 'media';
+  duration: number;
+  frameRate: number;
+  playbackRate: number;
+  loop: TransportLoop;
+  markers: TransportMarker[];
+};
+
+/** Plays audio clips against transport time. Implemented with Web Audio in the browser and faked in tests. */
+export type TransportAudio = {
+  start: (clips: ReadonlyArray<AudioClip>, time: number, rate: number, until: number | null) => void;
+  stop: () => void;
+  dispose: () => void;
+};
+
+type VideoFrameCallback = (now: number, metadata: { mediaTime?: number }) => void;
+
+/** The parts of HTMLVideoElement the transport drives, so tests can pass a plain object. */
+export type TransportMedia = {
+  currentTime: number;
+  readonly duration: number;
+  readonly paused: boolean;
+  playbackRate: number;
+  play: () => Promise<void> | void;
+  pause: () => void;
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+  requestVideoFrameCallback?: (callback: VideoFrameCallback) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+export const MIN_PLAYBACK_RATE = 0.25;
+export const MAX_PLAYBACK_RATE = 4;
+const TIME_EPSILON = 1e-6;
+
+const defaultClock: TransportClock = {
+  now: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  requestFrame: (callback) => (typeof requestAnimationFrame !== 'undefined'
+    ? requestAnimationFrame(() => callback())
+    : setTimeout(callback, 16) as unknown as number),
+  cancelFrame: (handle) => {
+    if (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);
+    else clearTimeout(handle);
+  },
+};
+
+function round(value: number): number {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+export function clampTime(time: number, duration: number): number {
+  if (!Number.isFinite(time)) return 0;
+  return Math.min(Math.max(0, time), Math.max(0, duration));
+}
+
+/** The time `frames` frames away from `time`, snapped to the frame grid and kept inside the scene. */
+export function frameStepTime(time: number, frames: number, frameRate: number, duration: number): number {
+  const fps = frameRate > 0 ? frameRate : 30;
+  const lastFrame = Math.floor(Math.max(0, duration) * fps + TIME_EPSILON);
+  const frame = Math.min(lastFrame, Math.max(0, Math.round(time * fps) + Math.trunc(frames)));
+  return round(frame / fps);
+}
+
+function activeLoop(loop: TransportLoop): boolean {
+  return loop.enabled && loop.out - loop.in > TIME_EPSILON;
+}
+
+/** Advances playback by `elapsed` wall seconds, wrapping inside an enabled loop or stopping at the end. */
+export function advancePlayback({ time, elapsed, rate, duration, loop }: {
+  time: number;
+  elapsed: number;
+  rate: number;
+  duration: number;
+  loop: TransportLoop;
+}): { time: number; wrapped: boolean; ended: boolean } {
+  const next = time + Math.max(0, elapsed) * rate;
+  if (activeLoop(loop) && time < loop.out + TIME_EPSILON) {
+    if (next >= loop.out) {
+      const span = loop.out - loop.in;
+      return { time: round(loop.in + ((next - loop.in) % span)), wrapped: true, ended: false };
+    }
+    return { time: round(next), wrapped: false, ended: false };
+  }
+  if (next >= duration) return { time: round(Math.max(0, duration)), wrapped: false, ended: true };
+  return { time: round(next), wrapped: false, ended: false };
+}
+
+/**
+ * How a clip plays from transport `time`: wait `delay` transport seconds, then play `length` seconds of the file from
+ * `offset`. Null when the clip is muted or already over. `until` cuts the clip at a loop end.
+ */
+export function clipPlayback(clip: AudioClip, time: number, until: number | null = null): {
+  delay: number;
+  offset: number;
+  length: number;
+} | null {
+  if (clip.muted || clip.duration <= 0) return null;
+  const end = until === null ? clip.start + clip.duration : Math.min(clip.start + clip.duration, until);
+  const from = Math.max(time, clip.start);
+  if (from >= end - TIME_EPSILON) return null;
+  return {
+    delay: round(Math.max(0, clip.start - time)),
+    offset: round(Math.max(0, clip.trimStart) + Math.max(0, time - clip.start)),
+    length: round(end - from),
+  };
+}
+
+/** Clip gain at transport `time`: volume shaped by linear fade in/out, 0 outside the clip or when muted. */
+export function clipGain(clip: AudioClip, time: number): number {
+  const end = clip.start + clip.duration;
+  if (clip.muted || time < clip.start || time > end) return 0;
+  let gain = Math.max(0, clip.volume);
+  if (clip.fadeIn > 0 && time - clip.start < clip.fadeIn) gain *= (time - clip.start) / clip.fadeIn;
+  if (clip.fadeOut > 0 && end - time < clip.fadeOut) gain *= (end - time) / clip.fadeOut;
+  return Math.max(0, gain);
+}
+
+/** Last moment anything plays: the end of the timeline or of the last audio clip. */
+export function compositionDuration(timelineEnd: number, clips: ReadonlyArray<AudioClip>): number {
+  return Math.max(timelineEnd, ...clips.map((clip) => clip.start + clip.duration), 0);
+}
+
+let markerCounter = 0;
+
+export class StudioTransport {
+  private snapshot: TransportSnapshot = {
+    playing: false,
+    mode: 'live',
+    duration: 0,
+    frameRate: 30,
+    playbackRate: 1,
+    loop: { in: 0, out: 0, enabled: false },
+    markers: [],
+  };
+  private time = 0;
+  private readonly listeners = new Set<() => void>();
+  private timeListener: ((time: number) => void) | null = null;
+  private readonly clock: TransportClock;
+  private audio: TransportAudio | null;
+  private clips: ReadonlyArray<AudioClip> = [];
+  private frameHandle: number | null = null;
+  private lastNow = 0;
+  private media: TransportMedia | null = null;
+  private mediaFrameHandle: number | null = null;
+  private readonly mediaListeners: Array<[string, () => void]> = [];
+
+  constructor({ clock = defaultClock, audio = null }: { clock?: TransportClock; audio?: TransportAudio | null } = {}) {
+    this.clock = clock;
+    this.audio = audio;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  getSnapshot = (): TransportSnapshot => this.snapshot;
+
+  getTime(): number {
+    return this.time;
+  }
+
+  setTimeListener(listener: ((time: number) => void) | null): void {
+    this.timeListener = listener;
+  }
+
+  setAudio(audio: TransportAudio | null): void {
+    if (this.audio === audio) return;
+    this.audio?.stop();
+    this.audio = audio;
+    this.restartAudio();
+  }
+
+  private update(patch: Partial<TransportSnapshot>): void {
+    const next = { ...this.snapshot, ...patch };
+    const keys = Object.keys(patch) as Array<keyof TransportSnapshot>;
+    if (keys.every((key) => next[key] === this.snapshot[key])) return;
+    this.snapshot = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  private emitTime(time: number): void {
+    this.time = time;
+    this.timeListener?.(time);
+  }
+
+  private loopUntil(): number | null {
+    return activeLoop(this.snapshot.loop) && this.time < this.snapshot.loop.out ? this.snapshot.loop.out : null;
+  }
+
+  private restartAudio(): void {
+    if (!this.snapshot.playing || this.media) return;
+    this.audio?.stop();
+    this.audio?.start(this.clips, this.time, this.snapshot.playbackRate, this.loopUntil());
+  }
+
+  private schedule(): void {
+    if (this.frameHandle !== null) return;
+    this.frameHandle = this.clock.requestFrame(this.tick);
+  }
+
+  private cancelTick(): void {
+    if (this.frameHandle !== null) this.clock.cancelFrame(this.frameHandle);
+    this.frameHandle = null;
+  }
+
+  private tick = (): void => {
+    this.frameHandle = null;
+    if (!this.snapshot.playing || this.media) return;
+    const now = this.clock.now();
+    const elapsed = (now - this.lastNow) / 1000;
+    this.lastNow = now;
+    const result = advancePlayback({
+      time: this.time,
+      elapsed,
+      rate: this.snapshot.playbackRate,
+      duration: this.snapshot.duration,
+      loop: this.snapshot.loop,
+    });
+    this.emitTime(result.time);
+    if (result.ended) {
+      this.audio?.stop();
+      this.update({ playing: false });
+      return;
+    }
+    if (result.wrapped) this.restartAudio();
+    this.schedule();
+  };
+
+  play(): void {
+    if (this.snapshot.playing) return;
+    const { loop, duration } = this.snapshot;
+    if (activeLoop(loop) && (this.time < loop.in - TIME_EPSILON || this.time >= loop.out - TIME_EPSILON)) {
+      this.emitTime(loop.in);
+    } else if (!activeLoop(loop) && this.time >= duration - TIME_EPSILON) {
+      this.emitTime(0);
+    }
+    if (this.media) {
+      this.media.currentTime = this.time;
+      this.media.playbackRate = this.snapshot.playbackRate;
+      this.update({ playing: true });
+      void Promise.resolve(this.media.play()).catch(() => this.update({ playing: false }));
+      this.watchMediaFrames();
+      return;
+    }
+    this.lastNow = this.clock.now();
+    this.update({ playing: true });
+    this.audio?.start(this.clips, this.time, this.snapshot.playbackRate, this.loopUntil());
+    this.schedule();
+  }
+
+  pause(): void {
+    this.cancelTick();
+    this.audio?.stop();
+    if (this.media && !this.media.paused) this.media.pause();
+    this.update({ playing: false });
+  }
+
+  toggle(): void {
+    if (this.snapshot.playing) this.pause();
+    else this.play();
+  }
+
+  seek(time: number): void {
+    const target = round(clampTime(time, this.snapshot.duration));
+    if (this.media) this.media.currentTime = target;
+    this.emitTime(target);
+    if (this.snapshot.playing && !this.media) {
+      this.lastNow = this.clock.now();
+      this.restartAudio();
+    }
+  }
+
+  /** Follows a playhead change made elsewhere (scrubbing, a diagnostic jump) when it differs by over half a frame. */
+  syncTime(time: number): void {
+    if (Math.abs(time - this.time) <= 0.5 / Math.max(1, this.snapshot.frameRate)) return;
+    if (this.snapshot.playing) {
+      this.seek(time);
+      return;
+    }
+    this.time = round(Math.max(0, time));
+  }
+
+  stepFrames(frames: number): void {
+    this.pause();
+    this.seek(frameStepTime(this.time, frames, this.snapshot.frameRate, this.snapshot.duration));
+  }
+
+  setPlaybackRate(rate: number): void {
+    const next = Math.min(MAX_PLAYBACK_RATE, Math.max(MIN_PLAYBACK_RATE, Number.isFinite(rate) ? rate : 1));
+    if (next === this.snapshot.playbackRate) return;
+    this.update({ playbackRate: next });
+    if (this.media) this.media.playbackRate = next;
+    this.lastNow = this.clock.now();
+    this.restartAudio();
+  }
+
+  setDuration(duration: number): void {
+    const next = Math.max(0, Number.isFinite(duration) ? duration : 0);
+    const { loop } = this.snapshot;
+    const clampedLoop = loop.out > next ? { ...loop, out: next, in: Math.min(loop.in, next) } : loop;
+    this.update({ duration: next, loop: clampedLoop });
+  }
+
+  setFrameRate(frameRate: number): void {
+    this.update({ frameRate: frameRate > 0 && Number.isFinite(frameRate) ? frameRate : 30 });
+  }
+
+  setLoopIn(time = this.time): void {
+    const start = round(clampTime(time, this.snapshot.duration));
+    const out = this.snapshot.loop.out > start + TIME_EPSILON ? this.snapshot.loop.out : this.snapshot.duration;
+    this.update({ loop: { in: start, out, enabled: out > start } });
+    this.restartAudio();
+  }
+
+  setLoopOut(time = this.time): void {
+    const end = round(clampTime(time, this.snapshot.duration));
+    const start = this.snapshot.loop.in < end - TIME_EPSILON ? this.snapshot.loop.in : 0;
+    this.update({ loop: { in: start, out: end, enabled: end > start } });
+    this.restartAudio();
+  }
+
+  setLoopEnabled(enabled: boolean): void {
+    const { loop, duration } = this.snapshot;
+    const ready = loop.out - loop.in > TIME_EPSILON ? loop : { in: 0, out: duration, enabled };
+    this.update({ loop: { ...ready, enabled: enabled && ready.out - ready.in > TIME_EPSILON } });
+    this.restartAudio();
+  }
+
+  clearLoop(): void {
+    this.update({ loop: { in: 0, out: 0, enabled: false } });
+    this.restartAudio();
+  }
+
+  /** Adds a narration marker at `time` (the playhead by default); an existing marker on that frame is returned. */
+  addMarker(time = this.time, label?: string): TransportMarker {
+    const at = round(clampTime(time, this.snapshot.duration));
+    const halfFrame = 0.5 / Math.max(1, this.snapshot.frameRate);
+    const existing = this.snapshot.markers.find((marker) => Math.abs(marker.time - at) <= halfFrame);
+    if (existing) return existing;
+    markerCounter += 1;
+    const marker = { id: `marker-${markerCounter}`, time: at, label: label ?? `Marker ${this.snapshot.markers.length + 1}` };
+    this.update({ markers: [...this.snapshot.markers, marker].sort((left, right) => left.time - right.time) });
+    return marker;
+  }
+
+  removeMarker(id: string): void {
+    if (!this.snapshot.markers.some((marker) => marker.id === id)) return;
+    this.update({ markers: this.snapshot.markers.filter((marker) => marker.id !== id) });
+  }
+
+  setAudioClips(clips: ReadonlyArray<AudioClip>): void {
+    if (clips === this.clips) return;
+    this.clips = clips;
+    this.restartAudio();
+  }
+
+  /** Makes a rendered video the clock (or returns to live mode with null). */
+  attachMedia(media: TransportMedia | null): void {
+    if (media === this.media) return;
+    const wasPlaying = this.snapshot.playing;
+    if (wasPlaying) this.pause();
+    this.detachMedia();
+    this.media = media;
+    if (media) {
+      const syncPlay = () => {
+        if (this.media !== media) return;
+        this.update({ playing: true });
+        this.watchMediaFrames();
+      };
+      const syncPause = () => {
+        if (this.media !== media) return;
+        this.update({ playing: false });
+      };
+      const syncTime = () => {
+        if (this.media !== media) return;
+        this.onMediaTime(media.currentTime);
+      };
+      this.mediaListeners.push(['play', syncPlay], ['pause', syncPause], ['ended', syncPause], ['timeupdate', syncTime]);
+      for (const [type, listener] of this.mediaListeners) media.addEventListener(type, listener);
+      media.playbackRate = this.snapshot.playbackRate;
+    }
+    this.update({ mode: media ? 'media' : 'live', playing: media ? !media.paused : false });
+  }
+
+  private detachMedia(): void {
+    const media = this.media;
+    if (!media) return;
+    if (this.mediaFrameHandle !== null) media.cancelVideoFrameCallback?.(this.mediaFrameHandle);
+    this.mediaFrameHandle = null;
+    for (const [type, listener] of this.mediaListeners) media.removeEventListener(type, listener);
+    this.mediaListeners.length = 0;
+    this.media = null;
+  }
+
+  private watchMediaFrames(): void {
+    const media = this.media;
+    if (!media?.requestVideoFrameCallback || this.mediaFrameHandle !== null) return;
+    const onFrame: VideoFrameCallback = (_now, metadata) => {
+      this.mediaFrameHandle = null;
+      if (this.media !== media) return;
+      this.onMediaTime(metadata.mediaTime ?? media.currentTime);
+      if (!media.paused) this.mediaFrameHandle = media.requestVideoFrameCallback!(onFrame);
+    };
+    this.mediaFrameHandle = media.requestVideoFrameCallback(onFrame);
+  }
+
+  private onMediaTime(time: number): void {
+    const media = this.media;
+    if (!media) return;
+    const { loop } = this.snapshot;
+    if (activeLoop(loop) && !media.paused && time >= loop.out - TIME_EPSILON && this.time < loop.out) {
+      media.currentTime = loop.in;
+      this.emitTime(loop.in);
+      return;
+    }
+    if (Math.abs(time - this.time) > TIME_EPSILON) this.emitTime(round(time));
+  }
+
+  /** Stops playback and releases audio and media. The transport stays usable (React may mount it again). */
+  dispose(): void {
+    this.pause();
+    this.detachMedia();
+    this.update({ mode: 'live' });
+    this.audio?.dispose();
+  }
+}
+
+type AudioContextLike = AudioContext;
+
+/**
+ * Web Audio playback of project audio clips. Buffers are fetched once per asset; each `start` schedules every audible
+ * clip from the transport time with its trim, volume and fades, at the playback rate.
+ */
+export class WebAudioClipPlayer implements TransportAudio {
+  private context: AudioContextLike | null = null;
+  private readonly buffers = new Map<string, Promise<AudioBuffer | null>>();
+  private sources: AudioScheduledSourceNode[] = [];
+  private generation = 0;
+  private resolveUrl: ((assetId: string) => string | null) | null;
+  private readonly createContext: () => AudioContextLike | null;
+
+  constructor(
+    resolveUrl: ((assetId: string) => string | null) | null = null,
+    createContext: () => AudioContextLike | null = () => {
+      const Context = typeof window !== 'undefined'
+        ? window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+      return Context ? new Context() : null;
+    },
+  ) {
+    this.resolveUrl = resolveUrl;
+    this.createContext = createContext;
+  }
+
+  setSource(resolveUrl: ((assetId: string) => string | null) | null): void {
+    if (resolveUrl === this.resolveUrl) return;
+    this.resolveUrl = resolveUrl;
+    this.buffers.clear();
+  }
+
+  private load(context: AudioContextLike, assetId: string): Promise<AudioBuffer | null> {
+    const url = this.resolveUrl?.(assetId);
+    if (!url) return Promise.resolve(null);
+    let pending = this.buffers.get(url);
+    if (!pending) {
+      pending = fetch(url, { credentials: 'same-origin' })
+        .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(String(response.status)))))
+        .then((data) => context.decodeAudioData(data))
+        .catch(() => {
+          this.buffers.delete(url);
+          return null;
+        });
+      this.buffers.set(url, pending);
+    }
+    return pending;
+  }
+
+  start(clips: ReadonlyArray<AudioClip>, time: number, rate: number, until: number | null): void {
+    this.stop();
+    const audible = clips.filter((clip) => clipPlayback(clip, time, until) !== null);
+    if (!audible.length) return;
+    this.context ??= this.createContext();
+    const context = this.context;
+    if (!context) return;
+    if (context.state === 'suspended') void context.resume().catch(() => undefined);
+    const generation = this.generation;
+    const startedAt = context.currentTime;
+    for (const clip of audible) {
+      void this.load(context, clip.assetId).then((buffer) => {
+        if (!buffer || generation !== this.generation) return;
+        // Buffers can arrive after playback started: schedule from where the transport is now.
+        const now = time + (context.currentTime - startedAt) * rate;
+        const plan = clipPlayback(clip, now, until);
+        if (!plan) return;
+        const source = context.createBufferSource();
+        const gain = context.createGain();
+        source.buffer = buffer;
+        source.playbackRate.value = rate;
+        source.connect(gain).connect(context.destination);
+        const contextAt = (transportTime: number) => context.currentTime + Math.max(0, (transportTime - now) / rate);
+        const begin = contextAt(now + plan.delay);
+        gain.gain.setValueAtTime(clipGain(clip, now + plan.delay), begin);
+        const end = clip.start + clip.duration;
+        const fadeInEnd = clip.start + clip.fadeIn;
+        if (clip.fadeIn > 0 && fadeInEnd > now + plan.delay) gain.gain.linearRampToValueAtTime(clip.volume, contextAt(fadeInEnd));
+        const fadeOutStart = end - clip.fadeOut;
+        if (clip.fadeOut > 0) {
+          if (fadeOutStart > now + plan.delay) gain.gain.setValueAtTime(clipGain(clip, fadeOutStart), contextAt(fadeOutStart));
+          gain.gain.linearRampToValueAtTime(0, contextAt(end));
+        }
+        source.start(begin, plan.offset, plan.length);
+        this.sources.push(source);
+        source.onended = () => { this.sources = this.sources.filter((item) => item !== source); };
+      });
+    }
+  }
+
+  stop(): void {
+    this.generation += 1;
+    for (const source of this.sources) {
+      try {
+        source.stop();
+      } catch {
+        // Already stopped.
+      }
+      source.disconnect();
+    }
+    this.sources = [];
+  }
+
+  dispose(): void {
+    this.stop();
+    const context = this.context;
+    this.context = null;
+    if (context && context.state !== 'closed') void context.close().catch(() => undefined);
+  }
+}

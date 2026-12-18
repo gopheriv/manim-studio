@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import shutil
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -23,8 +25,9 @@ from .config import get_settings
 from .db import session_scope
 from .models import RenderJobRecord
 from .remote_renderer import RemoteRenderer, RendererRejected, RendererUnavailable
-from .render_identity import ArtifactManifest, RendererProvenance
-from .schemas import ValidationIssue
+from .render_identity import ArtifactManifest, RendererProvenance, verify_profile
+from .rendering.finalizer import AudioFinalizationError, FinalizedMedia, audio_clips_from_metadata, ffmpeg_available
+from .schemas import AudioClip, ValidationIssue
 from .telemetry import record as record_telemetry
 
 if TYPE_CHECKING:
@@ -311,16 +314,28 @@ class RemoteRenderRunner:
                                "Render the scene again.")
         partial.replace(output)
         self._copy_logs(job_id, client, remote_id)
-        local = manifest.model_copy(update={
+        # Owned project audio and captions are added here, exactly as for a local render (shared RenderFinalizer).
+        clips = audio_clips_from_metadata(metadata)
+        media = self._finalize_media(job_id, job_dir, output, clips, metadata) if clips else FinalizedMedia()
+        identity = manifest.identity
+        if media.asset_hashes:
+            identity = identity.model_copy(update={"asset_hashes": {**identity.asset_hashes, **media.asset_hashes}})
+        updates: dict[str, Any] = {
             "job_id": job_id, "project_id": metadata.get("irProjectId", metadata.get("projectId")),
             "scene_id": metadata.get("sceneId"), "revision": metadata.get("revision"), "artifact": str(output),
+            "identity": identity,
             "renderer": RendererProvenance(name=client.name, host=client.config.host, remoteJobId=remote_id,
                                            downloadedAt=datetime.now(UTC)),
-        })
+        }
+        if media.verification is not None:
+            updates["verification"] = media.verification
+        local = manifest.model_copy(update=updates)
         if self._cancelled(job_id, active) or active.stopping.is_set():
             output.unlink(missing_ok=True)
             raise _Stop
-        published = self.manager._publish_output(job_id, output, local)
+        published = self.manager._publish_output(
+            job_id, output, local, extra_metadata=media.extra_metadata(), subtitles=media.subtitles or None
+        )
         if published is None or published.status != "succeeded":
             output.unlink(missing_ok=True)
             raise _Stop
@@ -328,6 +343,32 @@ class RemoteRenderRunner:
                           "renderer's manifest.")
         self._discard(job_id, client, remote_id)
         raise _Stop
+
+    def _finalize_media(self, job_id: str, job_dir: Path, output: Path, clips: list[AudioClip],
+                        metadata: dict[str, Any]) -> FinalizedMedia:
+        """Mux owned project audio into the downloaded MP4 and write captions; the render fails with the reason."""
+        finalizer = self.manager.finalizer
+        inputs = finalizer.audio_inputs_dir(job_id)
+        try:
+            materialized, hashes = finalizer.materialize_audio(metadata.get("projectId"), clips, inputs)
+            if materialized and not ffmpeg_available():
+                raise AudioFinalizationError("FFmpeg is required on this machine to add audio tracks to remote renders.")
+            timeout = float(self.manager.timeout_seconds)
+            with (job_dir / "render.log").open("a", encoding="utf-8", errors="replace") as log:
+                media = finalizer.finalize(job_dir=job_dir, output_path=output, clips=clips, materialized=materialized,
+                                           timeout=min(120.0, timeout), verify_timeout=timeout, log=log)
+            if media.verification is not None:
+                verify_profile(media.verification, metadata.get("renderProfile") or {})
+            media.asset_hashes = hashes
+            return media
+        except _Stop:
+            raise
+        except Exception as error:  # The job record reports why; the downloaded silent MP4 is not published.
+            output.unlink(missing_ok=True)
+            self._fail(job_id, f"The video was downloaded, but its audio tracks could not be added: {error}")
+            raise  # Unreachable: _fail raises _Stop.
+        finally:
+            shutil.rmtree(inputs, ignore_errors=True)
 
     def _copy_logs(self, job_id: str, client: RemoteRenderer, remote_id: str) -> None:
         try:

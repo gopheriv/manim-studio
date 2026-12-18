@@ -60,6 +60,8 @@ export function AudioPanel({
   const [uploadingAudio, setUploadingAudio] = useState(false);
   const [attachingAssetId, setAttachingAssetId] = useState('');
   const [peaksByAsset, setPeaksByAsset] = useState<Record<string, number[]>>({});
+  // Assets whose probe failed are not retried on every render; re-attaching or reloading the panel tries again.
+  const [failedProbeIds, setFailedProbeIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -79,41 +81,42 @@ export function AudioPanel({
 
   const activeVoice = availableVoices.includes(selectedVoice) ? selectedVoice : (availableVoices[0] ?? '');
 
-  // Lazily probe waveform peaks for any attached clip whose peaks are not cached yet.
+  // Lazily probe waveform peaks for any attached clip whose peaks are neither cached nor known to fail.
   useEffect(() => {
     if (!projectId) return;
     const missingAssetIds = Array.from(
-      new Set(audioTracks.map((clip) => clip.assetId).filter((id) => !peaksByAsset[id])),
+      new Set(audioTracks.map((clip) => clip.assetId).filter((id) => !peaksByAsset[id] && !failedProbeIds.has(id))),
     );
     if (!missingAssetIds.length) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     void Promise.all(
       missingAssetIds.map(async (assetId) => {
         try {
-          const probe = await api.probeAudioAsset(projectId, assetId);
-          return [assetId, probe.peaks] as const;
+          const probe = await api.probeAudioAsset(projectId, assetId, controller.signal);
+          return { assetId, peaks: probe.peaks } as const;
         } catch {
-          return null;
+          return { assetId, peaks: null } as const;
         }
       }),
     ).then((results) => {
-      if (cancelled) return;
-      const entries = results.filter((item): item is readonly [string, number[]] => item !== null);
-      if (!entries.length) return;
-      setPeaksByAsset((prev) => {
-        const next = { ...prev };
-        for (const [assetId, peaks] of entries) {
-          next[assetId] = peaks;
-        }
-        return next;
-      });
+      if (controller.signal.aborted) return;
+      const probed = results.filter((item): item is { assetId: string; peaks: number[] } => item.peaks !== null);
+      const failed = results.filter((item) => item.peaks === null).map((item) => item.assetId);
+      if (probed.length) {
+        setPeaksByAsset((prev) => {
+          const next = { ...prev };
+          for (const { assetId, peaks } of probed) next[assetId] = peaks;
+          return next;
+        });
+      }
+      if (failed.length) {
+        setFailedProbeIds((prev) => new Set([...prev, ...failed]));
+      }
     });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [audioTracks, peaksByAsset, projectId]);
+    return () => controller.abort();
+  }, [audioTracks, failedProbeIds, peaksByAsset, projectId]);
 
   const sortedClips = useMemo(
     () => audioTracks.slice().sort((left, right) => left.start - right.start || left.id.localeCompare(right.id)),

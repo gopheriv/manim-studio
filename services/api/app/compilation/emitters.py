@@ -9,7 +9,7 @@ from typing import Any
 from ..catalog.animation import ANIMATION_GROUP_KINDS
 from ..catalog.animation_compiler import motion_expression
 from ..catalog.compiler import OBJECT_EMITTERS
-from ..temporal import event_end
+from ..temporal import event_end, is_2d_camera_kind
 from .analysis import _animation_tree
 from .ir_models import (
     EASING_RATE_FUNCTIONS,
@@ -214,7 +214,10 @@ def _sequence_step(child: AnimationIR, expression: str) -> str:
         for source in (value if isinstance(value, list) else [value])
     )
     references = [_var(source) for source in source_ids]
-    reference = references[0] if len(references) == 1 else f"Group({', '.join(references)})"
+    if not references and any(is_2d_camera_kind(animation.kind) for animation in _animation_tree((child,))):
+        reference = "self.camera.frame"
+    else:
+        reference = references[0] if len(references) == 1 else f"Group({', '.join(references)})"
     return f"_SequenceStep({reference}, lambda: {expression}, run_time={_num(child.duration)})"
 
 
@@ -249,6 +252,22 @@ def _animation_expression(animation: AnimationIR, by_id: dict[str, Any]) -> str 
         return f"{name}({', '.join(children)}, {run_time}, {rate_func}{lag})"
     if kind.startswith("motion_"):
         return motion_expression(kind, p, inputs, f"{run_time}, {rate_func}")
+    if is_2d_camera_kind(kind):
+        chain = "self.camera.frame.animate"
+        if kind == "camera_pan" or p.get("relative"):
+            chain += f".shift(RIGHT * {_num(p.get('x', 0.0))} + UP * {_num(p.get('y', 0.0))})"
+        elif "x" in p or "y" in p:
+            chain += f".move_to(np.array([{_num(p.get('x', 0.0))}, {_num(p.get('y', 0.0))}, 0.0]))"
+        if "width" in p:
+            chain += f".set(width={_num(p['width'])})"
+        elif "scale" in p:
+            chain += f".scale({_num(p['scale'])})"
+        elif "zoom" in p:
+            chain += f".set(width=config.frame_width / {_num(p['zoom'])})"
+        return (
+            f"{chain}.build().set_run_time({_num(animation.duration)})"
+            f".set_rate_func({EASING_RATE_FUNCTIONS[animation.easing]})"
+        )
     raw_obj_id = inputs.get("object")
     obj_id = raw_obj_id[0] if isinstance(raw_obj_id, list) else raw_obj_id
     obj = _var(obj_id) if obj_id else None

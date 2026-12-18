@@ -10,17 +10,34 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from ..account_quotas import preflight_ai_call, release_ai_call
+from ..account_quotas import release_ai_call, reserve_ai_call
 from ..config import get_settings
 from ..http_client import HTTPStatusError, HTTPTransportError, request_bytes
 from ..render_identity import renderer_environment
 from ..schemas import AudioClip
 
-_MAX_WAVEFORM_PCM_BYTES = 9_600_000  # 10 minutes @ 8 kHz mono s16le
+_WAVEFORM_SAMPLE_RATE = 8000
+_MAX_WAVEFORM_SECONDS = 600
+_MAX_WAVEFORM_PCM_BYTES = _MAX_WAVEFORM_SECONDS * _WAVEFORM_SAMPLE_RATE * 2  # 10 minutes @ 8 kHz mono s16le
+_WAVEFORM_READ_CHUNK = 64 * 1024
+# User-supplied audio may be a playlist or container that references other resources. Only local files and pipes
+# may be opened, so FFmpeg never follows network, concat, or subfile references while decoding an upload.
+_SAFE_INPUT_PROTOCOLS = ("-protocol_whitelist", "file,pipe")
+# Narration longer than the rendered animation holds the final frame instead of being cut off.
+_AUDIO_HOLD_TOLERANCE_SECONDS = 0.05
+_OPENAI_TTS_MODEL = "gpt-4o-mini-tts"
+# Conservative reservation inputs for one speech request: at most one text token per two UTF-8 bytes, and spoken
+# output of about 12 characters per second at 1x speed producing at most 25 audio tokens per second. The /audio/speech
+# endpoint reports no usage, so the full reservation is kept on success, as for other calls with unknown usage.
+_TTS_INPUT_BYTES_PER_TOKEN = 2
+_TTS_CHARACTERS_PER_SECOND = 12.0
+_TTS_AUDIO_TOKENS_PER_SECOND = 25
 _OPENAI_TTS_VOICES = ("alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer")
 _WINDOWS_SAPI_LIST_SCRIPT = (
     "Add-Type -AssemblyName System.Speech; "
@@ -52,30 +69,40 @@ def _tool(name: str) -> str:
     return executable
 
 
-def _probe_video_duration(video_path: Path, timeout: float = 30.0) -> float:
+def _probe_duration(media_path: Path, timeout: float = 30.0, *, label: str = "video") -> float:
     ffprobe = _tool("ffprobe")
     env = renderer_environment()
-    result = subprocess.run(
-        [
-            ffprobe,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "json",
-            str(video_path),
-        ],
-        capture_output=True,
-        timeout=timeout,
-        check=True,
-        env=env,
-    )
-    payload = json.loads(result.stdout or b"{}")
-    duration = float(payload.get("format", {}).get("duration", 0.0))
+    try:
+        result = subprocess.run(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                *_SAFE_INPUT_PROTOCOLS,
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            capture_output=True,
+            timeout=timeout,
+            check=True,
+            env=env,
+        )
+        payload = json.loads(result.stdout or b"{}")
+        duration = float(payload.get("format", {}).get("duration", 0.0))
+    except subprocess.TimeoutExpired as error:
+        raise AudioServiceError(f"Probing the {label} duration timed out.") from error
+    except (subprocess.SubprocessError, ValueError, TypeError) as error:
+        raise AudioServiceError(f"Could not determine the {label} duration for audio muxing.") from error
     if not math.isfinite(duration) or duration <= 0:
-        raise AudioServiceError("Could not determine video duration for audio muxing.")
+        raise AudioServiceError(f"Could not determine the {label} duration for audio muxing.")
     return duration
+
+
+def _probe_video_duration(video_path: Path, timeout: float = 30.0) -> float:
+    return _probe_duration(video_path, timeout, label="video")
 
 
 def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> dict[str, Any]:
@@ -88,6 +115,7 @@ def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> di
                 ffprobe,
                 "-v",
                 "error",
+                *_SAFE_INPUT_PROTOCOLS,
                 "-select_streams",
                 "a:0",
                 "-show_entries",
@@ -120,7 +148,7 @@ def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> di
             raise
         raise AudioServiceError("Could not read audio metadata from this file.") from error
 
-    peaks = _compute_waveform_peaks(path, bars=max(8, min(128, bars)), timeout=timeout)
+    peaks = _compute_waveform_peaks(path, bars=max(8, min(128, bars)), timeout=timeout, duration=duration)
     return {
         "duration": round(duration, 3),
         "sampleRate": sample_rate,
@@ -130,61 +158,94 @@ def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> di
     }
 
 
-def _compute_waveform_peaks(path: Path, *, bars: int, timeout: float) -> list[float]:
-    ffmpeg = shutil.which("ffmpeg", path=renderer_environment().get("PATH"))
+def _compute_waveform_peaks(path: Path, *, bars: int, timeout: float, duration: float | None = None) -> list[float]:
+    """Stream decoded mono PCM in bounded chunks and keep one running peak per bar (constant memory)."""
+    env = renderer_environment()
+    ffmpeg = shutil.which("ffmpeg", path=env.get("PATH"))
     if not ffmpeg:
         return [0.25] * bars
+    decoded_seconds = _MAX_WAVEFORM_SECONDS if duration is None or not math.isfinite(duration) else duration
+    expected_samples = max(bars, math.ceil(min(decoded_seconds, _MAX_WAVEFORM_SECONDS) * _WAVEFORM_SAMPLE_RATE))
+    bucket_size = max(1, math.ceil(expected_samples / bars))
+    command = [
+        ffmpeg,
+        "-v",
+        "error",
+        *_SAFE_INPUT_PROTOCOLS,
+        "-i",
+        str(path),
+        "-t",
+        str(_MAX_WAVEFORM_SECONDS),
+        "-ac",
+        "1",
+        "-ar",
+        str(_WAVEFORM_SAMPLE_RATE),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]
     try:
-        result = subprocess.run(
-            [
-                ffmpeg,
-                "-v",
-                "error",
-                "-i",
-                str(path),
-                "-t",
-                "600",
-                "-ac",
-                "1",
-                "-ar",
-                "8000",
-                "-f",
-                "s16le",
-                "-",
-            ],
-            capture_output=True,
-            timeout=timeout,
-            check=True,
-            env=renderer_environment(),
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
         )
-        raw = result.stdout[:_MAX_WAVEFORM_PCM_BYTES]
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return [0.25] * bars
 
-    even_len = len(raw) - (len(raw) % 2)
-    if even_len < 2:
-        return [0.05] * bars
-    samples = array.array("h")
-    samples.frombytes(raw[:even_len])
-    if sys.byteorder != "little":
-        samples.byteswap()
-    total = len(samples)
-    if total == 0:
-        return [0.05] * bars
-    bucket_size = max(1, total // bars)
-    raw_peaks: list[int] = []
-    for index in range(bars):
-        start = min(total - 1, index * bucket_size)
-        end = total if index == bars - 1 else min(total, start + bucket_size)
-        chunk = samples[start:end]
-        if not chunk:
-            raw_peaks.append(0)
-            continue
-        hi = max(chunk)
-        lo = min(chunk)
-        raw_peaks.append(max(abs(hi), abs(lo)))
-    peak_max = max(raw_peaks) or 1
-    return [round(max(0.04, value / peak_max), 3) for value in raw_peaks]
+    peaks = [0] * bars
+    seen = 0
+    received = 0
+    leftover = b""
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(timeout, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        stream = process.stdout
+        while stream is not None and received < _MAX_WAVEFORM_PCM_BYTES:
+            chunk = stream.read(min(_WAVEFORM_READ_CHUNK, _MAX_WAVEFORM_PCM_BYTES - received))
+            if not chunk:
+                break
+            received += len(chunk)
+            data = leftover + chunk
+            usable = len(data) - (len(data) % 2)
+            leftover = data[usable:]
+            if not usable:
+                continue
+            samples = array.array("h")
+            samples.frombytes(data[:usable])
+            if sys.byteorder != "little":
+                samples.byteswap()
+            offset = 0
+            total = len(samples)
+            while offset < total:
+                index = min(bars - 1, (seen + offset) // bucket_size)
+                end = total if index == bars - 1 else min(total, (index + 1) * bucket_size - seen)
+                window = samples[offset:end]
+                peaks[index] = max(peaks[index], max(window), -min(window))
+                offset = end
+            seen += total
+    except (OSError, ValueError):
+        return [0.25] * bars
+    finally:
+        timer.cancel()
+        if process.poll() is None:
+            process.kill()
+        if process.stdout is not None:
+            process.stdout.close()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+    if seen == 0:
+        return [0.25] * bars if timed_out.is_set() or (process.returncode or 0) != 0 else [0.05] * bars
+    peak_max = max(peaks) or 1
+    return [round(max(0.04, value / peak_max), 3) for value in peaks]
 
 
 @lru_cache(maxsize=1)
@@ -228,8 +289,9 @@ def list_tts_capabilities() -> dict[str, Any]:
     local_voices = list(_windows_sapi_voices()) if sys.platform == "win32" else ([] if _linux_tts_binary() is None else ["default"])
     local_available = bool(local_voices)
     ffmpeg_available = shutil.which("ffmpeg", path=renderer_environment().get("PATH")) is not None
+    # Local voices first: they cost nothing, send no text off the machine, and work without an AI budget.
     default_provider: str | None = (
-        "openai" if openai_available else ("local" if local_available else None)
+        "local" if local_available else ("openai" if openai_available else None)
     )
     return {
         "ffmpegAvailable": ffmpeg_available,
@@ -238,7 +300,7 @@ def list_tts_capabilities() -> dict[str, Any]:
             "openai": {
                 "available": openai_available,
                 "voices": list(_OPENAI_TTS_VOICES),
-                "model": "gpt-4o-mini-tts",
+                "model": _OPENAI_TTS_MODEL,
             },
             "local": {
                 "available": local_available,
@@ -261,14 +323,11 @@ def synthesize_speech(
     cleaned = text.strip()
     if not cleaned:
         raise AudioServiceError("Voiceover script text cannot be empty.")
-    caps = list_tts_capabilities()
     resolved = provider
     if provider == "auto":
-        if caps["providers"]["openai"]["available"]:
-            resolved = "openai"
-        elif caps["providers"]["local"]["available"]:
-            resolved = "local"
-        else:
+        # Matches list_tts_capabilities()["defaultProvider"], so the editor's default choice and the server agree.
+        resolved = list_tts_capabilities()["defaultProvider"]
+        if resolved is None:
             raise AudioServiceError("No TTS voiceover engine is available. Upload an audio file or configure OPENAI_API_KEY.")
 
     if resolved == "openai":
@@ -278,23 +337,34 @@ def synthesize_speech(
     raise AudioServiceError(f"Unsupported TTS provider '{provider}'.")
 
 
+def speech_reservation_tokens(text: str, speed: float = 1.0) -> tuple[int, int]:
+    """Upper-bound (input, output) token counts reserved against the account's AI budget for one speech call."""
+    input_tokens = max(1, math.ceil(len(text.encode("utf-8")) / _TTS_INPUT_BYTES_PER_TOKEN))
+    spoken_seconds = max(1.0, len(text) / _TTS_CHARACTERS_PER_SECOND) / max(0.5, min(2.0, speed))
+    output_tokens = max(1, math.ceil(spoken_seconds * _TTS_AUDIO_TOKENS_PER_SECOND))
+    return input_tokens, output_tokens
+
+
 def _synthesize_openai(text: str, *, voice: str | None, speed: float, dest_dir: Path) -> tuple[Path, str, str]:
     ai_cfg = get_settings().ai
     if not ai_cfg.openai_api_key:
         raise AudioServiceError("OPENAI_API_KEY is not configured for OpenAI TTS.")
     selected_voice = voice if voice in _OPENAI_TTS_VOICES else "alloy"
+    bounded_speed = round(max(0.5, min(2.0, speed)), 2)
     url = f"{ai_cfg.openai_base_url.rstrip('/')}/audio/speech"
     payload = json.dumps(
         {
-            "model": "gpt-4o-mini-tts",
+            "model": _OPENAI_TTS_MODEL,
             "input": text,
             "voice": selected_voice,
-            "speed": round(max(0.5, min(2.0, speed)), 2),
+            "speed": bounded_speed,
             "response_format": "mp3",
         }
     ).encode("utf-8")
-    token = preflight_ai_call()
-    completed = False
+    # Hosted accounts reserve the call and its maximum cost first: the daily call count, per-account and shared USD
+    # caps, and the billing-model check all apply (QuotaExceededError 429 / ServiceUnavailableError 503 propagate).
+    # Local single-user workspaces have no account, so the reservation is None and nothing is charged.
+    reservation = reserve_ai_call(_OPENAI_TTS_MODEL, *speech_reservation_tokens(text, bounded_speed))
     try:
         response = request_bytes(
             "POST",
@@ -307,11 +377,14 @@ def _synthesize_openai(text: str, *, voice: str | None, speed: float, dest_dir: 
             timeout=min(120.0, ai_cfg.openai_timeout_seconds),
             max_bytes=16 * 1024 * 1024,
         )
-        completed = True
+        if not response.body:
+            raise AudioServiceError("OpenAI TTS returned an empty audio response.")
     except (HTTPStatusError, HTTPTransportError) as error:
+        release_ai_call(reservation, _OPENAI_TTS_MODEL)
         raise AudioServiceError(f"OpenAI TTS request failed: {error}") from error
-    finally:
-        release_ai_call(token, succeeded=completed)
+    except BaseException:
+        release_ai_call(reservation, _OPENAI_TTS_MODEL)
+        raise
     output_path = dest_dir / "voiceover.mp3"
     output_path.write_bytes(response.body)
     return output_path, "audio/mpeg", "openai"
@@ -407,29 +480,60 @@ def build_subtitles(clips: list[AudioClip], fmt: Literal["srt", "vtt"]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+@dataclass(frozen=True)
+class MuxResult:
+    """Outcome of muxing timed audio onto a rendered video."""
+
+    duration: float
+    video_duration: float
+    audio_end: float
+    held_seconds: float
+
+    @property
+    def extended(self) -> bool:
+        return self.held_seconds > 0
+
+
+def _clip_length(clip: AudioClip, audio_path: Path, timeout: float) -> float:
+    if clip.duration is not None:
+        return max(0.0, clip.duration)
+    return max(0.0, _probe_duration(audio_path, timeout, label="audio") - max(0.0, clip.trim_start))
+
+
 def mux_audio_tracks(
     video_path: Path,
     clips: list[tuple[AudioClip, Path]],
     output_path: Path,
     *,
     timeout: float = 120.0,
-) -> None:
-    """Mux timed audio clips onto ``video_path`` using FFmpeg (-c:v copy, AAC 192k stereo)."""
+) -> MuxResult:
+    """Mux timed audio clips onto ``video_path`` with FFmpeg (AAC 192k stereo).
+
+    Duration policy: narration is never cut off. When the last active clip ends more than 50 ms after the rendered
+    animation, the final video frame is held (``tpad=stop_mode=clone``) until the audio ends; only then is the video
+    re-encoded (libx264, yuv420p). Otherwise the video stream is copied unchanged and the audio is padded or trimmed
+    to the video's duration.
+    """
     active = [(clip, path) for clip, path in clips if not clip.muted]
     if not active:
         shutil.copy2(video_path, output_path)
-        return
+        return MuxResult(duration=0.0, video_duration=0.0, audio_end=0.0, held_seconds=0.0)
     ffmpeg = _tool("ffmpeg")
     env = renderer_environment()
-    video_duration = _probe_video_duration(video_path, timeout=min(30.0, timeout))
+    probe_timeout = min(30.0, timeout)
+    video_duration = _probe_video_duration(video_path, timeout=probe_timeout)
+    lengths = [_clip_length(clip, audio_path, probe_timeout) for clip, audio_path in active]
+    audio_end = max(max(0.0, clip.start) + length for (clip, _), length in zip(active, lengths, strict=True))
+    held_seconds = round(audio_end - video_duration, 3) if audio_end > video_duration + _AUDIO_HOLD_TOLERANCE_SECONDS else 0.0
+    target_duration = video_duration + held_seconds
 
     command: list[str] = [ffmpeg, "-y", "-v", "error", "-i", str(video_path)]
     filter_parts: list[str] = []
     mix_labels: list[str] = []
 
-    for index, (clip, audio_path) in enumerate(active):
+    for index, ((clip, audio_path), length) in enumerate(zip(active, lengths, strict=True)):
         input_idx = index + 1
-        command.extend(["-i", str(audio_path)])
+        command.extend([*_SAFE_INPUT_PROTOCOLS, "-i", str(audio_path)])
         chain: list[str] = []
         if clip.trim_start > 0 or clip.duration is not None:
             trim_opts: list[str] = []
@@ -444,8 +548,8 @@ def mux_audio_tracks(
         chain.append(f"volume={clip.volume:.4f}")
         if clip.fade_in > 0:
             chain.append(f"afade=t=in:st=0:d={clip.fade_in:.3f}")
-        if clip.fade_out > 0 and clip.duration is not None and clip.duration > clip.fade_out:
-            fade_out_start = max(0.0, clip.duration - clip.fade_out)
+        if clip.fade_out > 0 and length > clip.fade_out:
+            fade_out_start = max(0.0, length - clip.fade_out)
             chain.append(f"afade=t=out:st={fade_out_start:.3f}:d={clip.fade_out:.3f}")
         delay_ms = round(max(0.0, clip.start) * 1000)
         if delay_ms > 0:
@@ -454,26 +558,27 @@ def mux_audio_tracks(
         filter_parts.append(f"[{input_idx}:a]{','.join(chain)}[{label}]")
         mix_labels.append(f"[{label}]")
 
+    tail = f"alimiter=limit=0.95,apad,atrim=0:{target_duration:.3f},asetpts=PTS-STARTPTS[aout]"
     if len(mix_labels) == 1:
-        filter_parts.append(
-            f"{mix_labels[0]}alimiter=limit=0.95,apad,atrim=0:{video_duration:.3f},asetpts=PTS-STARTPTS[aout]"
-        )
+        filter_parts.append(f"{mix_labels[0]}{tail}")
     else:
         joined = "".join(mix_labels)
         filter_parts.append(
-            f"{joined}amix=inputs={len(mix_labels)}:duration=longest:dropout_transition=0:normalize=0,"
-            f"alimiter=limit=0.95,apad,atrim=0:{video_duration:.3f},asetpts=PTS-STARTPTS[aout]"
+            f"{joined}amix=inputs={len(mix_labels)}:duration=longest:dropout_transition=0:normalize=0,{tail}"
         )
+
+    if held_seconds > 0:
+        filter_parts.append(f"[0:v]tpad=stop_mode=clone:stop_duration={held_seconds:.3f}[vout]")
+        video_args = ["-map", "[vout]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "18"]
+    else:
+        video_args = ["-map", "0:v:0", "-c:v", "copy"]
 
     command.extend([
         "-filter_complex",
         ";".join(filter_parts),
-        "-map",
-        "0:v:0",
+        *video_args,
         "-map",
         "[aout]",
-        "-c:v",
-        "copy",
         "-c:a",
         "aac",
         "-b:a",
@@ -486,7 +591,15 @@ def mux_audio_tracks(
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired as error:
+        output_path.unlink(missing_ok=True)
         raise AudioServiceError("FFmpeg audio muxing timed out.") from error
     if result.returncode != 0 or not output_path.is_file() or output_path.stat().st_size < 1024:
         detail = (result.stderr or "").strip()[-600:]
+        output_path.unlink(missing_ok=True)
         raise AudioServiceError(f"FFmpeg audio muxing failed (exit {result.returncode}). {detail}".strip())
+    return MuxResult(
+        duration=round(target_duration, 3),
+        video_duration=round(video_duration, 3),
+        audio_end=round(audio_end, 3),
+        held_seconds=held_seconds,
+    )

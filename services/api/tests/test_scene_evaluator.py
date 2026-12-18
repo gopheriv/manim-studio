@@ -7,11 +7,13 @@ from unittest.mock import patch
 from catalog_fixture_utils import execute_construct_without_render
 from fastapi.testclient import TestClient
 
-from app.compiler import compile_graph
+from app.compilation import AnimationIR, ObjectIR, SceneIR, _generate_code
+from app.compiler import SceneRequirements, compile_graph, compute_scene_requirements
 from app.ir import migrate_editor_scene
 from app.main import app
 from app.scene_evaluator import evaluate_scene
-from app.schemas import GraphRequest
+from app.schemas import GraphRequest, SceneConfig, TimelineEvent
+from app.temporal import analyze_timeline
 
 
 def request(nodes, edges, timeline) -> GraphRequest:
@@ -130,16 +132,42 @@ class SceneEvaluatorTests(unittest.TestCase):
         self.assertEqual(concurrent.warnings[0].category, "stateful")
 
     def test_native_effects_return_fallback_and_evaluation_never_launches_renderer(self) -> None:
-        scene = request([{"id": "shape", "componentId": "geometry.circle"},
-                         {"id": "draw", "componentId": "animation.create"}],
-                        [{"id": "show", "source": "shape", "target": "draw"}],
-                        [{"nodeId": "draw", "start": 0, "duration": 1}])
+        unsupported_3d = request([
+            {"id": "axes", "componentId": "three_d.axes"},
+            {"id": "orbit", "componentId": "camera.move"},
+        ], [], [{"nodeId": "orbit", "start": 0, "duration": 1}])
+        partial_mixed = request([
+            {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": 1.2}},
+            {"id": "draw", "componentId": "animation.create"},
+            {"id": "dot", "componentId": "geometry.dot", "parameters": {"x": 2, "y": 0}},
+            {"id": "shake", "componentId": "animation.wiggle"},
+        ], [
+            {"id": "w1", "source": "circle", "target": "draw"},
+            {"id": "w2", "source": "dot", "target": "shake"},
+        ], [
+            {"nodeId": "draw", "start": 0, "duration": 1},
+            {"nodeId": "shake", "start": 0, "duration": 1},
+        ])
         with TestClient(app) as client, patch("app.api_support.render_manager.preview_frame") as renderer:
-            response = client.post("/api/graphs/evaluate", json={**scene.model_dump(by_alias=True), "time": .5})
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.json()["supported"])
-        self.assertEqual(response.json()["objects"], [])
-        self.assertEqual(response.json()["warnings"][0]["nodeId"], "draw")
+            response_3d = client.post("/api/graphs/evaluate", json={**unsupported_3d.model_dump(by_alias=True), "time": .5})
+            response_partial = client.post("/api/graphs/evaluate", json={**partial_mixed.model_dump(by_alias=True), "time": .5})
+        self.assertEqual(response_3d.status_code, 200)
+        body_3d = response_3d.json()
+        self.assertFalse(body_3d["supported"])
+        self.assertFalse(body_3d["partial"])
+        self.assertEqual(body_3d["objects"], [])
+        self.assertEqual({w["nodeId"] for w in body_3d["warnings"]}, {"axes", "orbit"})
+
+        self.assertEqual(response_partial.status_code, 200)
+        body_partial = response_partial.json()
+        self.assertFalse(body_partial["supported"])
+        self.assertTrue(body_partial["partial"])
+        by_id = {obj["nodeId"]: obj for obj in body_partial["objects"]}
+        self.assertEqual(set(by_id), {"circle", "dot"})
+        self.assertEqual(by_id["circle"]["fidelity"], "exact")
+        self.assertTrue(by_id["circle"]["visible"])
+        self.assertEqual(by_id["dot"]["fidelity"], "frozen")
+        self.assertEqual(body_partial["warnings"][0]["nodeId"], "shake")
         renderer.assert_not_called()
 
     def test_analytic_motion_uses_physical_time_and_connected_si_values(self) -> None:
@@ -192,3 +220,220 @@ class SceneEvaluatorTests(unittest.TestCase):
                 dot = next(item for item in evaluate(model, 1).objects if item.node_id == "dot")
                 for actual, coordinate in zip(dot.position, expected, strict=True):
                     self.assertAlmostEqual(actual, coordinate, places=5)
+
+    def test_create_uncreate_grow_and_compound_animations_evaluate_cleanly(self) -> None:
+        scene = request([
+            {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": 1.0}},
+            {"id": "arrow", "componentId": "geometry.arrow", "parameters": {"start": [-2, 0], "end": [2, 0]}},
+            {"id": "tri", "componentId": "geometry.triangle", "parameters": {"size": 2.0}},
+            {"id": "draw", "componentId": "animation.create"},
+            {"id": "erase", "componentId": "animation.uncreate"},
+            {"id": "grow_arr", "componentId": "animation.grow_arrow"},
+            {"id": "grow_tri", "componentId": "animation.grow"},
+            {"id": "stagger", "componentId": "animation.lagged_start", "parameters": {"lag_ratio": 0.5}},
+        ], [
+            {"id": "e1", "source": "circle", "target": "draw"},
+            {"id": "e2", "source": "circle", "target": "erase"},
+            {"id": "e3", "source": "arrow", "target": "grow_arr"},
+            {"id": "e4", "source": "tri", "target": "grow_tri"},
+            {"id": "e5", "source": "grow_arr", "sourceHandle": "animation", "target": "stagger", "targetHandle": "steps"},
+            {"id": "e6", "source": "grow_tri", "sourceHandle": "animation", "target": "stagger", "targetHandle": "steps"},
+        ], [
+            {"nodeId": "draw", "start": 0, "duration": 1},
+            {"nodeId": "stagger", "start": 1, "duration": 1.5},
+            {"nodeId": "erase", "start": 2.5, "duration": 1},
+        ])
+        start_state = evaluate(scene, 0.0)
+        self.assertTrue(start_state.supported, start_state.warnings)
+        self.assertFalse(start_state.partial)
+        by_id_0 = {o.node_id: o for o in start_state.objects}
+        self.assertFalse(by_id_0["circle"].visible)
+
+        mid_create = {o.node_id: o for o in evaluate(scene, 0.5).objects}
+        self.assertTrue(mid_create["circle"].visible)
+        self.assertFalse(mid_create["circle"].closed)
+
+        # During lagged start (total=1.5, lag=0.5): arrow runs [1.0, 2.0], tri runs [1.5, 2.5].
+        early_stagger = {o.node_id: o for o in evaluate(scene, 1.25).objects}
+        self.assertTrue(early_stagger["arrow"].visible)
+        self.assertFalse(early_stagger["tri"].visible)
+        # Arrow grows from start point x=-2 so left bound stays near -2 while right bound is < 2.
+        self.assertAlmostEqual(early_stagger["arrow"].bounds[0], -2.0, places=3)
+        self.assertLess(early_stagger["arrow"].bounds[2], 1.0)
+
+        end_state = {o.node_id: o for o in evaluate(scene, 3.5).objects}
+        self.assertFalse(end_state["circle"].visible)
+        self.assertTrue(end_state["arrow"].visible)
+        self.assertTrue(end_state["tri"].visible)
+
+    def test_transforms_emphasis_pointwise_and_complex_functions_evaluate(self) -> None:
+        scene = request([
+            {"id": "sq", "componentId": "geometry.square", "parameters": {"side": 2.0, "color": "#58a6ff"}},
+            {"id": "hex", "componentId": "geometry.regular_polygon", "parameters": {"sides": 6, "radius": 1.2, "color": "#91d4bd"}},
+            {"id": "dot", "componentId": "geometry.dot", "parameters": {"x": 1.0, "y": 1.0}},
+            {"id": "line", "componentId": "geometry.line", "parameters": {"start": [-1, 1], "end": [1, 1]}},
+            {"id": "morph", "componentId": "animation.replacement_transform"},
+            {"id": "pulse", "componentId": "animation.indicate"},
+            {"id": "warp", "componentId": "animation.apply_pointwise_function", "parameters": {"x_expression": "x + 0.5*y", "y_expression": "y"}},
+            {"id": "cplx", "componentId": "animation.apply_complex_function", "parameters": {"expression": "z**2"}},
+        ], [
+            {"id": "m1", "source": "sq", "target": "morph", "targetHandle": "object"},
+            {"id": "m2", "source": "hex", "target": "morph", "targetHandle": "target"},
+            {"id": "p1", "source": "hex", "target": "pulse"},
+            {"id": "w1", "source": "dot", "target": "warp"},
+            {"id": "c1", "source": "line", "target": "cplx"},
+        ], [
+            {"nodeId": "morph", "start": 0, "duration": 1},
+            {"nodeId": "pulse", "start": 1, "duration": 1},
+            {"nodeId": "warp", "start": 0, "duration": 1},
+            {"nodeId": "cplx", "start": 0, "duration": 1},
+        ])
+        mid = evaluate(scene, 0.5)
+        self.assertTrue(mid.supported, mid.warnings)
+        mid_by_id = {o.node_id: o for o in mid.objects}
+        self.assertTrue(mid_by_id["sq"].visible)
+        self.assertFalse(mid_by_id["hex"].visible)
+
+        at_peak = {o.node_id: o for o in evaluate(scene, 1.5).objects}
+        self.assertFalse(at_peak["sq"].visible)
+        self.assertTrue(at_peak["hex"].visible)
+        # Indicate scales hex up by 1.2x at midpoint of [1, 2].
+        self.assertGreater(at_peak["hex"].bounds[2] - at_peak["hex"].bounds[0], 2.5)
+        # Pointwise x + 0.5*y moved dot at (1, 1) to (1.5, 1.0).
+        self.assertAlmostEqual(at_peak["dot"].position[0], 1.5, places=3)
+        # Complex z**2 maps (0, 1) -> (-1, 0) and (1, 1) -> (0, 2).
+        line_pts = [pt for path in at_peak["line"].paths for pt in path]
+        self.assertTrue(any(abs(x - (-1.0)) < 0.1 and abs(y - 0.0) < 0.1 for x, y in line_pts))
+
+    def test_new_shapes_overlays_and_deterministic_traced_path_seek_independence(self) -> None:
+        scene = request([
+            {"id": "plane", "componentId": "geometry.number_plane"},
+            {"id": "ann", "componentId": "geometry.annulus", "parameters": {"inner_radius": 0.5, "outer_radius": 1.2}},
+            {"id": "sec", "componentId": "geometry.sector", "parameters": {"radius": 1.0, "start_angle": 0, "angle": 1.57}},
+            {"id": "dash", "componentId": "geometry.dashed_line", "parameters": {"start": [-2, -1], "end": [2, -1]}},
+            {"id": "darr", "componentId": "geometry.double_arrow", "parameters": {"start": [-1, 2], "end": [1, 2]}},
+            {"id": "brace", "componentId": "geometry.brace", "parameters": {"direction": "down"}},
+            {"id": "lbl", "componentId": "typography.text", "parameters": {"text": "Orbit", "x": -4, "y": 2}},
+            {"id": "grp", "componentId": "geometry.group"},
+            {"id": "t", "componentId": "reactive.scalar_tracker", "parameters": {"value": 0}},
+            {"id": "pt", "componentId": "reactive.parametric_point", "parameters": {"x_expression": "cos(t)", "y_expression": "sin(t)"}},
+            {"id": "trail", "componentId": "reactive.trace_path", "parameters": {"trail_seconds": 0.6}},
+            {"id": "show_grp", "componentId": "animation.fade_in"},
+            {"id": "show_brace", "componentId": "animation.create"},
+            {"id": "show_lbl", "componentId": "animation.write"},
+            {"id": "show_pt", "componentId": "animation.fade_in"},
+            {"id": "show_trail", "componentId": "animation.fade_in"},
+            {"id": "sweep", "componentId": "animation.animate_tracker", "parameters": {"target_value": 3.14159}},
+        ], [
+            {"id": "g1", "source": "plane", "target": "grp", "targetHandle": "objects"},
+            {"id": "g2", "source": "ann", "target": "grp", "targetHandle": "objects"},
+            {"id": "g3", "source": "sec", "target": "grp", "targetHandle": "objects"},
+            {"id": "g4", "source": "dash", "target": "grp", "targetHandle": "objects"},
+            {"id": "g5", "source": "darr", "target": "grp", "targetHandle": "objects"},
+            {"id": "b1", "source": "darr", "target": "brace"},
+            {"id": "p1", "source": "t", "sourceHandle": "tracker", "target": "pt", "targetHandle": "tracker"},
+            {"id": "tr1", "source": "pt", "target": "trail"},
+            {"id": "a1", "source": "grp", "target": "show_grp"},
+            {"id": "a2", "source": "brace", "target": "show_brace"},
+            {"id": "a3", "source": "lbl", "target": "show_lbl"},
+            {"id": "a4", "source": "pt", "target": "show_pt"},
+            {"id": "a5", "source": "trail", "target": "show_trail"},
+            {"id": "a6", "source": "t", "sourceHandle": "tracker", "target": "sweep", "targetHandle": "tracker"},
+        ], [
+            {"nodeId": "show_grp", "start": 0, "duration": 0.4},
+            {"nodeId": "show_brace", "start": 0, "duration": 0.4},
+            {"nodeId": "show_lbl", "start": 0, "duration": 0.4},
+            {"nodeId": "show_pt", "start": 0, "duration": 0.2},
+            {"nodeId": "show_trail", "start": 0, "duration": 0.2},
+            {"nodeId": "sweep", "start": 0.2, "duration": 2.0},
+        ])
+        analysis = migrate_editor_scene(scene.graph, scene.timeline, scene.scene)
+        assert analysis.ir is not None
+        cold_mid = evaluate_scene(analysis.ir, 1.2)
+        self.assertTrue(cold_mid.supported, cold_mid.warnings)
+        _ = evaluate_scene(analysis.ir, 2.2)
+        _ = evaluate_scene(analysis.ir, 0.1)
+        rewound_mid = evaluate_scene(analysis.ir, 1.2)
+
+        cold_trail = next(o for o in cold_mid.objects if o.node_id == "trail")
+        rewound_trail = next(o for o in rewound_mid.objects if o.node_id == "trail")
+        self.assertEqual(cold_trail.paths, rewound_trail.paths)
+        self.assertGreater(len(cold_trail.paths[0]), 20)
+        lbl = next(o for o in cold_mid.objects if o.node_id == "lbl")
+        self.assertEqual(lbl.fidelity, "approximate")
+
+    def test_scene_requirements_and_2d_moving_camera_overlap_capability(self) -> None:
+        # 1. SceneRequirements separates 3D, 2D moving camera, TeX, and fixed overlay cleanly.
+        req_2d = compute_scene_requirements([{"kind": "circle"}, {"kind": "shift"}])
+        self.assertEqual(req_2d, SceneRequirements(False, False, False, False))
+        self.assertEqual(req_2d.scene_class, "Scene")
+
+        req_moving = compute_scene_requirements([
+            {"kind": "formula", "manimSymbols": ["MathTex"]},
+            {"kind": "camera_2d_move"},
+        ])
+        self.assertEqual(req_moving, SceneRequirements(False, True, True, False))
+        self.assertEqual(req_moving.scene_class, "MovingCameraScene")
+
+        req_3d = compute_scene_requirements([
+            {"kind": "three_d_axes"},
+            {"kind": "camera_fixed_in_frame"},
+        ])
+        self.assertEqual(req_3d, SceneRequirements(True, False, False, True))
+        self.assertEqual(req_3d.scene_class, "ThreeDScene")
+
+        # 2. Temporal analysis allows 2D moving camera to overlap staggered & composed object animations,
+        # while conflicting on overlapping 2D camera moves and keeping 3D camera restrictions intact.
+        defs_2d = {
+            "dot": {"kind": "dot"},
+            "shift": {"kind": "shift"},
+            "style": {"kind": "motion_animate_style"},
+            "cam": {"kind": "camera_2d_move"},
+        }
+        incoming_2d = {("shift", "object"): ["dot"], ("style", "object"): ["dot"]}
+        tl_2d = [
+            TimelineEvent(id="e1", nodeId="shift", start=0.0, duration=2.0),
+            TimelineEvent(id="e2", nodeId="style", start=0.5, duration=1.5),
+            TimelineEvent(id="e3", nodeId="cam", start=0.25, duration=1.5),
+        ]
+        temporal_2d = analyze_timeline(defs_2d, incoming_2d, tl_2d)
+        self.assertEqual(temporal_2d.issues, [])
+        self.assertIn("shift", temporal_2d.composed)
+        self.assertIn("style", temporal_2d.composed)
+        self.assertEqual({r.node_id for r in temporal_2d.access["cam"].writes}, {"@camera_2d"})
+
+        # Two overlapping 2D camera actions conflict on @camera_2d.
+        defs_2d_conflict = {**defs_2d, "zoom": {"kind": "camera_2d_zoom"}}
+        tl_conflict = [*tl_2d, TimelineEvent(id="e4", nodeId="zoom", start=1.0, duration=1.0)]
+        temporal_conflict = analyze_timeline(defs_2d_conflict, incoming_2d, tl_conflict)
+        self.assertEqual([i.code for i in temporal_conflict.issues], ["timeline.resource_conflict"])
+        self.assertEqual(temporal_conflict.issues[0].target_id, "@camera_2d")
+
+        # Existing 3D camera restrictions remain enforced.
+        defs_3d = {**defs_2d, "cam": {"kind": "camera_move"}}
+        temporal_3d = analyze_timeline(defs_3d, incoming_2d, tl_2d)
+        codes_3d = {i.code for i in temporal_3d.issues}
+        self.assertIn("timeline.camera_overlap", codes_3d)
+        self.assertIn("timeline.camera_composition", codes_3d)
+
+        # 3. Compiler emits MovingCameraScene without set_camera_orientation and executes in ManimCE.
+        lowered = SceneIR(
+            config=SceneConfig(),
+            objects=(ObjectIR(node_id="dot", component_id="geometry.dot", kind="dot",
+                              parameters={"x": 0.0, "y": 0.0, "radius": 0.2, "color": "#58a6ff"}, inputs={}),),
+            animations=(
+                AnimationIR(node_id="move_dot", kind="shift", parameters={"x": 2.0, "y": 0.0},
+                            inputs={"object": "dot"}, start=0.0, duration=2.0, easing="linear"),
+                AnimationIR(node_id="pan_cam", kind="camera_2d_move", parameters={"x": 1.0, "y": 0.5, "zoom": 2.0},
+                            inputs={}, start=0.5, duration=1.5, easing="smooth"),
+            ),
+            scene_class="MovingCameraScene",
+        )
+        code, _ = _generate_code(lowered)
+        self.assertIn("class GeneratedScene(MovingCameraScene):", code)
+        self.assertNotIn("set_camera_orientation", code)
+        self.assertIn("self.camera.frame.animate", code)
+        native = execute_construct_without_render(code)
+        self.assertAlmostEqual(float(native.camera.frame.get_center()[0]), 1.0, places=3)
+        self.assertAlmostEqual(float(native.camera.frame.get_center()[1]), 0.5, places=3)
+        self.assertAlmostEqual(float(native.camera.frame.width), lowered.config.frame_width / 2.0, places=3)

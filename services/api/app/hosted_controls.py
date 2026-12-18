@@ -40,7 +40,12 @@ _ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("login", re.compile(r"^/api/session/(login|redeem|signup)/?$")),
     ("render", re.compile(r"^/api/(renders|graphs/preview-frame|ai/proposal-runs/[^/]+/render)/?$")),
     ("ai", re.compile(r"^/api/(ai/(generate-graph|repair-graph|proposals|pipeline-runs|model|explain-node|suggest-animation|reindex"
-                      r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair))/?$")),
+                      r"|proposal-runs/[^/]+/repair-candidate)|renders/[^/]+/(vision-review|visual-repair)"
+                      r"|projects/[^/]+/audio/tts)/?$")),
+)
+# Expensive read routes: probing decodes the whole uploaded audio file with FFmpeg on this host.
+_READ_ROUTE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("render", re.compile(r"^/api/projects/[^/]+/assets/[^/]+/probe/?$")),
 )
 
 _LIMITED = {
@@ -96,9 +101,13 @@ def parse_rate_limits(value: str) -> dict[str, RateLimit]:
 
 
 def route_class(method: str, path: str) -> str | None:
-    if method != "POST":
+    if method == "POST":
+        table = _ROUTE_CLASSES
+    elif method in {"GET", "HEAD"}:
+        table = _READ_ROUTE_CLASSES
+    else:
         return None
-    return next((name for name, pattern in _ROUTE_CLASSES if pattern.match(path)), None)
+    return next((name for name, pattern in table if pattern.match(path)), None)
 
 
 class _SlidingWindow:

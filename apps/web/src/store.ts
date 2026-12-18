@@ -58,6 +58,8 @@ type StudioState = {
   /** Add a block already wired to one end of an existing block, as a single undo step. */
   addConnectedNode: (component: ComponentDefinition, position: { x: number; y: number }, link: NodeLink) => string;
   updateParameter: (nodeId: string, name: string, value: unknown) => void;
+  /** Sets several parameters of one node as a single undo step (a stage gizmo drag commits this way). */
+  updateParameters: (nodeId: string, patch: Record<string, unknown>) => void;
   connect: (connection: Connection) => void;
   removeNodes: (ids: string[], edgeIds?: string[]) => void;
   markSaved: (project: ProjectDocument) => void;
@@ -450,6 +452,19 @@ export const useStudio = create<StudioState>((set, get) => ({
       ...historyBeforeChange(state, `${nodeId}::${name}`),
       nodes: state.nodes.map((entry) => entry.id === nodeId
         ? { ...entry, data: { ...entry.data, parameters: { ...entry.data.parameters, [name]: value } } }
+        : entry),
+      dirty: true,
+    };
+  }),
+  updateParameters: (nodeId, patch) => set((state) => {
+    const node = state.nodes.find((entry) => entry.id === nodeId);
+    if (!node) return state;
+    const changed = Object.entries(patch).filter(([name, value]) => !deepEqual(node.data.parameters[name], value));
+    if (!changed.length) return state;
+    return {
+      ...historyBeforeChange(state),
+      nodes: state.nodes.map((entry) => entry.id === nodeId
+        ? { ...entry, data: { ...entry.data, parameters: { ...entry.data.parameters, ...Object.fromEntries(changed) } } }
         : entry),
       dirty: true,
     };

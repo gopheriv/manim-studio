@@ -148,7 +148,8 @@ jobs:
             tests/test_ai_quota_hardening.py \
             tests/test_storage_integrity_hardening.py \
             tests/test_challenger_regressions.py \
-            tests/test_modernization.py
+            tests/test_modernization.py \
+            tests/test_gpu_and_audio.py
       - name: PostgreSQL 18 Alembic upgrade/downgrade and role provisioning round-trip
         working-directory: services/api
         env:

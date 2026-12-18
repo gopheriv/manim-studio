@@ -33,6 +33,7 @@ from .observability.logging import current_request_id
 from .storage import data_root
 
 RENDERER_ROLE = "renderer"
+_RUNTIME_QUEUE_MODES = frozenset({"local", "remote"})
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
 _TAILNET_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 _MIN_TOKEN_LENGTH = 32
@@ -51,8 +52,16 @@ def renderer_role() -> bool:
 
 
 def local_renderer_configurable() -> bool:
-    """Only local single-user workspaces can reconfigure local/remote renderer settings from the UI."""
-    return get_settings().hosted.access_mode == "local" and not renderer_role()
+    """Only local single-user workspaces can reconfigure local/remote renderer settings from the UI.
+
+    Deployments with an explicit Celery or worker queue keep the queue they were started with.
+    """
+    settings = get_settings()
+    return (
+        settings.hosted.access_mode == "local"
+        and not renderer_role()
+        and settings.render.queue_mode.lower() in _RUNTIME_QUEUE_MODES
+    )
 
 
 def _runtime_config_path() -> Path:
@@ -77,30 +86,66 @@ def read_runtime_override() -> dict[str, Any]:
 
 
 def effective_default_backend() -> Literal["cairo", "opengl"]:
-    override = read_runtime_override()
-    value = override.get("defaultBackend")
-    if value in {"cairo", "opengl"}:
-        return value
-    return "cairo"
+    return resolve_renderer_config().default_backend
+
+
+@dataclass(frozen=True)
+class ResolvedRendererConfig:
+    """Renderer settings after layering the local runtime override (data/renderer_runtime.json) over the environment.
+
+    This is the single source of truth for the startup queue, the default backend, and the remote renderer address,
+    so a restart after switching to remote rendering in the editor resumes in remote mode.
+    """
+
+    queue_mode: str
+    default_backend: Literal["cairo", "opengl"]
+    url: str | None
+    name: str | None
+    token_file: str | None
+    overridden: bool
+
+
+def resolve_renderer_config() -> ResolvedRendererConfig:
+    cfg = get_settings().render
+    env_mode = (cfg.queue_mode or "local").lower()
+    override = read_runtime_override() if env_mode in _RUNTIME_QUEUE_MODES else {}
+    override_mode = override.get("queueMode")
+    queue_mode = override_mode if override_mode in _RUNTIME_QUEUE_MODES else env_mode
+    backend = override.get("defaultBackend")
+    default_backend: Literal["cairo", "opengl"] = backend if backend in {"cairo", "opengl"} else "cairo"
+
+    def _layered(key: str, env_value: str | None) -> str | None:
+        value = override.get(key) or env_value or ""
+        return str(value).strip() or None
+
+    return ResolvedRendererConfig(
+        queue_mode=queue_mode,
+        default_backend=default_backend,
+        url=_layered("url", cfg.renderer_url),
+        name=_layered("name", cfg.renderer_name),
+        token_file=_layered("tokenFile", cfg.renderer_token_file),
+        overridden=bool(override),
+    )
+
+
+def resolve_queue_mode() -> str:
+    """The queue a new RenderManager starts with: explicit celery/worker modes win, then the runtime override."""
+    return resolve_renderer_config().queue_mode
 
 
 def _remote_config_summary() -> dict[str, Any]:
-    override = read_runtime_override()
-    cfg = get_settings().render
-    url = override.get("url") if override.get("url") is not None else (cfg.renderer_url or None)
-    name = override.get("name") if override.get("name") is not None else (cfg.renderer_name or None)
-    token_file = override.get("tokenFile") if override.get("tokenFile") is not None else (cfg.renderer_token_file or None)
+    resolved = resolve_renderer_config()
     has_token = False
-    if token_file:
+    if resolved.token_file:
         try:
-            read_token(Path(token_file))
+            read_token(Path(resolved.token_file))
             has_token = True
         except RendererUnavailable:
             has_token = False
     return {
-        "url": url,
-        "name": name,
-        "tokenFile": token_file,
+        "url": resolved.url,
+        "name": resolved.name,
+        "tokenFile": resolved.token_file,
         "hasToken": has_token,
     }
 
@@ -172,11 +217,7 @@ def save_runtime_override(
 
 
 def remote_queue() -> bool:
-    override = read_runtime_override()
-    mode = override.get("queueMode")
-    if mode in {"local", "remote"}:
-        return mode == "remote"
-    return get_settings().render.queue_mode == "remote"
+    return resolve_renderer_config().queue_mode == "remote"
 
 
 class RendererUnavailable(RuntimeError):
@@ -241,10 +282,9 @@ class RendererConfig:
 
     @classmethod
     def from_environment(cls) -> RendererConfig:
-        override = read_runtime_override()
-        cfg = get_settings().render
-        url = (override.get("url") or cfg.renderer_url or "").strip()
-        token_file = (override.get("tokenFile") or cfg.renderer_token_file or "").strip()
+        resolved = resolve_renderer_config()
+        url = resolved.url or ""
+        token_file = resolved.token_file or ""
         if not url or not token_file:
             raise RendererUnavailable("No renderer is connected yet. Rendering needs your private renderer machine; "
                                       f"editing, saving and Fast geometry still work. {DOCS_HINT}")
@@ -252,7 +292,7 @@ class RendererConfig:
             base = validate_renderer_url(url)
         except ValueError as error:
             raise RendererUnavailable(str(error)) from error
-        raw_name = (override.get("name") or cfg.renderer_name or "").strip()
+        raw_name = resolved.name or ""
         name = raw_name[:60] or urlsplit(base).hostname or "renderer"
         return cls(url=base, name=name, token=read_token(Path(token_file)))
 

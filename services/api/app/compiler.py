@@ -10,6 +10,7 @@ from .compilation import (
     AnimationIR,
     ObjectIR,
     SceneIR,
+    SceneRequirements,
     _analytic_path_position,
     _animation_expression,
     _animation_tree,
@@ -34,6 +35,7 @@ from .compilation import (
     compile_analysis,
     compile_graph,
     compile_ir,
+    compute_scene_requirements,
     follow_anchors,
     lower_scene,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "AnimationIR",
     "ObjectIR",
     "SceneIR",
+    "SceneRequirements",
     "_analytic_path_position",
     "_animation_expression",
     "_animation_tree",
@@ -73,6 +76,7 @@ __all__ = [
     "compile_graph",
     "compile_ir",
     "compiler_version",
+    "compute_scene_requirements",
     "follow_anchors",
     "lower_scene",
 ]

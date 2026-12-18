@@ -11,6 +11,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { browserWorkspace } from '../../api';
+import type { StudioTransportControls } from '../../hooks/useStudioTransport';
 import { sameSceneRevision, type SceneRevisionIdentity } from '../../sceneRevision';
 import type {
   AccountStorage,
@@ -56,6 +57,7 @@ export type WorkspaceDockProps = {
   projectName: string;
   selectedNodeId: string | null;
   playheadTime: number;
+  transport?: StudioTransportControls;
   onPlayheadChange: (time: number) => void;
   onTimelineChange: (timeline: TimelineEvent[]) => void;
   onAddAudioClip: (clip: AudioClip) => void;
@@ -153,6 +155,7 @@ export function WorkspaceDock({
   projectName,
   selectedNodeId,
   playheadTime,
+  transport,
   onPlayheadChange,
   onTimelineChange,
   onAddAudioClip,
@@ -296,8 +299,10 @@ export function WorkspaceDock({
               issue={focusedIssue?.code.startsWith('timeline.') ? focusedIssue : undefined}
               selectedNodeId={selectedNodeId}
               playheadTime={playheadTime}
+              transport={transport}
               onPlayheadChange={onPlayheadChange}
               onChange={onTimelineChange}
+              onUpdateAudioClip={onUpdateAudioClip}
               onSelect={onSelectNode}
               onDelete={onDeleteTimelineEvent}
               onOpenAudio={() => onDockTabChange('Audio')}
