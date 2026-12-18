@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from ..account_quotas import release_render_slot
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from ..compiler import _var
 from ..config import get_settings
 from ..engine import get_engine
@@ -31,7 +33,7 @@ from ..telemetry import record as record_telemetry
 from ..visual.contract import VisualReport
 from ..warm_native import WarmJob
 from .diagnostics import SANDBOX_BUSY, _record_sandbox_memory, _runtime_diagnostics, sandbox_required
-from .finalizer import AUDIO_INPUTS_DIR, audio_clips_from_metadata
+from .finalizer import AUDIO_INPUTS_DIR, AudioFinalizationError, audio_clips_from_metadata
 from .models import (
     _CANDIDATE_BUDGET_MESSAGE,
     _NATIVE_LOCK,
@@ -72,12 +74,14 @@ class RenderExecutionRunner:
         with rendering_pkg.session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
             metadata = dict(record.request_data or {}) if record else {}
-            # The caller's ContextVar alone does not preserve ownership through crash recovery.
-            metadata["_persistedOwner"] = record is None or record.owner_id is not None
+            owner_id = record.owner_id if record else None
+            # Recovery cannot rely on the caller's ContextVar; unknown jobs are never warm.
+            metadata["_persistedOwner"] = record is None or owner_id is not None
         stored_req_id = metadata.get("requestId")
         req_id = current_request_id() or (stored_req_id if isinstance(stored_req_id, str) and stored_req_id else None)
-        with bind_request_id(req_id), self.manager._warm_pool.foreground():
-            self._run_attempt(job_id, quality, active, job, metadata, job_dir, log_path)
+        with bind_request_id(req_id), ExitStack() as attempt_scope:
+            self._run_attempt(job_id, quality, active, job, metadata, job_dir, log_path,
+                              owner_id=owner_id, attempt_scope=attempt_scope)
 
     def _run_attempt(
         self,
@@ -88,6 +92,9 @@ class RenderExecutionRunner:
         metadata: dict[str, Any],
         job_dir: Path,
         log_path: Path,
+        *,
+        owner_id: str | None,
+        attempt_scope: ExitStack,
     ) -> None:
         from .. import rendering as rendering_pkg
 
@@ -106,8 +113,12 @@ class RenderExecutionRunner:
         output_path = job_dir / "output.mp4"
         audio_inputs_dir = job_dir / AUDIO_INPUTS_DIR
         renderer_backend = str(metadata.get("rendererBackend") or "cairo")
-        active_audio_clips = audio_clips_from_metadata(metadata)
         try:
+            if recorded_audio_blocked(metadata, owner_id=owner_id, project_id=job.project_id):
+                raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
+            # Only admitted renders cancel or delay standby, through final verification and cleanup.
+            attempt_scope.enter_context(self.manager._warm_pool.foreground())
+            active_audio_clips = audio_clips_from_metadata(metadata)
             if renderer_backend == "opengl" and sandbox_required():
                 raise RuntimeError(
                     "OpenGL GPU rendering is unavailable inside the CPU container sandbox. "

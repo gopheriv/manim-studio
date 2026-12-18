@@ -41,6 +41,7 @@ WRITERS = ("web", "api", "render-worker")
 RETENTION = ("--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6")
 BACKUP_FILES = ("postgres.dump", "artifacts.tar", "artifacts.sha256.json")
 TAG = "manim-studio"
+API_READINESS_TIMEOUT = 60
 
 
 def now() -> str:
@@ -76,9 +77,15 @@ def inventory(project: str, image: str) -> dict[str, str]:
                           "--user", "0", "--entrypoint", "python", image, "-c", INVENTORY, timeout=1800))
 
 
+def running_writer_ids(project: str) -> dict[str, str]:
+    names = {f"{project}-{service}-1" for service in WRITERS}
+    rows = run("docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.ID}}", timeout=10).splitlines()
+    return {name: container_id for row in rows for name, _, container_id in [row.partition("\t")]
+            if name in names and container_id}
+
+
 def running_writers(project: str) -> list[str]:
-    names = run("docker", "ps", "--format", "{{.Names}}").splitlines()
-    return [name for name in names if any(name == f"{project}-{service}-1" for service in WRITERS)]
+    return list(running_writer_ids(project))
 
 
 def count_copy_rows(lines) -> dict[str, int]:
@@ -259,23 +266,91 @@ def write_status(path: Path, update: dict) -> None:
     path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8")
 
 
-def quiesce(project: str, drain_seconds: int) -> list[str]:
-    """A maintenance window: close ingress, let queued and running renders finish, then stop the API and worker."""
-    stopped = []
-    web = f"{project}-web-1"
-    if web in running_writers(project):
-        run("docker", "stop", web, timeout=120)
-        stopped.append(web)
-    deadline = time.monotonic() + drain_seconds
-    while (active := int(psql(project, "SELECT count(*) FROM render_jobs WHERE status IN ('queued', 'running');"))):
-        if time.monotonic() > deadline:
-            run("docker", "start", *stopped, timeout=120)
-            raise RuntimeError(f"{active} renders were still queued or running after {drain_seconds} s; backup skipped.")
-        time.sleep(5)
-    writers = [name for name in running_writers(project) if name != web]
-    if writers:
-        run("docker", "stop", *writers, timeout=300)
-    return [*stopped, *writers]
+class BackupMaintenance:
+    """Track the previously running containers this attempt may have stopped."""
+
+    def __init__(self, project: str) -> None:
+        self.project = project
+        self.web = f"{project}-web-1"
+        self.api = f"{project}-api-1"
+        self.original_backend: dict[str, str] = {}
+        self.pending: dict[str, str] = {}
+
+    def stop(self, targets: dict[str, str], *, timeout: int) -> None:
+        if targets:
+            # A failed or interrupted multi-container stop can already have stopped some
+            # containers. Record the exact running IDs *before* requesting any changes.
+            self.pending.update(targets)
+            run("docker", "stop", *targets.values(), timeout=timeout)
+
+    def quiesce(self, drain_seconds: int) -> None:
+        """Close ingress, drain renders, then stop API and worker writes."""
+        before = running_writer_ids(self.project)
+        self.original_backend = {name: container_id for name, container_id in before.items() if name != self.web}
+        if self.web in before:
+            self.stop({self.web: before[self.web]}, timeout=120)
+        deadline = time.monotonic() + drain_seconds
+        while (active := int(psql(self.project, "SELECT count(*) FROM render_jobs WHERE status IN ('queued', 'running');"))):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{active} renders were still queued or running after {drain_seconds} s; backup skipped.")
+            time.sleep(5)
+        current = running_writer_ids(self.project)
+        if current != self.original_backend:
+            raise RuntimeError("The Compose writers changed during the backup drain; backup skipped.")
+        self.stop(current, timeout=300)
+
+    def _retain_stopped(self) -> None:
+        running = running_writer_ids(self.project)
+        if any(name in running and running[name] != container_id for name, container_id in self.pending.items()):
+            raise RuntimeError("A backup-stopped container was replaced during maintenance.")
+        self.pending = {name: container_id for name, container_id in self.pending.items()
+                        if running.get(name) != container_id}
+
+    def _check_backend(self) -> None:
+        current = {name: container_id for name, container_id in running_writer_ids(self.project).items() if name != self.web}
+        if current != self.original_backend:
+            raise RuntimeError("Cannot reopen ingress: the original Compose backend is not running.")
+
+    def _wait_for_api(self) -> None:
+        api = self.original_backend.get(self.api)
+        if api is None:
+            raise RuntimeError("Cannot reopen ingress: the API was not running before backup.")
+        deadline = time.monotonic() + API_READINESS_TIMEOUT
+        while True:
+            self._check_backend()
+            # Use Compose's local /api/ready healthcheck, not a public-URL probe. Never
+            # interpret an absent healthcheck, a replaced container, or mere "running" as ready.
+            health = run("docker", "inspect", "--type", "container", "--format",
+                         "{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}", api, timeout=10)
+            if health == "healthy":
+                self._check_backend()
+                return
+            if health not in {"starting", "unhealthy"}:
+                raise RuntimeError("Cannot reopen ingress: the API's Compose healthcheck is unavailable.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(f"Cannot reopen ingress: the API did not become healthy in {API_READINESS_TIMEOUT}s.")
+            time.sleep(min(2, remaining))
+
+    def resume(self) -> None:
+        if not self.pending:
+            return
+        self._retain_stopped()
+        # Bring back the backend before opening ingress. If a command is interrupted after
+        # Docker changes state, the next call rechecks it rather than starting a replacement
+        # container with the same name or touching a service that was down before backup.
+        backend = [container_id for name, container_id in self.pending.items() if name != self.web]
+        if backend:
+            run("docker", "start", *backend, timeout=300)
+            self._retain_stopped()
+            if any(name != self.web for name in self.pending):
+                raise RuntimeError("A backup-stopped backend container did not stay running.")
+        if self.web in self.pending:
+            self._wait_for_api()
+            run("docker", "start", self.pending[self.web], timeout=300)
+            self._retain_stopped()
+            if self.web in self.pending:
+                raise RuntimeError("The backup-stopped ingress container did not stay running.")
 
 
 def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
@@ -284,14 +359,14 @@ def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
     if not project or not image:
         sys.exit("Set MANIM_STUDIO_BACKUP_PROJECT and MANIM_STUDIO_BACKUP_IMAGE in the env file or pass them.")
     staging = Path(args.staging) / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    stopped: list[str] = []
+    maintenance = BackupMaintenance(project)
+    failure: BaseException | None = None
+    recovery_error: BaseException | None = None
     try:
         if args.quiesce:
-            stopped = quiesce(project, args.drain_seconds)
+            maintenance.quiesce(args.drain_seconds)
         manifest = create_backup(project, image, staging, require_stopped=args.quiesce)
-        stopped, restarted = [], stopped
-        if restarted:
-            run("docker", "start", *restarted, timeout=300)
+        maintenance.resume()
         stored = store(settings, staging, project)
         result = {"lastSuccessAt": now(), "composeProject": project, "image": manifest["image"],
                   "alembicRevision": manifest["alembicRevision"],
@@ -300,13 +375,26 @@ def backup_command(args: argparse.Namespace, settings: dict[str, str]) -> None:
         write_status(Path(args.status_file), {**result, "lastError": None})
         print(json.dumps(result, indent=2))
     except BaseException as error:
-        write_status(Path(args.status_file), {"lastFailureAt": now(), "lastError": repr(error)[:500]})
+        failure = error
         raise
     finally:
-        if stopped:
-            subprocess.run(["docker", "start", *stopped], check=False, timeout=300)
-        # The staging copy is unencrypted; only the restic snapshot may outlive the run.
-        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            # Retry interrupted/partial restarts and unwind failures anywhere in quiesce,
+            # including before its drain or stop returns. It is a no-op for online backups.
+            maintenance.resume()
+        except BaseException as error:
+            recovery_error = error
+            if failure is None:
+                raise
+            failure.add_note(f"Could not restore the backup-stopped services: {error!r}")
+        finally:
+            # The staging copy is unencrypted; only the restic snapshot may outlive the run.
+            shutil.rmtree(staging, ignore_errors=True)
+            if error := failure or recovery_error:
+                detail = repr(error)
+                if recovery_error is not None and recovery_error is not error:
+                    detail = f"Service restart incomplete: {recovery_error!r}; backup error: {detail}"
+                write_status(Path(args.status_file), {"lastFailureAt": now(), "lastError": detail[:500]})
 
 
 def main() -> None:

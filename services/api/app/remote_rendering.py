@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 from sqlalchemy import update
 
+from .audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from .config import get_settings
 from .db import session_scope
 from .models import RenderJobRecord
@@ -66,12 +67,13 @@ class RemoteRenderRunner:
         self.client_factory = client_factory
 
     # Records -------------------------------------------------------------------------------------------------------
-    def _record(self, job_id: str) -> tuple[str, bool, dict[str, Any], str | None] | None:
+    def _record(self, job_id: str) -> tuple[str, bool, dict[str, Any], str | None, str | None, str | None] | None:
         with session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
             if record is None:
                 return None
-            return record.status, record.cancel_requested, dict(record.request_data or {}), record.message
+            return (record.status, record.cancel_requested, dict(record.request_data or {}), record.message, record.owner_id,
+                    record.project_id)
 
     def _update(self, job_id: str, *, states: tuple[str, ...] = ("queued", "running"), allow_cancelled: bool = False,
                 status: str | None = None, message: str | None | type[_Stop] = _Stop,
@@ -119,7 +121,7 @@ class RemoteRenderRunner:
         state = self._record(job_id)
         if state is None:
             return
-        status, cancel_requested, metadata, _ = state
+        status, cancel_requested, metadata, _, owner_id, project_id = state
         remote_id = metadata.get("remoteJobId")
         if status == "cancelled" or cancel_requested:
             if remote_id and metadata.get("remoteCancelPending"):
@@ -132,6 +134,8 @@ class RemoteRenderRunner:
         started = time.monotonic()
         outcome = "interrupted"
         try:
+            if recorded_audio_blocked(metadata, owner_id=owner_id, project_id=project_id):
+                self._fail(job_id, AUDIO_RENDER_UNAVAILABLE)
             try:
                 client = self.client_factory()
             except RendererUnavailable as error:
@@ -211,7 +215,7 @@ class RemoteRenderRunner:
         state = self._record(job_id)
         if state is None or state[1] or state[0] not in {"queued", "running"}:
             return
-        status, _, metadata, current_message = state
+        status, _, metadata, current_message, _, _ = state
         detail = remote.get("message") or ""
         if remote.get("status") == "queued":
             target, stage = "queued", None
@@ -275,7 +279,9 @@ class RemoteRenderRunner:
         state = self._record(job_id)
         if state is None:
             raise _Stop
-        metadata = state[2]
+        _, _, metadata, _, owner_id, project_id = state
+        if recorded_audio_blocked(metadata, owner_id=owner_id, project_id=project_id):
+            self._fail(job_id, AUDIO_RENDER_UNAVAILABLE)
         self._update(job_id, status="running", message=f"Downloading the verified MP4 from {client.name}.",
                      metadata={"renderStage": "verifying", "renderAttempts": metadata.get("renderAttempts") or 1})
         try:

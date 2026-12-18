@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..account_context import account_id
 from ..account_quotas import RenderAccountBusy, ensure_storage_space, reserve_render_slot
-from ..models import RenderJobRecord, RenderSubmissionRecord
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
+from ..models import RenderJobRecord, RenderSlotRecord, RenderSubmissionRecord
 from ..render_identity import ArtifactManifest
 from ..schemas import ActiveRenderStage, ValidationIssue
 from .history import PAGE_SIZE, Boundary, list_history
@@ -192,6 +193,10 @@ class RenderRepository:
         with rendering_pkg.session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
             if record is None or record.status not in {"queued", "running"} or record.cancel_requested:
+                return None
+            if recorded_audio_blocked(record.request_data, owner_id=record.owner_id, project_id=record.project_id, session=session):
+                self.set_status(job_id, "failed", AUDIO_RENDER_UNAVAILABLE, transaction=session)
+                session.execute(delete(RenderSlotRecord).where(RenderSlotRecord.id == job_id))
                 return None
             attempts = record.request_data.get("renderAttempts", 1 if record.status == "running" else 0)
             now = datetime.now(UTC)

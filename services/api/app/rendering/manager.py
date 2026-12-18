@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ..account_context import account_id
 from ..account_quotas import RenderAccountBusy, admit_queued_render, ensure_render_storage, lock_account
 from ..artifact_storage import ArtifactStore, create_artifact_store
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
 from ..config import parse_positive_int_env
 from ..ir import AnimationSceneIR
 from ..models import RenderJobRecord, RenderSubmissionRecord
@@ -31,7 +32,7 @@ from ..visual.contract import VisualReport
 from .diagnostics import _source_map_adapter
 from .dispatcher import RenderDispatcher
 from .events import notify_render_changed
-from .finalizer import RenderFinalizer
+from .finalizer import AudioFinalizationError, RenderFinalizer
 from .history import PAGE_SIZE, Boundary
 from .models import _EXECUTION_LOCK, JobStatus, RenderJob, RenderSubmission, _ActiveJob
 from .preview import PreviewRenderer
@@ -357,6 +358,8 @@ class RenderManager:
 
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
+        if render_audio_blocked(audio_tracks, project_ids=(project_id,)):
+            raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
         now = datetime.now(UTC)
         job = RenderJob(
             id=str(rendering_pkg.uuid4()),

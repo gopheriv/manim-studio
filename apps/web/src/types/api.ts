@@ -128,6 +128,7 @@ export type AudioProbe = {
 };
 
 export type AudioCapabilities = {
+  disabledReason?: string;
   ffmpegAvailable: boolean;
   defaultProvider: 'openai' | 'local' | null;
   providers: {

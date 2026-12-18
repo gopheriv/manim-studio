@@ -64,6 +64,8 @@ export function AudioPanel({
 }: AudioPanelProps) {
   const capabilitiesQuery = useStudioQueryAudioCapabilities();
   const capabilities = capabilitiesQuery.data;
+  const disabledReason = capabilities?.disabledReason;
+  const canProcessAudio = Boolean(capabilities && !disabledReason);
 
   const [scriptText, setScriptText] = useState('');
   const [label, setLabel] = useState('');
@@ -98,7 +100,7 @@ export function AudioPanel({
 
   // Lazily probe waveform peaks for any attached clip whose peaks are neither cached nor known to fail.
   useEffect(() => {
-    if (!projectId) return;
+    if (!projectId || !canProcessAudio) return;
     const missingAssetIds = Array.from(
       new Set(audioTracks.map((clip) => clip.assetId).filter((id) => !peaksByAsset[id] && !failedProbeIds.has(id))),
     );
@@ -131,7 +133,7 @@ export function AudioPanel({
     });
 
     return () => controller.abort();
-  }, [audioTracks, failedProbeIds, peaksByAsset, projectId]);
+  }, [audioTracks, canProcessAudio, failedProbeIds, peaksByAsset, projectId]);
 
   const sortedClips = useMemo(
     () => audioTracks.slice().sort((left, right) => left.start - right.start || left.id.localeCompare(right.id)),
@@ -144,6 +146,7 @@ export function AudioPanel({
   );
 
   const handleSynthesize = async () => {
+    if (!canProcessAudio) return;
     if (!projectId) {
       onMessage({ kind: 'error', text: 'Save the project before generating voiceovers.' });
       return;
@@ -186,7 +189,7 @@ export function AudioPanel({
   const handleUploadAudioFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
+    if (!file || !canProcessAudio) return;
     if (!projectId) {
       onMessage({ kind: 'error', text: 'Save the project before uploading audio files.' });
       return;
@@ -226,7 +229,7 @@ export function AudioPanel({
   };
 
   const handleAttachExistingAsset = async () => {
-    if (!projectId || !attachingAssetId) return;
+    if (!projectId || !attachingAssetId || !canProcessAudio) return;
     const asset = audioAssets.find((item) => item.id === attachingAssetId);
     if (!asset) return;
     const playheadTime = transport.getTime();
@@ -270,21 +273,28 @@ export function AudioPanel({
         <div className="audio-section-head">
           <strong><Mic size={13} /> Voiceover Studio (TTS)</strong>
           <span className="audio-cap-pill">
-            {capabilities?.providers.local.available
-              ? `Local voice (${capabilities.providers.local.engine ?? 'ready'})`
-              : capabilities?.providers.openai.available
-                ? 'OpenAI TTS'
-                : 'No TTS engine'}
+            {disabledReason
+              ? 'Unavailable in this workspace'
+              : capabilities?.providers.local.available
+                ? `Local voice (${capabilities.providers.local.engine ?? 'ready'})`
+                : capabilities?.providers.openai.available
+                  ? 'OpenAI TTS'
+                  : 'No TTS engine'}
           </span>
         </div>
 
-        {!projectId && (
+        {disabledReason && (
+          <div className="audio-save-hint" role="status">
+            {disabledReason} Mute or remove existing clips to export a silent MP4.
+          </div>
+        )}
+        {!projectId && !disabledReason && (
           <div className="audio-save-hint">
             Save this project first to generate voiceovers or upload audio tracks.
           </div>
         )}
 
-        <div className="audio-tts-form">
+        {!disabledReason && <div className="audio-tts-form">
           <textarea
             aria-label="Voiceover script"
             rows={2}
@@ -379,14 +389,14 @@ export function AudioPanel({
               {synthesizing ? 'Synthesizing…' : 'Generate voiceover'}
             </button>
           </div>
-        </div>
+        </div>}
 
         <div className="audio-toolbar">
-          <div className="audio-toolbar-group">
+          {!disabledReason && <div className="audio-toolbar-group">
             <button
               type="button"
               className="button button-outline compact"
-              disabled={!projectId || uploadingAudio}
+              disabled={!canProcessAudio || !projectId || uploadingAudio}
               onClick={() => fileInputRef.current?.click()}
             >
               {uploadingAudio ? <LoaderCircle size={13} className="spin" /> : <Upload size={13} />}
@@ -415,14 +425,14 @@ export function AudioPanel({
                 <button
                   type="button"
                   className="text-button"
-                  disabled={!attachingAssetId || uploadingAudio}
+                  disabled={!canProcessAudio || !attachingAssetId || uploadingAudio}
                   onClick={() => void handleAttachExistingAsset()}
                 >
                   <Plus size={12} /> Attach
                 </button>
               </div>
             )}
-          </div>
+          </div>}
 
           <div className="audio-toolbar-group">
             <button

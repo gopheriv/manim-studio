@@ -119,6 +119,12 @@ To roll back, close ingress and stop API writes and render workers. Restore the 
 
 Live AI stays disabled for the pilot. It needs both the server-side API key and a pinned billing model with rates, and the hosted overlay sets neither. Enabling it is a separate release decision (see the AI release check in the release report). To enable it, set the OpenAI key server-side, pin a model in `MANIM_STUDIO_ACCOUNT_BILLING_MODEL`, and set `MANIM_STUDIO_MODEL_INPUT_USD_PER_MILLION` and `MANIM_STUDIO_MODEL_OUTPUT_USD_PER_MILLION` to that model’s rates. Model fallbacks with different billing names will be rejected. The API counts token-count requests and reserves the maximum generation charge before calling the provider, against both the account's cap and the shared daily ceiling; every retry reserves again. It adjusts the charge if actual usage is reported. An uncertain provider outcome keeps the reserved charge for that UTC day. The shared ceiling is checked under a database-wide lock (a PostgreSQL advisory lock), so concurrent requests from several API processes cannot overshoot it. `GET /api/ai/model` reuses a model check from the last 60 seconds and runs one provider listing at a time. The process-level rate limits key on the client address nginx forwards, and nginx itself limits sign-in per client (see Deploy step 5). Render workers take turns between accounts, so one account's queue cannot keep the worker to itself.
 
+Server-side audio processing is not available in the hosted pilot. The editor does not probe uploaded media or
+synthesize narration there; renders containing unmuted audio tracks are refused. Existing drafts and tracks remain
+editable: mute or remove the tracks to export a silent MP4. Use the trusted local editor for waveform analysis,
+voiceover generation, or audio mixing. This restriction still applies to retained projects with a hosted account owner
+if the database is reopened in local mode. Ordinary asset storage does not decode uploaded files.
+
 Hosted search uses the shared, public catalog and documentation. Saved templates remain in the account’s library. The daily retention sweep bounds logs, preview caches and render metadata (see Retention). The byte quota covers published MP4s and uploaded assets. Sandbox scratch space has separate fixed limits and is deleted with the container.
 
 ## Release checks
