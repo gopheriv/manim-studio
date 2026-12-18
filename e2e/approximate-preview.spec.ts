@@ -38,9 +38,12 @@ test('scrubs approximate geometry without rendering and falls back for native ef
   expect(label!.y + label!.height).toBeLessThan(stage!.y + stage!.height);
   await page.screenshot({ path: testInfo.outputPath('fast-geometry-preview.png') });
   expect(rendering).toEqual([]);
-  await picker.selectOption({ label: 'Geometry · Circle transformation' });
+  // Circle, Create and Shift are now evaluated as approximate geometry; 3D camera movement still needs Manim.
+  await picker.selectOption({ label: '3D · Orbit a vector in space' });
   await expect(page.getByText('Manim preview required', { exact: true })).toBeVisible();
+  await expect(page.getByText('Move 3D Camera needs a Manim frame.', { exact: true })).toBeVisible();
   await expect(page.getByText('Use Preview frame to render this scene.')).toBeVisible();
+  expect(rendering).toEqual([]);
   await page.getByRole('button', { name: 'Preview frame', exact: true }).click();
   await expect(page.getByLabel('Preview mode')).toHaveValue('manim');
   await expect(page.getByRole('img', { name: /^Manim still frame/ })).toBeVisible({ timeout: 120_000 });

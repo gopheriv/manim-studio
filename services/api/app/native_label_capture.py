@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -210,12 +211,19 @@ class Recorder:
         path.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
 
 
-def render() -> None:
+def render(*, section_source_hash: str | None = None) -> None:
     encoding_marker, plan_path, *manim_args = sys.argv[1:]
     if __version__ != "0.21.0":
         manim_cli(args=manim_args, prog_name="manim")
         return
 
+    # This marker is never emitted by exports, generic previews or sandboxed jobs.
+    if not plan_path and Path(encoding_marker).name == "preview-sections-encoding.started":
+        import runpy
+
+        install = runpy.run_path(str(Path(__file__).with_name("section_preview_capture.py")))["install"]
+        expected = section_source_hash or os.environ.get("MANIM_STUDIO_VERIFIED_PREVIEW_SOURCE")
+        install(Path(encoding_marker).parent, Path(manim_args[-2]), expected)
     bound_frame_queue()
     from manim.scene.scene_file_writer import SceneFileWriter
 

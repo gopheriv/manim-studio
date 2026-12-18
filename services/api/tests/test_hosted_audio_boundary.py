@@ -140,8 +140,9 @@ def test_legacy_native_jobs_fail_before_any_media_preparation(monkeypatch, mode,
     owner = create_account("legacy-native", PASSWORD) if owned else None
     manager = RenderManager(queue_mode="worker")
     job, folder = _legacy_job(manager, owner=owner, running=True)
-    materialize, engine, process = unexpected(), unexpected(), unexpected()
+    materialize, engine, process, foreground = [unexpected() for _ in range(4)]
     monkeypatch.setattr(manager.finalizer, "materialize_audio", materialize)
+    monkeypatch.setattr(manager._warm_pool, "foreground", foreground)
     monkeypatch.setattr("app.rendering.runner.get_engine", engine)
     monkeypatch.setattr("app.rendering.subprocess.Popen", process)
     try:
@@ -152,7 +153,7 @@ def test_legacy_native_jobs_fail_before_any_media_preparation(monkeypatch, mode,
         assert not list(folder.glob("media-*"))
         with session_scope() as session:
             assert session.get(RenderSlotRecord, job) is None
-        for call in (materialize, engine, process):
+        for call in (materialize, engine, process, foreground):
             call.assert_not_called()
     finally:
         manager.shutdown()
@@ -269,13 +270,15 @@ def test_local_http_refuses_audio_for_a_retained_account_owned_project(monkeypat
         manager.shutdown()
 
 
-@pytest.mark.parametrize(("mode", "metadata_only"), [("worker", False), ("celery", False), ("remote", False), ("remote", True)])
+@pytest.mark.parametrize(("mode", "metadata_only"), [("local", False), ("local", True), ("worker", False), ("celery", False), ("remote", False), ("remote", True)])
 def test_ownerless_legacy_job_cannot_process_audio_from_retained_owned_project(monkeypatch, mode, metadata_only):
     project = _retained_owned_project()
     manager = RenderManager(queue_mode=mode)
     job, folder = _legacy_job(manager, remote=mode == "remote", project_id=None if metadata_only else project,
                               metadata_project_id=project if metadata_only else None)
-    process, send, peer, materialize = [unexpected() for _ in range(4)]
+    monkeypatch.setenv("MANIM_STUDIO_WARM_RENDERER", "1")
+    process, send, peer, materialize, foreground = [unexpected() for _ in range(5)]
+    monkeypatch.setattr(manager._warm_pool, "foreground", foreground)
     monkeypatch.setattr(manager.finalizer, "materialize_audio", materialize)
     monkeypatch.setattr("app.rendering.subprocess.Popen", process)
     monkeypatch.setattr("app.celery_app.celery_app.send_task", send)
@@ -290,7 +293,7 @@ def test_ownerless_legacy_job_cannot_process_audio_from_retained_owned_project(m
         final = manager.get(job)
         assert final.status == "failed" and final.message == AUDIO_RENDER_UNAVAILABLE
         assert not (folder / "audio_inputs").exists() and not (folder / "output.mp4").exists()
-        for call in (process, send, peer, materialize):
+        for call in (process, send, peer, materialize, foreground):
             call.assert_not_called()
     finally:
         manager.shutdown()
