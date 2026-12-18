@@ -22,6 +22,7 @@ from ..schemas import (
     CreateSceneRequest,
     ProjectAsset,
     ProjectDocument,
+    ProjectSummary,
     SceneDocument,
 )
 from ..services.assets import (
@@ -39,20 +40,20 @@ from ..services.assets import (
 from ..services.assets import (
     validate_project_ids as _validate_project_ids,
 )
-from ..storage import delete_project, edit_project_assets, get_project, list_projects, save_project
+from ..storage import delete_project, edit_project_assets, get_project, list_project_summaries, list_projects, project_exists, save_project
 
 router = APIRouter()
 
 
-@router.get("/api/projects", response_model=list[ProjectDocument])
-def projects() -> list[ProjectDocument]:
-    return list_projects()
+@router.get("/api/projects", response_model=list[ProjectSummary] | list[ProjectDocument])
+def projects(summary: bool = False) -> list[ProjectSummary] | list[ProjectDocument]:
+    return list_project_summaries() if summary else list_projects()
 
 
 @router.post("/api/projects", response_model=ProjectDocument, status_code=status.HTTP_201_CREATED)
 def create_project(project: ProjectDocument) -> ProjectDocument:
     _validate_project_ids(project)
-    if get_project(project.id) is not None:
+    if project_exists(project.id):
         raise HTTPException(status_code=409, detail="A project with this ID already exists")
     try:
         return save_project(project.model_copy(update={"assets": []}))

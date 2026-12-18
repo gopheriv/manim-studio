@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
-import { StudioTransport, WebAudioClipPlayer, type TransportSnapshot } from '../transport/studioTransport';
+import { type StudioTransport, WebAudioClipPlayer, type TransportSnapshot } from '../transport/studioTransport';
+import type { PlayheadSource } from './usePlayheadTime';
 import type { AudioClip } from '../types';
 
 export type StudioTransportControls = {
   state: TransportSnapshot;
+  clock: PlayheadSource;
   play: () => void;
   pause: () => void;
   toggle: () => void;
@@ -20,8 +22,7 @@ export type StudioTransportControls = {
 };
 
 /**
- * Connects one StudioTransport (and its Web Audio clip player) to React state, the scene's audio clips and, when a
- * rendered MP4 is showing, the preview video element.
+ * Connects the control snapshot and scene audio to React without subscribing the workspace to frame ticks.
  */
 export function useStudioTransport({
   projectId,
@@ -29,25 +30,16 @@ export function useStudioTransport({
   duration,
   frameRate,
   audioTracks,
-  playheadTime,
-  setPlayheadTime,
-  previewVideoRef,
-  mediaActive,
-  mediaKey,
+  transport,
 }: {
   projectId: string | null;
   sceneId: string;
   duration: number;
   frameRate: number;
   audioTracks: AudioClip[];
-  playheadTime: number;
-  setPlayheadTime: (time: number) => void;
-  previewVideoRef: RefObject<HTMLVideoElement | null>;
-  mediaActive: boolean;
-  mediaKey: string | null;
+  transport: StudioTransport;
 }): StudioTransportControls {
   const [audioPlayer] = useState(() => new WebAudioClipPlayer());
-  const [transport] = useState(() => new StudioTransport({ audio: audioPlayer }));
   const state = useSyncExternalStore(transport.subscribe, transport.getSnapshot);
 
   useEffect(() => {
@@ -58,11 +50,6 @@ export function useStudioTransport({
   useEffect(() => {
     audioPlayer.setSource(projectId ? (assetId) => api.assetUrl(projectId, assetId) : null);
   }, [audioPlayer, projectId]);
-
-  useEffect(() => {
-    transport.setTimeListener(setPlayheadTime);
-    return () => transport.setTimeListener(null);
-  }, [setPlayheadTime, transport]);
 
   useEffect(() => {
     transport.setDuration(duration);
@@ -77,22 +64,12 @@ export function useStudioTransport({
   }, [audioTracks, transport]);
 
   useEffect(() => {
-    transport.syncTime(playheadTime);
-  }, [playheadTime, transport]);
-
-  useEffect(() => {
     transport.pause();
   }, [sceneId, transport]);
-
-  useEffect(() => {
-    transport.attachMedia(mediaActive ? previewVideoRef.current : null);
-    return () => transport.attachMedia(null);
-  }, [mediaActive, mediaKey, previewVideoRef, transport]);
 
   const play = useCallback(() => transport.play(), [transport]);
   const pause = useCallback(() => transport.pause(), [transport]);
   const toggle = useCallback(() => transport.toggle(), [transport]);
-  const seek = useCallback((time: number) => transport.seek(time), [transport]);
   const stepFrames = useCallback((frames: number) => transport.stepFrames(frames), [transport]);
   const setPlaybackRate = useCallback((rate: number) => transport.setPlaybackRate(rate), [transport]);
   const setLoopIn = useCallback((time?: number) => transport.setLoopIn(time), [transport]);
@@ -107,7 +84,8 @@ export function useStudioTransport({
     play,
     pause,
     toggle,
-    seek,
+    seek: transport.seek,
+    clock: transport,
     stepFrames,
     setPlaybackRate,
     setLoopIn,

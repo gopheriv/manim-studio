@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..account_context import account_id
-from ..account_quotas import admit_queued_render, ensure_render_storage, lock_account
+from ..account_quotas import RenderAccountBusy, admit_queued_render, ensure_render_storage, lock_account
 from ..artifact_storage import ArtifactStore, create_artifact_store
 from ..config import parse_positive_int_env
 from ..ir import AnimationSceneIR
@@ -30,9 +30,12 @@ from ..storage import data_root
 from ..visual.contract import VisualReport
 from .diagnostics import _source_map_adapter
 from .dispatcher import RenderDispatcher
+from .events import notify_render_changed
 from .finalizer import RenderFinalizer
+from .history import PAGE_SIZE, Boundary
 from .models import _EXECUTION_LOCK, JobStatus, RenderJob, RenderSubmission, _ActiveJob
 from .preview import PreviewRenderer
+from .recovery_wakeup import RecoveryWakeup
 from .repository import RenderRepository
 from .runner import RenderExecutionRunner
 
@@ -80,6 +83,7 @@ class RenderManager:
             else None
         )
         self.max_workers = max_workers
+        self.recovery_wakeup = RecoveryWakeup()
         self.timeout_seconds = timeout_seconds
         self.artifact_store = artifact_store or create_artifact_store()
         self.lock = threading.RLock()
@@ -235,7 +239,7 @@ class RenderManager:
         extra_metadata: dict[str, Any] | None = None,
         transaction: Session | None = None,
     ) -> RenderJob | None:
-        return self._repo.set_status(
+        job = self._repo.set_status(
             job_id,
             status,
             message,
@@ -246,9 +250,14 @@ class RenderManager:
             extra_metadata=extra_metadata,
             transaction=transaction,
         )
+        if transaction is None:
+            notify_render_changed(job_id)
+        return job
 
     def _begin_attempt(self, job_id: str) -> RenderJob | None:
-        return self._repo.begin_attempt(job_id)
+        job = self._repo.begin_attempt(job_id)
+        notify_render_changed(job_id)
+        return job
 
     def _publish_output(
         self,
@@ -259,9 +268,11 @@ class RenderManager:
         extra_metadata: dict[str, Any] | None = None,
         subtitles: dict[str, Path] | None = None,
     ) -> RenderJob | None:
-        return self._repo.publish_output(
+        job = self._repo.publish_output(
             job_id, output_path, manifest, extra_metadata=extra_metadata, subtitles=subtitles
         )
+        notify_render_changed(job_id)  # Only after the surrounding publish transaction committed.
+        return job
 
     def subtitle_location(self, job_id: str, ext: str) -> str | None:
         return self._repo.subtitle_location(job_id, ext)
@@ -272,8 +283,8 @@ class RenderManager:
     def get(self, job_id: str) -> RenderJob | None:
         return self._read_job(job_id)
 
-    def for_project(self, project_id: str) -> list[RenderJob]:
-        return self._repo.for_project(project_id)
+    def for_project(self, project_id: str, *, limit: int = PAGE_SIZE, before: Boundary | None = None) -> list[RenderJob]:
+        return self._repo.for_project(project_id, limit=limit, before=before)
 
     def logs(self, job_id: str) -> str | None:
         return self._repo.logs(job_id)
@@ -285,10 +296,16 @@ class RenderManager:
         return self._repo.queued_ahead(job_id)
 
     def cancel(self, job_id: str) -> RenderJob | None:
-        return self._repo.cancel(job_id)
+        job = self._repo.cancel(job_id)
+        if job is not None:
+            notify_render_changed(job_id)
+        return job
 
     def delete(self, job_id: str) -> bool:
-        return self._repo.delete(job_id)
+        deleted = self._repo.delete(job_id)
+        if deleted:
+            notify_render_changed(job_id)
+        return deleted
 
     # Job creation ---------------------------------------------------------------------------------------------------
     def create(
@@ -427,18 +444,24 @@ class RenderManager:
             if created_dir and job_dir.exists() and not job_dir.is_symlink():
                 shutil.rmtree(job_dir, ignore_errors=True)
             raise
-        if target in {"local", "remote"}:
-            self._submit_local(job.id)
-        else:
-            self._dispatch_celery(job.id)
+        notify_render_changed(job.id)
+        try:
+            if target in {"local", "remote"}:
+                self._submit_local(job.id)
+            else:
+                self._dispatch_celery(job.id)
+        finally:
+            # The row and source files are durable. Keep direct dispatch first; a missed dispatch
+            # also wakes recovery, whereas replay and rolled-back submissions never do.
+            self.recovery_wakeup.notify()
         return job
 
     # Dispatch & execution delegation --------------------------------------------------------------------------------
     def _submit_local(self, job_id: str) -> None:
         self._dispatcher.submit_local(job_id)
 
-    def _dispatch_celery(self, job_id: str) -> None:
-        self._dispatcher.dispatch_celery(job_id)
+    def _dispatch_celery(self, job_id: str) -> bool:
+        return self._dispatcher.dispatch_celery(job_id)
 
     def recover_queued(self, stop: threading.Event | None = None) -> None:
         self._dispatcher.recover_queued(stop)
@@ -466,6 +489,7 @@ class RenderManager:
     def _execute(self, job_id: str, active: _ActiveJob) -> None:
         from .. import rendering as rendering_pkg
 
+        attempted = False
         try:
             job_dir = self._job_dir(job_id)
             with rendering_pkg.session_scope() as session:
@@ -481,20 +505,35 @@ class RenderManager:
                 runner = self._ensure_remote_runner()
                 with cache_lock(job_dir, _EXECUTION_LOCK, 0) as acquired:
                     if acquired:  # Another editor process may already follow this job.
+                        attempted = True
                         runner.run(job_id, active)
                 return
             if status not in {"queued", "running"} or cancel_requested:
                 return
             if not (job_dir / "scene.py").is_file():
+                attempted = True
                 self._set_status(job_id, "failed", "The saved render source is unavailable. Render the scene again.")
                 return
             with cache_lock(job_dir, _EXECUTION_LOCK, 0) as acquired:
                 if acquired and self._native_is_idle(job_dir, 12):
+                    attempted = True
                     self._run(job_id, quality, active)
+        except RenderAccountBusy:
+            if self.queue_mode == "worker":
+                raise  # Celery owns the worker retry deadline.
+            self.recovery_wakeup.defer_job(job_id, 5)
+        except Exception:
+            if self.queue_mode != "worker":
+                self.recovery_wakeup.defer_job(job_id, 5)
+            raise
         finally:
             with self.lock:
-                if self.active.get(job_id) is active:
+                released = self.active.get(job_id) is active
+                if released:
                     self.active.pop(job_id)
+            # Refill a freed slot without spinning on jobs still leased by another process.
+            if released and attempted:
+                self.recovery_wakeup.notify()
 
     def _run(self, job_id: str, quality: str, active: _ActiveJob) -> None:
         self._runner.run(job_id, quality, active)

@@ -155,6 +155,8 @@ export type ProjectAsset = {
   sizeBytes?: number | null;
 };
 
+export type ProjectSummary = { id: string; name: string; updatedAt: string; sceneCount: number };
+
 export type ProjectDocument = {
   schemaVersion: '1.0.0';
   id: string;

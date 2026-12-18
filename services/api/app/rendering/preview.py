@@ -1,4 +1,4 @@
-"""Cached low-quality native preview rendering and FFmpeg still-frame extraction."""
+"""Cached low-quality native preview rendering and verified still-frame extraction."""
 from __future__ import annotations
 
 import os
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ..account_context import account_id
 from ..account_quotas import preview_slot
 from ..engine import get_engine
-from ..render_cache import cache_lock, cached_artifact, prune_cache
+from ..render_cache import cache_lock, cached_artifact_with_verification, prune_cache
 from ..render_identity import ArtifactManifest, verify_profile
 from ..schemas import SourceMapEntry
 from ..storage import data_root
@@ -20,6 +20,7 @@ from ..telemetry import record as record_telemetry
 from ..telemetry import stage
 from .diagnostics import SANDBOX_BUSY, _runtime_diagnostics, _source_map_adapter, sandbox_required
 from .models import PreviewRenderFailed
+from .preview_frames import VerifiedPreviewFrames
 
 if TYPE_CHECKING:
     from .manager import RenderManager
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 class PreviewRenderer:
     def __init__(self, manager: RenderManager) -> None:
         self.manager = manager
+        self.frames = VerifiedPreviewFrames()
 
     def preview_frame(
         self,
@@ -67,9 +69,12 @@ class PreviewRenderer:
                 if not acquired:
                     raise TimeoutError("The native preview cache is busy. Try the frame again.")
                 with stage("preview_cache_lookup"):
-                    video = cached_artifact(entry, identity)
-                record_telemetry("preview_cache", hit=video is not None)
-                if video is None:
+                    cached = cached_artifact_with_verification(entry, identity)
+                record_telemetry("preview_cache", hit=cached is not None)
+                reusable = cached is not None
+                if cached is not None:
+                    video, verification = cached
+                else:
                     entry.mkdir(parents=True, exist_ok=True)
                     video = entry / f"output-{rendering_pkg.uuid4().hex}.mp4"
                     started_at = datetime.now(UTC)
@@ -95,6 +100,7 @@ class PreviewRenderer:
                         environmentStable=environment_after == identity.environment,
                         diagnostics=identity.environment.findings + environment_after.findings,
                     )
+                    reusable = identity.environment.cacheable and manifest.environment_stable
                     rendering_pkg.atomic_json(entry / "manifest.json", manifest.model_dump_json(by_alias=True, indent=2).encode())
                     for previous in entry.glob("output-*.mp4"):
                         if previous != video:
@@ -102,7 +108,14 @@ class PreviewRenderer:
                 os.utime(entry, None)
                 frame_rate = identity.render_profile.get("frameRate", 30)
                 with stage("preview_frame_extraction"):
-                    image = self.manager._extract_preview_frame(video, max(0.0, time_seconds), frame_rate=frame_rate)
+                    seconds = max(0.0, time_seconds)
+                    if reusable:
+                        image = self.frames.extract(
+                            entry, video, verification, seconds, isolated=sandbox_required(), frame_rate=frame_rate,
+                            timeout=self.manager.timeout_seconds, fallback=self.manager._extract_preview_frame,
+                        )
+                    else:
+                        image = self.manager._extract_preview_frame(video, seconds, frame_rate=frame_rate)
             prune_cache(preview_root, entry)
         return image, round((time.monotonic() - started) * 1000)
 

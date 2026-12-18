@@ -40,7 +40,8 @@
   }
 
   .timeline-ruler,
-  .timeline-row {
+  .timeline-row,
+  .timeline-playhead-overlay {
     grid-template-columns: 112px minmax(160px, 1fr) 220px;
   }
 }

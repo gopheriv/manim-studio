@@ -157,6 +157,7 @@ class RenderFinalizer:
         if any(clip.caption_text and clip.caption_text.strip() for clip in clips):
             for ext in SUBTITLE_FORMATS:
                 path = job_dir / f"subtitles.{ext}"
-                path.write_text(build_subtitles(clips, ext), encoding="utf-8")
+                captions = build_subtitles(clips, ext, source_seconds=media.mux.source_seconds if media.mux else None)
+                path.write_text(captions, encoding="utf-8")
                 media.subtitles[ext] = path
         return media

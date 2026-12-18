@@ -17,6 +17,7 @@ from ..account_quotas import RenderAccountBusy, ensure_storage_space, reserve_re
 from ..models import RenderJobRecord, RenderSubmissionRecord
 from ..render_identity import ArtifactManifest
 from ..schemas import ActiveRenderStage, ValidationIssue
+from .history import PAGE_SIZE, Boundary, list_history
 from .models import (
     _CANDIDATE_BUDGET_MESSAGE,
     _INTERRUPTION_LIMIT_MESSAGE,
@@ -323,16 +324,11 @@ class RenderRepository:
             payload = (record.request_data or {}).get("manifest")
             return ArtifactManifest.model_validate(payload) if payload else None
 
-    def for_project(self, project_id: str) -> list[RenderJob]:
+    def for_project(self, project_id: str, *, limit: int = PAGE_SIZE, before: Boundary | None = None) -> list[RenderJob]:
         from .. import rendering as rendering_pkg
 
         with rendering_pkg.session_scope() as session:
-            records = session.scalars(
-                select(RenderJobRecord)
-                .where(RenderJobRecord.project_id == project_id)
-                .order_by(RenderJobRecord.created_at.desc())
-            ).all()
-            return [self.manager._job_from_record(record) for record in records]
+            return list_history(session, project_id, limit=limit, before=before)
 
     def logs(self, job_id: str) -> str | None:
         from .. import rendering as rendering_pkg
@@ -439,6 +435,9 @@ class RenderRepository:
                             record.message = "Render cancelled before it started."
                             self.manager.active.pop(job_id, None)
                 response = self.manager._job_from_record(record)
+        if changed:
+            # Only a committed transition can release a slot or require remote cancel forwarding.
+            self.manager.recovery_wakeup.notify()
         if task_id and self.manager.queue_mode == "celery":
             try:
                 from ..celery_app import celery_app

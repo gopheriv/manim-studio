@@ -11,7 +11,7 @@ import subprocess
 import sys
 import textwrap
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -456,7 +456,13 @@ def _format_timestamp(seconds: float, *, vtt: bool) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}{sep}{millis:03d}"
 
 
-def build_subtitles(clips: list[AudioClip], fmt: Literal["srt", "vtt"]) -> str:
+def _remaining_audio(clip: AudioClip, source_seconds: float) -> float:
+    return max(0.0, source_seconds - clip.trim_start)
+
+
+def build_subtitles(
+    clips: list[AudioClip], fmt: Literal["srt", "vtt"], *, source_seconds: dict[str, float] | None = None,
+) -> str:
     """Build synchronized SRT or WebVTT subtitles from non-muted audio clips with captionText."""
     cues = [
         clip
@@ -466,10 +472,17 @@ def build_subtitles(clips: list[AudioClip], fmt: Literal["srt", "vtt"]) -> str:
     cues.sort(key=lambda item: (item.start, item.id))
     vtt = fmt == "vtt"
     lines: list[str] = ["WEBVTT", ""] if vtt else []
-    for index, clip in enumerate(cues, start=1):
+    index = 0
+    for clip in cues:
         start = max(0.0, clip.start)
-        duration = clip.duration if clip.duration is not None and clip.duration > 0 else 3.0
-        end = max(start + 0.2, start + duration)
+        if clip.duration is None and source_seconds is not None and clip.asset_id in source_seconds:
+            duration = _remaining_audio(clip, source_seconds[clip.asset_id])
+            if duration == 0:
+                continue  # trim starts at or beyond EOF: there is nothing to caption
+        else:
+            duration = max(0.2, clip.duration if clip.duration is not None else 3.0)
+        end = start + duration
+        index += 1
         cleaned = re.sub(r"\s+", " ", (clip.caption_text or "").strip())
         wrapped = "\n".join(textwrap.wrap(cleaned, width=64) or [cleaned])
         if not vtt:
@@ -488,16 +501,11 @@ class MuxResult:
     video_duration: float
     audio_end: float
     held_seconds: float
+    source_seconds: dict[str, float] = field(default_factory=dict)
 
     @property
     def extended(self) -> bool:
         return self.held_seconds > 0
-
-
-def _clip_length(clip: AudioClip, audio_path: Path, timeout: float) -> float:
-    if clip.duration is not None:
-        return max(0.0, clip.duration)
-    return max(0.0, _probe_duration(audio_path, timeout, label="audio") - max(0.0, clip.trim_start))
 
 
 def mux_audio_tracks(
@@ -522,7 +530,17 @@ def mux_audio_tracks(
     env = renderer_environment()
     probe_timeout = min(30.0, timeout)
     video_duration = _probe_video_duration(video_path, timeout=probe_timeout)
-    lengths = [_clip_length(clip, audio_path, probe_timeout) for clip, audio_path in active]
+    # Materialized clips with the same project asset ID refer to the same source.
+    # Share that probe across trims and both subtitle formats for this mux only.
+    source_seconds: dict[str, float] = {}
+    lengths = []
+    for clip, path in active:
+        if clip.duration is not None:
+            lengths.append(clip.duration)
+        else:
+            if clip.asset_id not in source_seconds:
+                source_seconds[clip.asset_id] = _probe_duration(path, probe_timeout, label="audio")
+            lengths.append(_remaining_audio(clip, source_seconds[clip.asset_id]))
     audio_end = max(max(0.0, clip.start) + length for (clip, _), length in zip(active, lengths, strict=True))
     held_seconds = round(audio_end - video_duration, 3) if audio_end > video_duration + _AUDIO_HOLD_TOLERANCE_SECONDS else 0.0
     target_duration = video_duration + held_seconds
@@ -602,4 +620,5 @@ def mux_audio_tracks(
         video_duration=round(video_duration, 3),
         audio_end=round(audio_end, 3),
         held_seconds=held_seconds,
+        source_seconds=source_seconds,
     )

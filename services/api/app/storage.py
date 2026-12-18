@@ -26,7 +26,7 @@ from .graph_patches import (
 )
 from .models import ProjectRecord, ProjectRevisionRecord
 from .proposal_runs import record_proposal_approval
-from .schemas import ProjectDocument, SceneDocument
+from .schemas import ProjectDocument, ProjectSummary, SceneDocument
 
 _legacy_lock = threading.Lock()
 _legacy_imported: set[str] = set()
@@ -74,6 +74,14 @@ def import_legacy_projects(*, administrator: bool = False) -> None:
         _legacy_imported.add(key)
 
 
+def _project_totals(project: ProjectDocument) -> dict[str, int]:
+    # A legacy document with no scene array opens as one synthesized main scene.
+    asset_bytes = sum(asset.size_bytes or 0 for asset in project.assets)
+    if asset_bytes > 2**63 - 1:
+        raise ValueError("Project asset byte total exceeds database capacity.")
+    return {"asset_bytes": asset_bytes, "scene_count": max(1, len(project.scenes))}
+
+
 def _project_record(project: ProjectDocument) -> ProjectRecord:
     project = _canonical_project(project)
     payload = project.model_dump(mode="json", by_alias=True)
@@ -82,6 +90,7 @@ def _project_record(project: ProjectDocument) -> ProjectRecord:
         name=project.name,
         schema_version=project.schema_version,
         document=payload,
+        **_project_totals(project),
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
@@ -149,6 +158,9 @@ def save_project(project: ProjectDocument) -> ProjectDocument:
             record.schema_version = project.schema_version
             record.document = project.model_dump(mode="json", by_alias=True)
             record.updated_at = project.updated_at
+            totals = _project_totals(project)
+            record.asset_bytes = totals["asset_bytes"]
+            record.scene_count = totals["scene_count"]
     return project
 
 
@@ -166,8 +178,30 @@ def edit_project_assets(project_id: str, additional_bytes: int = 0):
             raise LookupError("Project not found")
         project = ProjectDocument.model_validate(record.document)
         yield project.assets
+        totals = _project_totals(project)
+        record.asset_bytes = totals["asset_bytes"]
+        record.scene_count = totals["scene_count"]
         record.updated_at = datetime.now(UTC)
         record.document = project.model_copy(update={"updated_at": record.updated_at}).model_dump(mode="json", by_alias=True)
+
+
+def project_exists(project_id: str) -> bool:
+    import_legacy_projects()
+    with session_scope() as session:
+        return session.scalar(select(ProjectRecord.id).where(ProjectRecord.id == project_id)) is not None
+
+
+def list_project_summaries() -> list[ProjectSummary]:
+    import_legacy_projects()
+    with session_scope() as session:
+        rows = session.execute(select(
+            ProjectRecord.id, ProjectRecord.name, ProjectRecord.updated_at, ProjectRecord.scene_count,
+        ).order_by(ProjectRecord.updated_at.desc(), ProjectRecord.id.desc()))
+        return [
+            ProjectSummary(id=row.id, name=row.name, sceneCount=row.scene_count,
+                           updatedAt=row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=UTC))
+            for row in rows
+        ]
 
 
 def get_project(project_id: str) -> ProjectDocument | None:
@@ -219,7 +253,7 @@ def commit_scene_patch(project_id: str, scene_id: str, request: CommitScenePatch
                                                            "scene": candidate.scene})
         changed = session.execute(update(ProjectRecord).where(
             ProjectRecord.id == project_id, ProjectRecord.updated_at == record.updated_at,
-        ).values(document=next_project.model_dump(mode="json", by_alias=True), updated_at=now)
+        ).values(document=next_project.model_dump(mode="json", by_alias=True), updated_at=now, **_project_totals(next_project))
             .execution_options(synchronize_session=False))
         if changed.rowcount != 1:
             raise PatchConflict("The saved project changed while applying the proposal.")

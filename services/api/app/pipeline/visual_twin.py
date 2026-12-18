@@ -426,6 +426,7 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
 
     empty_since: float | None = None
     seen_any = False
+    previous_visible: list[tuple[_Object, Bounds]] | None = None
     for time in times:
         visible = [(obj, obj.bounds_at(time)) for obj in objects.values() if obj.visible_at(time)]
         if visible:
@@ -437,6 +438,12 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
             empty_since = None
         elif seen_any and empty_since is None:
             empty_since = time
+        # Geometry findings keep the first offending sample. A held frame cannot add
+        # one, but its time still matters to the empty-stretch logic above. Include
+        # object identity and order so coincident reveals and removals are not skipped.
+        if visible == previous_visible:
+            continue
+        previous_visible = visible
         for obj, (left, bottom, right, top) in visible:
             height = top - bottom
             outside = right < -half_w or left > half_w or top < -half_h or bottom > half_h

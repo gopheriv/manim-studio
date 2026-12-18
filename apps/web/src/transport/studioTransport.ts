@@ -6,7 +6,7 @@ import type { AudioClip } from '../types';
  * its audio muxed) using `requestVideoFrameCallback`, falling back to `timeupdate`. Loop in/out, frame stepping,
  * playback rate and narration markers work the same in both modes.
  *
- * The playhead time is reported through `setTimeListener` rather than the subscribed snapshot, so components that
+ * The playhead has a separate external store from the controls snapshot, so components that
  * only show play state do not re-render every frame.
  */
 
@@ -158,7 +158,7 @@ export class StudioTransport {
   };
   private time = 0;
   private readonly listeners = new Set<() => void>();
-  private timeListener: ((time: number) => void) | null = null;
+  private readonly timeListeners = new Set<() => void>();
   private readonly clock: TransportClock;
   private audio: TransportAudio | null;
   private clips: ReadonlyArray<AudioClip> = [];
@@ -180,13 +180,12 @@ export class StudioTransport {
 
   getSnapshot = (): TransportSnapshot => this.snapshot;
 
-  getTime(): number {
-    return this.time;
-  }
+  getTime = (): number => this.time;
 
-  setTimeListener(listener: ((time: number) => void) | null): void {
-    this.timeListener = listener;
-  }
+  subscribeTime = (listener: () => void): (() => void) => {
+    this.timeListeners.add(listener);
+    return () => { this.timeListeners.delete(listener); };
+  };
 
   setAudio(audio: TransportAudio | null): void {
     if (this.audio === audio) return;
@@ -204,8 +203,9 @@ export class StudioTransport {
   }
 
   private emitTime(time: number): void {
+    if (this.time === time) return;
     this.time = time;
-    this.timeListener?.(time);
+    for (const listener of this.timeListeners) listener();
   }
 
   private loopUntil(): number | null {
@@ -260,10 +260,13 @@ export class StudioTransport {
       this.emitTime(0);
     }
     if (this.media) {
-      this.media.currentTime = this.time;
-      this.media.playbackRate = this.snapshot.playbackRate;
+      const media = this.media;
+      media.currentTime = this.time;
+      media.playbackRate = this.snapshot.playbackRate;
       this.update({ playing: true });
-      void Promise.resolve(this.media.play()).catch(() => this.update({ playing: false }));
+      void Promise.resolve(media.play()).catch(() => {
+        if (this.media === media && media.paused) this.update({ playing: false });
+      });
       this.watchMediaFrames();
       return;
     }
@@ -285,7 +288,7 @@ export class StudioTransport {
     else this.play();
   }
 
-  seek(time: number): void {
+  seek = (time: number): void => {
     const target = round(clampTime(time, this.snapshot.duration));
     if (this.media) this.media.currentTime = target;
     this.emitTime(target);
@@ -293,17 +296,7 @@ export class StudioTransport {
       this.lastNow = this.clock.now();
       this.restartAudio();
     }
-  }
-
-  /** Follows a playhead change made elsewhere (scrubbing, a diagnostic jump) when it differs by over half a frame. */
-  syncTime(time: number): void {
-    if (Math.abs(time - this.time) <= 0.5 / Math.max(1, this.snapshot.frameRate)) return;
-    if (this.snapshot.playing) {
-      this.seek(time);
-      return;
-    }
-    this.time = round(Math.max(0, time));
-  }
+  };
 
   stepFrames(frames: number): void {
     this.pause();
@@ -383,6 +376,9 @@ export class StudioTransport {
   attachMedia(media: TransportMedia | null): void {
     if (media === this.media) return;
     const wasPlaying = this.snapshot.playing;
+    // Starting playback on a still may mount the MP4 for the first time. Transfer that play intent
+    // instead of adopting the newly created element's initial paused state.
+    const handOffLivePlayback = wasPlaying && this.media === null && media !== null;
     if (wasPlaying) this.pause();
     this.detachMedia();
     this.media = media;
@@ -405,6 +401,7 @@ export class StudioTransport {
       media.playbackRate = this.snapshot.playbackRate;
     }
     this.update({ mode: media ? 'media' : 'live', playing: media ? !media.paused : false });
+    if (handOffLivePlayback && media?.paused) this.play();
   }
 
   private detachMedia(): void {

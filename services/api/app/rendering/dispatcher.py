@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
 from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -33,6 +34,11 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 
+def _dispatch_delay(updated_at: datetime, attempts: int) -> float:
+    at = updated_at if updated_at.tzinfo else updated_at.replace(tzinfo=UTC)
+    return (at + timedelta(seconds=2 ** attempts) - datetime.now(UTC)).total_seconds() if attempts else 0
+
+
 class RenderDispatcher:
     def __init__(self, manager: RenderManager) -> None:
         self.manager = manager
@@ -52,7 +58,8 @@ class RenderDispatcher:
                 self.manager.active.pop(job_id, None)
                 _logger.warning("Local render %s remains queued for recovery", job_id)
 
-    def dispatch_celery(self, job_id: str) -> None:
+    def dispatch_celery(self, job_id: str) -> bool:
+        """Return whether this call attempted delivery rather than observing a lease or backoff."""
         from kombu.exceptions import OperationalError
 
         from .. import rendering as rendering_pkg
@@ -61,19 +68,19 @@ class RenderDispatcher:
         job_dir = self.manager._job_dir(job_id)
         with cache_lock(job_dir, _DISPATCH_LOCK, 0) as acquired:
             if not acquired:
-                return
+                return False
             with rendering_pkg.session_scope() as session:
                 record = session.get(RenderJobRecord, job_id)
                 if record is None or record.status != "queued" or record.cancel_requested:
-                    return
+                    return False
                 metadata = record.request_data
                 if metadata.get("dispatchConfirmed"):
-                    return
+                    return False
                 attempts = metadata.get("dispatchAttempts", 0)
-                now = datetime.now(UTC)
-                updated_at = record.updated_at if record.updated_at.tzinfo else record.updated_at.replace(tzinfo=UTC)
-                if attempts and now - updated_at < timedelta(seconds=2 ** attempts):
-                    return
+                retry_in = _dispatch_delay(record.updated_at, attempts)
+                if retry_in > 0:
+                    self.manager.recovery_wakeup.retry_after(retry_in)
+                    return False
             try:
                 with stage("broker_dispatch", job_id=job_id, attempt=attempts + 1):
                     celery_app.send_task("manim_studio.render_job", args=[job_id], task_id=job_id, retry=False)
@@ -99,7 +106,9 @@ class RenderDispatcher:
                             ),
                         )
                     )
-                return
+                if not exhausted:
+                    self.manager.recovery_wakeup.retry_after(2 ** attempts)
+                return True
             except Exception as error:
                 self.manager._set_status(job_id, "failed", "The render queue rejected the job.", only_queued=True)
                 raise RenderQueueUnavailable(
@@ -115,11 +124,10 @@ class RenderDispatcher:
                     )
                     .values(task_id=job_id, request_data={**metadata, "dispatchConfirmed": True})
                 )
+            return True
 
     def recover_queued(self, stop: threading.Event | None = None) -> None:
         """Resume dispatch and restart abandoned executions."""
-        from .. import rendering as rendering_pkg
-
         if self.manager.queue_mode == "worker":
             return
         with self.manager.lock:
@@ -135,74 +143,113 @@ class RenderDispatcher:
             if self.manager.queue_mode == "local"
             else RenderJobRecord.request_data["dispatchConfirmed"].as_boolean().is_not(True)
         )
-        with rendering_pkg.session_scope() as session:
-            jobs = session.scalars(
-                select(RenderJobRecord.id)
-                .where(
-                    RenderJobRecord.status == "queued",
-                    RenderJobRecord.cancel_requested.is_(False),
-                    unconfirmed,
-                    RenderJobRecord.id.not_in(active),
-                )
-                .order_by(RenderJobRecord.updated_at, RenderJobRecord.id)
-                .limit(limit)
-            ).all()
-        for job_id in jobs:
+        query = select(RenderJobRecord.id, RenderJobRecord.updated_at).where(
+            RenderJobRecord.status == "queued",
+            RenderJobRecord.cancel_requested.is_(False),
+            unconfirmed,
+            RenderJobRecord.id.not_in(active),
+        )
+        if self.manager.queue_mode == "celery":
+            # Avoid loading full request documents and acquiring file leases just to check a retry timer.
+            query = query.add_columns(RenderJobRecord.request_data["dispatchAttempts"].as_integer())
+        attempts = 0
+        for job_id, updated_at, *retry in self._candidates(query, limit):
             if stop is not None and stop.is_set():
                 return
+            if self.manager.recovery_wakeup.deferred(job_id):
+                continue
+            if retry and (delay := _dispatch_delay(updated_at, retry[0] or 0)) > 0:
+                self.manager.recovery_wakeup.retry_after(delay)
+                continue
+            directory = self.manager._job_dir(job_id)
             if self.manager.queue_mode == "local":
+                if directory.exists():
+                    with cache_lock(directory, _EXECUTION_LOCK, 0) as idle:
+                        if not idle:
+                            continue
                 self.manager._submit_local(job_id)
-            elif not (self.manager._job_dir(job_id) / "scene.py").is_file():
+            elif not (directory / "scene.py").is_file():
                 self.manager._set_status(
                     job_id, "failed", "The saved render source is unavailable. Render the scene again.", only_queued=True
                 )
             else:
                 try:
-                    self.manager._dispatch_celery(job_id)
+                    if not self.manager._dispatch_celery(job_id):
+                        continue
                 except RenderQueueUnavailable:
                     _logger.warning("Render queue rejected recovered job %s", job_id)
-        remaining = limit - len(jobs) if self.manager.queue_mode == "local" else limit
+            attempts += 1
+            if attempts >= limit:
+                if self.manager.queue_mode == "celery":
+                    # Rows may remain after this bounded batch. A deferred/leased row never triggers a spin.
+                    self.manager.recovery_wakeup.notify()
+                break
+        remaining = limit - attempts if self.manager.queue_mode == "local" else limit
         if remaining > 0:
             self.manager._recover_running(active, remaining, stop)
 
-    def _recover_remote(self, active: tuple[str, ...], stop: threading.Event | None) -> None:
-        """Follow queued and running remote jobs again after a restart, and finish forwarding cancellations."""
+    @staticmethod
+    def _candidates(query, batch: int) -> Iterator[Any]:
+        """Oldest first. Skip held leases and not-yet-due jobs without starving a later ready row."""
         from .. import rendering as rendering_pkg
 
+        cursor = None
+        while True:
+            page = query
+            if cursor is not None:
+                at, job_id = cursor
+                page = page.where(
+                    (RenderJobRecord.updated_at > at)
+                    | ((RenderJobRecord.updated_at == at) & (RenderJobRecord.id > job_id))
+                )
+            with rendering_pkg.session_scope() as session:
+                rows = session.execute(page.order_by(RenderJobRecord.updated_at, RenderJobRecord.id).limit(batch)).all()
+            if not rows:
+                return
+            # Save the boundary before workers can mutate these rows. Never hold a DB session across dispatch.
+            cursor = rows[-1][1], rows[-1][0]
+            yield from rows
+            if len(rows) < batch:
+                return
+
+    def _recover_remote(self, active: tuple[str, ...], stop: threading.Event | None) -> None:
+        """Follow queued/running jobs and forward due cancellations after a restart."""
         slots = self.manager.max_workers - len(active)
         if slots <= 0:
             return
-        pending_cancel = RenderJobRecord.request_data["remoteCancelPending"].as_boolean().is_(True)
-        with rendering_pkg.session_scope() as session:
-            jobs = session.scalars(
-                select(RenderJobRecord.id)
-                .where(
-                    RenderJobRecord.id.not_in(active),
-                    (
-                        (RenderJobRecord.status.in_(("queued", "running")) & RenderJobRecord.cancel_requested.is_(False))
-                        | ((RenderJobRecord.status == "cancelled") & pending_cancel)
-                    ),
-                )
-                .order_by(RenderJobRecord.updated_at, RenderJobRecord.id)
-                .limit(slots)
-            ).all()
-        now = datetime.now(UTC).isoformat()
-        for job_id in jobs:
+        metadata = RenderJobRecord.request_data
+        pending_cancel = metadata["remoteCancelPending"].as_boolean().is_(True)
+        query = select(
+            RenderJobRecord.id, RenderJobRecord.updated_at, RenderJobRecord.status,
+            metadata["remoteCancelRetryAt"].as_string(),
+        ).where(
+            RenderJobRecord.id.not_in(active),
+            (
+                (RenderJobRecord.status.in_(("queued", "running")) & RenderJobRecord.cancel_requested.is_(False))
+                | ((RenderJobRecord.status == "cancelled") & pending_cancel)
+            ),
+        )
+        for job_id, _, status, retry_at in self._candidates(query, slots):
             if stop is not None and stop.is_set():
                 return
-            job = self.manager._read_job(job_id)
-            if job is None:
+            if self.manager.recovery_wakeup.deferred(job_id):
                 continue
-            if job.status == "cancelled":
-                with rendering_pkg.session_scope() as session:
-                    record = session.get(RenderJobRecord, job_id)
-                    retry_at = (record.request_data or {}).get("remoteCancelRetryAt") if record else None
-                if retry_at and retry_at > now:
+            if status == "cancelled" and retry_at:
+                retry_in = (datetime.fromisoformat(retry_at) - datetime.now(UTC)).total_seconds()
+                if retry_in > 0:
+                    self.manager.recovery_wakeup.retry_after(retry_in)
                     continue
-            if not self.manager._job_dir(job_id).is_dir():
+            directory = self.manager._job_dir(job_id)
+            if not directory.is_dir():
                 self.manager._set_status(job_id, "failed", "The saved render source is unavailable. Render the scene again.")
                 continue
+            with cache_lock(directory, _EXECUTION_LOCK, 0) as idle:
+                if not idle:
+                    continue
             self.manager._submit_local(job_id)
+            slots -= 1
+            if slots == 0:
+                break
 
     def _recover_running(self, active: tuple[str, ...], slots: int, stop: threading.Event | None) -> None:
         from .. import rendering as rendering_pkg
@@ -221,6 +268,8 @@ class RenderDispatcher:
         for job_id in interrupted:
             if slots == 0 or (stop is not None and stop.is_set()):
                 return
+            if self.manager.recovery_wakeup.deferred(job_id):
+                continue
             job_dir = self.manager._job_dir(job_id)
             if not job_dir.is_dir():
                 self.manager._set_status(job_id, "failed", "The saved render source is unavailable. Render the scene again.")
@@ -277,6 +326,7 @@ class RenderDispatcher:
                 )
                 .values(**values)
             )
+        self.manager.recovery_wakeup.notify()
 
     @staticmethod
     def native_is_idle(job_dir: Path, timeout: float = 0) -> bool:
@@ -284,9 +334,11 @@ class RenderDispatcher:
             return idle
 
     def recover_until_stopped(self, stop: threading.Event) -> None:
+        wakeup = self.manager.recovery_wakeup
         while not stop.is_set():
+            observed = wakeup.checkpoint()
             try:
                 self.manager.recover_queued(stop)
             except Exception:
                 _logger.exception("Could not recover the render queue")
-            stop.wait(1)
+            wakeup.wait(observed, stop)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
@@ -17,13 +17,15 @@ from ..proposal_runs import read_proposal_run
 from ..remote_renderer import effective_default_backend, renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering.events import render_event_stream, status_response
 from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
+from ..rendering.history import MAX_PAGE_SIZE, PAGE_SIZE, decode_cursor, encode_cursor
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import (
     RenderJobResponse,
     RenderRequest,
 )
-from ..storage import get_project
+from ..storage import get_project, project_exists
 from ..telemetry import record
 from ..visual.repair import VisualRepairRequest, propose_visual_repair
 from ..visual.vision_review import (
@@ -40,11 +42,21 @@ router = APIRouter()
 
 
 @router.get("/api/projects/{project_id}/renders", response_model=list[RenderJobResponse])
-def project_render_history(project_id: str) -> list[RenderJobResponse]:
+def project_render_history(project_id: str, response: Response,
+                           limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = PAGE_SIZE,
+                           cursor: Annotated[str | None, Query(max_length=128)] = None) -> list[RenderJobResponse]:
+    """Newest first. A non-final page includes an X-Next-Cursor header for its continuation."""
     canonical_id = parse_project_id(project_id)
-    if get_project(canonical_id) is None:
+    if not project_exists(canonical_id):
         raise HTTPException(status_code=404, detail="Project not found")
-    return [job_response(job) for job in api_support.render_manager.for_project(canonical_id)]
+    try:
+        before = decode_cursor(canonical_id, cursor) if cursor is not None else None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    jobs = api_support.render_manager.for_project(canonical_id, limit=limit + 1, before=before)
+    if len(jobs) > limit:
+        response.headers["X-Next-Cursor"] = encode_cursor(canonical_id, jobs[limit - 1])
+    return [job_response(job) for job in jobs[:limit]]
 
 
 def _approved_project_id(request: RenderRequest) -> str | None:
@@ -165,13 +177,13 @@ def read_render(job_id: str) -> RenderJobResponse:
     job = api_support.render_manager.get(parse_render_id(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Render job not found")
-    response = job_response(job)
-    if job.status == "queued" and not job.message:  # Keep specific states such as a queue reconnect.
-        ahead = api_support.render_manager.queued_ahead(job.id)
-        if ahead is not None:
-            response = response.model_copy(update={"message": "Next in line for the render worker." if ahead == 0 else
-                                                   f"Waiting for the render worker: {ahead} render{'s' if ahead != 1 else ''} ahead of yours."})
-    return response
+    return status_response(api_support.render_manager, job)
+
+
+@router.get("/api/renders/{job_id}/events", response_class=StreamingResponse,
+            responses={200: {"content": {"text/event-stream": {}}}})
+async def render_events(job_id: str, request: Request) -> StreamingResponse:
+    return await render_event_stream(api_support.render_manager, parse_render_id(job_id), request)
 
 
 @router.get("/api/renders/{job_id}/logs")

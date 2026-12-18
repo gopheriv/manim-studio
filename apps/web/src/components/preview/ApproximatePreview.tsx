@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { api } from '../../api';
+import { usePlayheadTime, type PlayheadSource } from '../../hooks/usePlayheadTime';
+import { api, browserAccountId } from '../../api';
+import { StageFrameBuffer, stageKey, type StageFrame, type StageFailure } from './stageFrameBuffer';
 import {
   buildGizmo,
   clientToScene,
@@ -11,7 +13,7 @@ import {
   type GizmoTarget,
   type Point,
 } from '../../stage/gizmos';
-import type { EvaluatedObject, EvaluatedScene, ProjectGraph, SceneConfig, StudioNode, TimelineEvent } from '../../types';
+import type { EvaluatedObject, ProjectGraph, SceneConfig, StudioNode, TimelineEvent } from '../../types';
 
 const placementLabels: Record<EvaluatedObject['framePlacement'], string> = {
   inside: 'Inside frame',
@@ -25,8 +27,6 @@ const HANDLE_PX = 5;
 const HIT_TOLERANCE_PX = 6;
 const DRAG_THRESHOLD_PX = 2;
 
-type EvaluationRequest = { key: string; graph: ProjectGraph; timeline: TimelineEvent[]; scene: SceneConfig; time: number };
-type Frame = { key: string; state: EvaluatedScene };
 type ActiveDrag = {
   nodeId: string;
   handleId: string;
@@ -54,7 +54,8 @@ export default function ApproximatePreview({
   graph,
   timeline,
   scene,
-  time,
+  transport,
+  duration,
   revision,
   selectedNodeId,
   nodes,
@@ -67,7 +68,8 @@ export default function ApproximatePreview({
   graph: ProjectGraph;
   timeline: TimelineEvent[];
   scene: SceneConfig;
-  time: number;
+  transport: PlayheadSource;
+  duration: number;
   revision: string;
   selectedNodeId: string | null;
   nodes?: ReadonlyArray<StudioNode>;
@@ -80,62 +82,32 @@ export default function ApproximatePreview({
   /** Commits a gizmo drag as one undo step. */
   onCommitParameters?: (nodeId: string, patch: Record<string, unknown>) => void;
 }) {
+  const time = usePlayheadTime(transport);
   const canvas = useRef<HTMLCanvasElement>(null);
   const overlay = useRef<SVGSVGElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [open, setOpen] = useState(false);
   // The last evaluated frame stays on screen while the next one is fetched, so scrubbing and editing never flicker.
-  const [frame, setFrame] = useState<Frame | null>(null);
-  const [failure, setFailure] = useState<{ key: string; error: string } | null>(null);
+  const [lastFrame, setFrame] = useState<StageFrame | null>(null);
+  const [lastFailure, setFailure] = useState<StageFailure | null>(null);
+  const scope = JSON.stringify([browserAccountId(), revision]);
+  // Do not display or interact with another account/scene revision, even for one render.
+  const frame = lastFrame?.scope === scope ? lastFrame : null;
+  const failure = lastFailure?.scope === scope ? lastFailure : null;
   const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
   const [drag, setDrag] = useState<ActiveDrag | null>(null);
   const [settling, setSettling] = useState<Settling | null>(null);
-  const key = `${revision}:${time}`;
-  const latestRequest = useRef<EvaluationRequest | null>(null);
-  const pump = useRef<(() => void) | null>(null);
-
-  // One evaluation in flight at a time; when it returns, the newest requested state is fetched next.
+  const key = stageKey(time, playing, scene);
+  const buffer = useRef<StageFrameBuffer | null>(null);
   useEffect(() => {
-    let disposed = false;
-    let inFlight = false;
-    let requestedKey: string | null = null;
-    let controller: AbortController | null = null;
-    const run = () => {
-      const request = latestRequest.current;
-      if (disposed || inFlight || !request || request.key === requestedKey) return;
-      inFlight = true;
-      requestedKey = request.key;
-      const current = new AbortController();
-      controller = current;
-      void api.evaluate(request.graph, request.timeline, request.scene, request.time, current.signal).then(
-        (state) => {
-          if (current.signal.aborted) return;
-          setFrame({ key: request.key, state });
-          setFailure(null);
-        },
-        (error: unknown) => {
-          if (current.signal.aborted) return;
-          setFailure({ key: request.key, error: error instanceof Error ? error.message : 'Could not evaluate this scene.' });
-        },
-      ).finally(() => {
-        inFlight = false;
-        if (!current.signal.aborted) run();
-      });
-    };
-    pump.current = run;
-    return () => {
-      disposed = true;
-      controller?.abort();
-      pump.current = null;
-    };
+    const session = new StageFrameBuffer(api, (next) => { setFrame(next); setFailure(null); }, setFailure);
+    buffer.current = session;
+    return () => { session.dispose(); buffer.current = null; };
   }, []);
-
   useEffect(() => {
-    latestRequest.current = { key, graph, timeline, scene, time };
-    const timer = setTimeout(() => pump.current?.(), playing ? 0 : 90);
-    return () => clearTimeout(timer);
-  }, [graph, key, playing, scene, time, timeline]);
+    buffer.current?.update({ scope, graph, timeline, scene, time, duration, playing });
+  }, [duration, graph, playing, scene, scope, time, timeline]);
 
   const state = frame?.state;
   const drawable = Boolean(state?.objects.some(isDrawable));

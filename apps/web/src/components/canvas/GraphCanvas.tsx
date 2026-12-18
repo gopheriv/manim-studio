@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { applyEdgeChanges, applyNodeChanges, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, useReactFlow, type Connection, type EdgeChange, type FinalConnectionState, type NodeChange } from '@xyflow/react';
 import { Plus } from 'lucide-react';
 import StudioNodeView from './StudioNodeView';
@@ -12,7 +12,7 @@ import { ConnectMenu } from './ConnectMenu';
 
 export const nodeTypes = { studio: StudioNodeView };
 
-export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { components: ComponentDefinition[]; onSelect: (id: string | null) => void; onRemove: (ids: string[], edgeIds: string[]) => void; canvasRef: { current: HTMLDivElement | null } }) {
+export const GraphCanvas = memo(function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { components: ComponentDefinition[]; onSelect: (id: string | null) => void; onRemove: (ids: string[], edgeIds: string[]) => void; canvasRef: { current: HTMLDivElement | null } }) {
   const nodes = useStudio((state) => state.nodes);
   const edges = useStudio((state) => state.edges);
   const setNodes = useStudio((state) => state.setNodes);
@@ -136,4 +136,4 @@ export function GraphCanvas({ components, onSelect, onRemove, canvasRef }: { com
     {connectMenu && <ConnectMenu components={components} pending={connectMenu.pending} left={connectMenu.left} top={connectMenu.top}
       onPick={pickSuggestion} onClose={closeConnectMenu} />}
   </div>;
-}
+});

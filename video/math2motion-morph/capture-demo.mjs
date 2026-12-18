@@ -54,7 +54,7 @@ try {
   await point(compile);
   await compile.click();
   await page.getByRole('button', { name: 'Export Python' }).waitFor({ timeout: 25000 });
-  await page.locator('.monaco-editor .view-lines').first().waitFor({ timeout: 25000 });
+  await page.getByRole('region', { name: 'Generated ManimCE Python source' }).waitFor({ timeout: 25000 });
   await beat(650);
   await still('editor-code');
   await page.getByRole('button', { name: 'Render scene' }).click();

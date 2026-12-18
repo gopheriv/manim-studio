@@ -1,5 +1,7 @@
-import { useQueries as useTanstackQueries, useQuery as useTanstackQuery } from '@tanstack/react-query';
-import { api, setBrowserSession } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isTerminalRender, renderStreamCandidates, subscribeCachedRenderEvents, type RenderSubscription } from './renderEvents';
+import { useInfiniteQuery, useQueries as useTanstackQueries, useQuery as useTanstackQuery, useQueryClient } from '@tanstack/react-query';
+import { api, browserAccountId, setBrowserSession } from '../api';
 import type { RenderJob } from '../types';
 
 export const queryKeys = {
@@ -12,7 +14,7 @@ export const queryKeys = {
   renderer: ['renderer'] as const,
   audioCapabilities: ['audio-capabilities'] as const,
   accountStorage: ['account-storage'] as const,
-  render: (jobId: string) => ['render', jobId] as const,
+  render: (jobId: string, account?: string | null) => account ? ['render', jobId, account] as const : ['render', jobId] as const,
   renderHistory: (projectId: string | undefined) => ['render-history', projectId] as const,
   projectAssets: (projectId: string | undefined) => ['project-assets', projectId] as const,
   sceneRevisions: (projectId: string, sceneId: string, updatedAt: string) =>
@@ -42,7 +44,11 @@ export function useStudioQueryComponents() {
 }
 
 export function useStudioQueryProjects() {
-  return useQueryWrapper(queryKeys.projects, api.projects, 3_000);
+  return useTanstackQuery({
+    queryKey: [...queryKeys.projects, 'summaries', browserAccountId()],
+    queryFn: ({ signal }) => api.projectSummaries(signal),
+    staleTime: 3_000,
+  });
 }
 
 export function useStudioQueryExamples() {
@@ -71,16 +77,51 @@ export function useStudioQueryAudioCapabilities() {
   return useQueryWrapper(queryKeys.audioCapabilities, api.audioCapabilities, 60_000);
 }
 
-export function useStudioQueriesRenders(ids: string[]) {
+export function useStudioQueriesRenders(ids: string[], visibleId: string | null, onLogs: (id: string, tail: string) => void) {
+  const client = useQueryClient();
+  const account = browserAccountId();
+  const active = JSON.stringify(renderStreamCandidates(ids, visibleId));
+  const candidates = useMemo<string[]>(() => typeof EventSource === 'undefined' ? [] : JSON.parse(active), [active]);
+  const streams = useRef(new Map<string, RenderSubscription>());
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const selected = useRef(visibleId);
+  useEffect(() => {
+    selected.current = visibleId;
+    if (visibleId) streams.current.get(JSON.stringify([account, visibleId]))?.replayLogs();
+  }, [visibleId, account]);
+
+  useEffect(() => {
+    const pool = streams.current;
+    const keys = new Set(candidates.map(id => JSON.stringify([account, id])));
+    for (const [key, sub] of pool) if (!keys.has(key)) { sub.close(); pool.delete(key); }
+    setFailed(prev => [...prev].some(key => !keys.has(key)) ? new Set([...prev].filter(key => keys.has(key))) : prev);
+    for (const id of candidates) {
+      const key = JSON.stringify([account, id]);
+      if (pool.has(key)) continue;
+      const cacheKey = queryKeys.render(id, account);
+      const sub = subscribeCachedRenderEvents(client, cacheKey, id, {
+        current: () => account === browserAccountId(),
+        logs: tail => { if (selected.current === id) onLogs(id, tail); },
+        fallback: () => { setFailed(prev => prev.has(key) ? prev : new Set([...prev, key])); },
+      });
+      pool.set(key, sub);
+    }
+  }, [account, candidates, client, onLogs]);
+  useEffect(() => {
+    const pool = streams.current;
+    return () => { for (const sub of pool.values()) sub.close(); pool.clear(); };
+  }, []);
+
   return useTanstackQueries({
-    queries: ids.map((id) => ({
-      queryKey: queryKeys.render(id),
-      queryFn: () => api.renderJob(id),
-      staleTime: 0,
-      refetchInterval: (query: { state: { data?: RenderJob } }) => (
-        query.state.data && ['succeeded', 'failed', 'cancelled'].includes(query.state.data.status) ? false : 900
-      ),
-    })),
+    queries: ids.map(id => {
+      const poll = !candidates.includes(id) || failed.has(JSON.stringify([account, id]));
+      return {
+        queryKey: queryKeys.render(id, account),
+        queryFn: ({ signal }: { signal: AbortSignal }) => api.renderJob(id, signal),
+        enabled: poll, staleTime: 0,
+        refetchInterval: (q: { state: { data?: RenderJob } }) => poll && !isTerminalRender(q.state.data) ? 900 : false,
+      };
+    }),
   });
 }
 
@@ -88,8 +129,15 @@ export function useStudioQueryAccountStorage() {
   return useQueryWrapper(queryKeys.accountStorage, api.accountStorage, 5_000);
 }
 
-export function useStudioQueryRenderHistory(projectId: string | undefined) {
-  return useQueryWrapper(queryKeys.renderHistory(projectId), () => api.renders(projectId!), 2_500, Boolean(projectId));
+export function useStudioQueryRenderHistory(projectId: string | null) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.renderHistory(projectId ?? undefined), browserAccountId()],
+    queryFn: ({ pageParam, signal }) => api.renderHistoryPage(projectId!, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: page => page.nextCursor ?? undefined,
+    staleTime: 2_500,
+    enabled: Boolean(projectId),
+  });
 }
 
 export function useStudioQueryAssets(projectId: string | undefined) {

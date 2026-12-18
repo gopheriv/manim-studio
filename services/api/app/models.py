@@ -3,8 +3,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from .project_storage_schema import ASSET_BYTES_CHECK_V9, SCENE_COUNT_CHECK_V9
 
 
 class Base(DeclarativeBase):
@@ -71,6 +73,18 @@ class ProjectRecord(OwnedRecord, Base):
     document: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    scene_count: Mapped[int] = mapped_column(
+        CheckConstraint(SCENE_COUNT_CHECK_V9, name="ck_projects_scene_count"), nullable=False, default=1, server_default=text("1"),
+    )
+    asset_bytes: Mapped[int] = mapped_column(
+        BigInteger, CheckConstraint(ASSET_BYTES_CHECK_V9, name="ck_projects_asset_bytes"),
+        nullable=False, default=0, server_default=text("0"),
+    )
+
+
+# Exact, transactionally maintained projections for list and quota reads. The quoted
+# server defaults also permit ALTER TABLE on legacy databases before backfilling them.
+Index("ix_projects_owner_updated", ProjectRecord.owner_id, ProjectRecord.updated_at, ProjectRecord.id)
 
 
 class ProjectRevisionRecord(OwnedRecord, Base):
@@ -110,7 +124,11 @@ class RenderJobRecord(OwnedRecord, Base):
     logs_path: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-Index("ix_render_jobs_project_created", RenderJobRecord.project_id, RenderJobRecord.created_at)
+Index("ix_render_jobs_project_created", RenderJobRecord.project_id, RenderJobRecord.created_at, RenderJobRecord.id)
+Index("ix_render_jobs_owner_status", RenderJobRecord.owner_id, RenderJobRecord.status)
+Index("ix_render_jobs_active_recovery", RenderJobRecord.status, RenderJobRecord.updated_at, RenderJobRecord.id,
+      sqlite_where=text("status = 'queued' OR status = 'running'"),
+      postgresql_where=text("status = 'queued' OR status = 'running'"))
 
 
 class RenderSubmissionRecord(Base):

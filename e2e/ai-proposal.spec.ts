@@ -31,10 +31,15 @@ print(json.dumps({**review.model_dump(mode='json',by_alias=True),'patch':patch.m
 
 const repairFixture = `
 import json, os, sys, tempfile
+from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
-with tempfile.TemporaryDirectory() as isolated:
+with tempfile.TemporaryDirectory() as isolated, ExitStack() as cleanup:
     os.environ['MANIM_STUDIO_DATA_DIR'] = isolated
+    from app.db import dispose_engines
+
+    # Close pooled Windows handles before TemporaryDirectory removes the SQLite file.
+    cleanup.callback(dispose_engines)
     from app.routers.ai import ai_proposal
     from app.graph_patches import AIProposalRequest
     from app.schemas import RepairEdits

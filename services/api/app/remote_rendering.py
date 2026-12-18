@@ -26,6 +26,7 @@ from .db import session_scope
 from .models import RenderJobRecord
 from .remote_renderer import RemoteRenderer, RendererRejected, RendererUnavailable
 from .render_identity import ArtifactManifest, RendererProvenance, verify_profile
+from .rendering.events import notify_render_changed
 from .rendering.finalizer import AudioFinalizationError, FinalizedMedia, audio_clips_from_metadata, ffmpeg_available
 from .schemas import AudioClip, ValidationIssue
 from .telemetry import record as record_telemetry
@@ -90,7 +91,10 @@ class RemoteRenderRunner:
             query = update(RenderJobRecord).where(RenderJobRecord.id == job_id, RenderJobRecord.status.in_(states))
             if not allow_cancelled:
                 query = query.where(RenderJobRecord.cancel_requested.is_(False))
-            return bool(session.execute(query.values(**values).execution_options(synchronize_session=False)).rowcount)
+            changed = bool(session.execute(query.values(**values).execution_options(synchronize_session=False)).rowcount)
+        if changed:
+            notify_render_changed(job_id)
+        return changed
 
     def _cancelled(self, job_id: str, active: _ActiveJob) -> bool:
         return active.cancelled.is_set() or self.manager._cancel_requested(job_id)

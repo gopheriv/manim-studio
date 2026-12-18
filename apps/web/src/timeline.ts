@@ -1,3 +1,5 @@
+import type { StudioEdge, StudioNode } from './types';
+
 export type TimelineView = {
   duration: number;
   visibleDuration: number;
@@ -19,4 +21,13 @@ export function timelinePercent(time: number, viewStart: number, visibleDuration
 
 export function playheadPercent(time: number, viewStart: number, visibleDuration: number): number {
   return Math.max(0, Math.min(100, timelinePercent(time, viewStart, visibleDuration)));
+}
+
+/** Targets whose path input is wired directly to an analytic projectile. */
+export function projectilePathTargets(nodes: StudioNode[], edges: StudioEdge[]): Set<string> {
+  const sources = new Set<string>();
+  for (const node of nodes) if (node.data.componentId === 'physics.projectile_path') sources.add(node.id);
+  const targets = new Set<string>();
+  for (const edge of edges) if (edge.targetHandle === 'path' && sources.has(edge.source)) targets.add(edge.target);
+  return targets;
 }

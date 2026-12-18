@@ -246,16 +246,18 @@ describe('M4 frontend hardening', () => {
   });
 
   describe('App.tsx boot and openProject draft recovery', () => {
-    it('discards a corrupt active draft during boot and falls back to the saved project with an error toast', () => {
+    it('discards a corrupt active draft during boot and falls back to the saved project with an error toast', async () => {
       const validProject = makeProject('proj-valid', 'Valid Project');
       const corruptProject = makeProject('proj-corrupt', 'Corrupt Draft', 'unknown.component');
       const corruptDraft = makeDraft(newDraftKey('bad-1'), corruptProject);
       const deletedKeys: string[] = [];
       const activeKeys: Array<string | null> = [];
 
-      const result = bootWorkspaceWithRecovery({
+      const result = await bootWorkspaceWithRecovery({
         components: starterComponents,
         projects: [validProject],
+        readProject: async () => validProject,
+        assertCurrent: () => undefined,
         selectedDraftKey: corruptDraft.key,
         selectedDraft: corruptDraft,
         restoreDraft: (draft) => restoreWorkspaceDraftWithDeps(draft, {
@@ -276,7 +278,7 @@ describe('M4 frontend hardening', () => {
       });
 
       expect(deletedKeys).toEqual([corruptDraft.key]);
-      expect(activeKeys).toEqual([null, projectDraftKey(validProject.id)]);
+      expect(activeKeys).toEqual([projectDraftKey(validProject.id)]);
       expect(result.activeDraftKey).toBe(projectDraftKey(validProject.id));
       expect(result.projectName).toBe('Valid Project');
       expect(result.message?.kind).toBe('error');
@@ -284,15 +286,17 @@ describe('M4 frontend hardening', () => {
       expect(useStudio.getState().project?.id).toBe('proj-valid');
     });
 
-    it('falls back to the starter graph during boot when both draft and saved project fail to load', () => {
+    it('falls back to the starter graph during boot when both draft and saved project fail to load', async () => {
       const brokenSaved = makeProject('proj-broken', 'Broken Saved', 'unknown.saved');
       const corruptDraft = makeDraft(projectDraftKey('proj-broken'), brokenSaved);
       const deletedKeys: string[] = [];
       const activeKeys: Array<string | null> = [];
 
-      const result = bootWorkspaceWithRecovery({
+      const result = await bootWorkspaceWithRecovery({
         components: starterComponents,
         projects: [brokenSaved],
+        readProject: async () => brokenSaved,
+        assertCurrent: () => undefined,
         selectedDraftKey: corruptDraft.key,
         selectedDraft: corruptDraft,
         restoreDraft: (draft) => restoreWorkspaceDraftWithDeps(draft, {
@@ -320,14 +324,16 @@ describe('M4 frontend hardening', () => {
       expect(useStudio.getState().project).toBeNull();
     });
 
-    it('openProject discards a corrupt standalone draft without clobbering the current workspace', () => {
+    it('openProject discards a corrupt standalone draft without clobbering the current workspace', async () => {
       const current = makeProject('proj-current', 'Current Project');
       useStudio.getState().loadProject(current);
       const corruptDraft = makeDraft(newDraftKey('broken'), makeProject('draft-x', 'Broken Draft', 'missing.block'));
       const deletedKeys: string[] = [];
 
-      const result = openProjectWithRecovery(`draft:${encodeURIComponent(corruptDraft.key)}`, {
+      const result = await openProjectWithRecovery(`draft:${encodeURIComponent(corruptDraft.key)}`, {
         projects: [current],
+        readProject: async () => current,
+        assertCurrent: () => undefined,
         readDraft: () => corruptDraft,
         restoreDraft: (draft) => restoreWorkspaceDraftWithDeps(draft, {
           projects: [current],
@@ -352,14 +358,16 @@ describe('M4 frontend hardening', () => {
       expect(useStudio.getState().project?.id).toBe('proj-current');
     });
 
-    it('openProject discards a corrupt saved-project draft and opens the saved project cleanly', () => {
+    it('openProject discards a corrupt saved-project draft and opens the saved project cleanly', async () => {
       const saved = makeProject('proj-1', 'Saved Scene');
       const corruptDraft = makeDraft(projectDraftKey('proj-1'), makeProject('proj-1', 'Saved Scene', 'bad.component'));
       const deletedKeys: string[] = [];
       const activeKeys: Array<string | null> = [];
 
-      const result = openProjectWithRecovery('proj-1', {
+      const result = await openProjectWithRecovery('proj-1', {
         projects: [saved],
+        readProject: async () => saved,
+        assertCurrent: () => undefined,
         readDraft: () => corruptDraft,
         restoreDraft: () => { throw new Error('not used for saved project draft'); },
         loadProject: (project) => useStudio.getState().loadProject(project),

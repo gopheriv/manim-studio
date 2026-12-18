@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import ast
 import cmath
+import hashlib
 import math
 import re
 from bisect import bisect_right
-from collections import deque
+from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import lru_cache
+from struct import Struct
+from threading import Lock
 from typing import Any, Literal
 
 from pydantic import Field
@@ -20,7 +25,7 @@ from .registry import ANALYTIC_PATH_KINDS as PATH_KINDS
 from .registry import COMPONENT_BY_ID
 from .schemas import StrictModel, preset_pixel_dimensions
 from .temporal import event_end
-from .verification.safe_expression import parse_expression
+from .verification.safe_expression import parse_expression as _validate_expression
 
 Point = tuple[float, float]
 Bounds = tuple[float, float, float, float]
@@ -747,7 +752,95 @@ def _flatten_events(
     return sorted(flat, key=lambda item: (item.start, item.node_id))
 
 
+@lru_cache(maxsize=256)
+def _parsed_expression(source: str, variables: frozenset[str]) -> ast.Expression:
+    # Private to this evaluator: we only read the returned AST, never rewrite or expose it.
+    return _validate_expression(source, set(variables))
+
+
+def parse_expression(source: str, variables: set[str]) -> ast.Expression:
+    # Do not retain unbounded source text (e.g. long whitespace around a small valid AST).
+    if len(source) > 1024:
+        return _validate_expression(source, variables)
+    return _parsed_expression(source, frozenset(variables))
+
+
+_PACK_POINT = Struct("!dd")
+_PACK_TIME = Struct("!d")
+
+
+def _trace_base_key(shape: _Geometry) -> bytes:
+    """Generic trace probes use base paths at the *outer* playhead; a group may contain a live object."""
+    digest = hashlib.sha256()
+    for path in shape.paths:
+        digest.update(len(path).to_bytes(8, "big"))
+        for x, y in path:
+            digest.update(_PACK_POINT.pack(x, y))
+    return digest.digest()
+
+
+class _TraceHistory:
+    """Exact sampled centers for one immutable IR; no resampling or rounding of the old 96-step grid."""
+
+    CAPACITY = 2048
+
+    def __init__(self) -> None:
+        self._points: OrderedDict[tuple[str, bytes, bytes], Point] = OrderedDict()
+        self._lock = Lock()
+        self._time = -1.0
+        self._generation = 0
+
+    def begin_frame(self, time: float) -> int:
+        with self._lock:
+            if time < self._time:
+                self._points.clear()
+                self._generation += 1
+            self._time = time
+            return self._generation
+
+    def centers(self, generation: int, source: str, base: bytes, times: list[float],
+                sample: Callable[[str, float], Point]) -> list[Point]:
+        keys = [(source, base, _PACK_TIME.pack(t)) for t in times]
+        found = {}
+        with self._lock:
+            if generation == self._generation:
+                for key in keys:
+                    if key in self._points:
+                        found[key] = self._points[key]
+                        self._points.move_to_end(key)
+        # Expensive work is outside the lock. Failed/partial calculations are never published.
+        fresh = {key: sample(source, t) for key, t in zip(keys, times, strict=True) if key not in found}
+        if fresh:
+            with self._lock:
+                # A concurrent seek may have reset the history since this frame began.
+                if generation == self._generation:
+                    self._points.update(fresh)
+                    while len(self._points) > self.CAPACITY:
+                        self._points.popitem(last=False)
+            found.update(fresh)
+        return [found[key] for key in keys]
+
+
+class PreparedEvaluation:
+    """Private copy of a successfully lowered scene and its bounded history, never caller-owned models."""
+
+    def __init__(self, ir: AnimationSceneIR) -> None:
+        self._ir = ir.model_copy(deep=True)
+        canonical = self._ir.canonical_bytes()
+        self.canonical_size = len(canonical)
+        self._digest = hashlib.sha256(canonical).hexdigest()
+        self._history = _TraceHistory()
+
+    def at(self, time: float) -> EvaluatedScene:
+        return _evaluate_scene(self._ir, time, self._history, self._digest)
+
+
 def evaluate_scene(ir: AnimationSceneIR, time: float) -> EvaluatedScene:
+    """Independent evaluation for callers without an immutable, prepared scene."""
+    return _evaluate_scene(ir, time, None, None)
+
+
+def _evaluate_scene(ir: AnimationSceneIR, time: float, history: _TraceHistory | None, digest: str | None) -> EvaluatedScene:
     nodes = {node.id: node for node in ir.nodes}
     kinds = {node.id: COMPONENT_BY_ID[node.component_id]["kind"] for node in ir.nodes}
     inputs_list: dict[tuple[str, str], list[str]] = {}
@@ -796,6 +889,7 @@ def evaluate_scene(ir: AnimationSceneIR, time: float) -> EvaluatedScene:
 
     duration = float(max((event_end(event) for event in ir.events), default=Decimal(".2")))
     time = min(time, duration)
+    generation = history.begin_frame(time) if history is not None else 0
     pixel_width, pixel_height = preset_pixel_dimensions(config["quality"])
     if config["pixel_width"] is not None and config["pixel_height"] is not None:
         pixel_width, pixel_height = config["pixel_width"], config["pixel_height"]
@@ -1550,7 +1644,13 @@ def evaluate_scene(ir: AnimationSceneIR, time: float) -> EvaluatedScene:
                 for st in sample_times:
                     if not deduped or st - deduped[-1] > 1e-9:
                         deduped.append(st)
-                trace_pts = [sample_object_center(source_id, st) for st in deduped]
+                if history is None:
+                    trace_pts = [sample_object_center(source_id, st) for st in deduped]
+                else:
+                    # These two probes compute centers from the IR and sample time only. Other
+                    # sources clone the base geometry constructed for this outer playhead.
+                    base = b"" if kinds[source_id] in {"point_on_graph", "binding_parametric_point"} else _trace_base_key(geometry[source_id])
+                    trace_pts = history.centers(generation, source_id, base, deduped, sample_object_center)
             geometry[trace_id] = _Geometry(
                 paths=[trace_pts],
                 closed=False,
@@ -1844,7 +1944,7 @@ def evaluate_scene(ir: AnimationSceneIR, time: float) -> EvaluatedScene:
         partial=partial,
         time=time,
         duration=duration,
-        irDigest=ir.digest(),
+        irDigest=digest if digest is not None else ir.digest(),
         frameWidth=frame_width,
         frameHeight=frame_height,
         background=config["background"],

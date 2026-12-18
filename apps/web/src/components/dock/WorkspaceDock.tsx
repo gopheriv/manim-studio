@@ -1,4 +1,4 @@
-import { lazy, Suspense, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, type FormEvent } from 'react';
 import {
   ArrowDownToLine,
   Clock3,
@@ -56,9 +56,7 @@ export type WorkspaceDockProps = {
   audioTracks: AudioClip[];
   projectName: string;
   selectedNodeId: string | null;
-  playheadTime: number;
-  transport?: StudioTransportControls;
-  onPlayheadChange: (time: number) => void;
+  transport: StudioTransportControls;
   onTimelineChange: (timeline: TimelineEvent[]) => void;
   onAddAudioClip: (clip: AudioClip) => void;
   onUpdateAudioClip: (clipId: string, patch: Partial<AudioClip>) => void;
@@ -88,9 +86,6 @@ export type WorkspaceDockProps = {
   storage: AccountStorage | undefined;
   storageLoading: boolean;
   storageError: boolean;
-  renderHistory: RenderJob[];
-  renderHistoryLoading: boolean;
-  renderHistoryError: boolean;
   deletingRenderId: string | null;
   assets: ProjectAsset[];
   assetUploading: boolean;
@@ -154,9 +149,7 @@ export function WorkspaceDock({
   audioTracks,
   projectName,
   selectedNodeId,
-  playheadTime,
   transport,
-  onPlayheadChange,
   onTimelineChange,
   onAddAudioClip,
   onUpdateAudioClip,
@@ -186,9 +179,6 @@ export function WorkspaceDock({
   storage,
   storageLoading,
   storageError,
-  renderHistory,
-  renderHistoryLoading,
-  renderHistoryError,
   deletingRenderId,
   assets,
   assetUploading,
@@ -229,6 +219,7 @@ export function WorkspaceDock({
   onReindexKnowledge,
   onAddComponent,
 }: WorkspaceDockProps) {
+  const openAudio = useCallback(() => onDockTabChange('Audio'), [onDockTabChange]);
   const modelLabel = health?.llmModel
     ? `${health.llmModel}${health.reasoningEffort ? ` · ${health.reasoningEffort} reasoning` : ''}${health.llmModelVerified === false ? ' · unverified' : ''}`
     : null;
@@ -298,14 +289,12 @@ export function WorkspaceDock({
               audioTracks={audioTracks}
               issue={focusedIssue?.code.startsWith('timeline.') ? focusedIssue : undefined}
               selectedNodeId={selectedNodeId}
-              playheadTime={playheadTime}
               transport={transport}
-              onPlayheadChange={onPlayheadChange}
               onChange={onTimelineChange}
               onUpdateAudioClip={onUpdateAudioClip}
               onSelect={onSelectNode}
               onDelete={onDeleteTimelineEvent}
-              onOpenAudio={() => onDockTabChange('Audio')}
+              onOpenAudio={openAudio}
             />
           )}
 
@@ -315,7 +304,7 @@ export function WorkspaceDock({
               projectName={projectName}
               assets={assets}
               audioTracks={audioTracks}
-              playheadTime={playheadTime}
+              transport={transport.clock}
               onAddClip={onAddAudioClip}
               onUpdateClip={onUpdateAudioClip}
               onRemoveClip={onRemoveAudioClip}
@@ -346,9 +335,6 @@ export function WorkspaceDock({
               )}
               <RenderHistoryPanel
                 projectId={currentProject?.id ?? null}
-                jobs={renderHistory}
-                loading={renderHistoryLoading}
-                failed={renderHistoryError}
                 selectedJobId={job?.id ?? null}
                 deletingJobId={deletingRenderId}
                 onSelect={onSelectHistoricalJob}

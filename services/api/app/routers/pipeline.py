@@ -286,7 +286,14 @@ def start_pipeline_run(request: PipelineRequest) -> ProposalRun:
             fail_proposal_run(run_id, 503)
             raise HTTPException(status_code=503, detail="The AI pipeline is shutting down. Try again shortly.") from error
         worker_lease = lease.pop_all()
-        future.add_done_callback(lambda _: worker_lease.close())
+        wakeup = api_support.render_manager.recovery_wakeup
+
+        def release_worker_lease(_future):
+            worker_lease.close()
+            wakeup.notify()
+
+        future.add_done_callback(release_worker_lease)
+        wakeup.notify()  # Only after durable creation, submission, and transferring its lease.
     return run
 
 

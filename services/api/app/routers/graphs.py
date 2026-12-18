@@ -1,9 +1,17 @@
 """Validation, compilation, IR, previews and transactional graph patches."""
 from __future__ import annotations
 
+import hashlib
+import json
+from collections import OrderedDict
+from threading import Lock
+from typing import Annotated
+
 from fastapi import APIRouter, HTTPException, Response
+from pydantic import Field
 
 from .. import api_support
+from ..account_context import account_id
 from ..account_quotas import admit_preview
 from ..api_support import animation_engine, parse_project_id, parse_scene_id
 from ..compiler import compile_ir
@@ -30,12 +38,13 @@ from ..remote_renderer import (
 )
 from ..rendering import PreviewRenderFailed, sandbox_required
 from ..retrieval.knowledge import knowledge_index
-from ..scene_evaluator import EvaluatedScene, evaluate_scene
+from ..scene_evaluator import EvaluatedScene, PreparedEvaluation
 from ..schemas import (
     CompileResult,
     GraphRequest,
     PreviewFrameRequest,
     SceneCompileRequest,
+    StrictModel,
     ValidationResult,
 )
 from ..storage import commit_scene_patch, list_scene_patch_revisions
@@ -182,12 +191,73 @@ def _remote_preview_frame(request: PreviewFrameRequest, backend: str = "cairo") 
     return Response(content=image, media_type="image/png", headers={**headers, "Cache-Control": "no-store"})
 
 
-@router.post("/api/graphs/evaluate", response_model=EvaluatedScene)
-def evaluate_graph(request: PreviewFrameRequest) -> EvaluatedScene:
+# Keys never contain raw graph data. Large valid scenes still evaluate normally but do not
+# enter long-lived storage. The component registry and evaluator code are fixed for this process.
+_MAX_EVALUATION_ENTRIES = 16
+_MAX_EVALUATION_BYTES = 256 * 1024
+_evaluation_cache: OrderedDict[tuple[str | None, bytes], PreparedEvaluation] = OrderedDict()
+_evaluation_lock = Lock()
+
+
+def _evaluation_key(request: GraphRequest) -> tuple[str | None, bytes] | None:
+    # Array order (including wires with the same target), parameter types, scene config and
+    # explicit event IDs affect validation/lowering. Missing timeline IDs get generated during
+    # decoding but lowered deterministically from their node IDs: do not hash those random IDs.
+    # Canvas positions are never consulted by graph validation or lowering.
+    try:
+        body = {"graph": request.graph.model_dump(exclude={"nodes": {"__all__": {"position"}}}),
+                "scene": request.scene.model_dump(),
+                "timeline": [event.model_dump(exclude={"id"} if "id" not in event.model_fields_set else set())
+                             for event in request.timeline]}
+        data = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    except (ValueError, TypeError, RecursionError):
+        # Preserve normal validation diagnostics for noncanonical input, without caching it.
+        return None
+    if len(data) > _MAX_EVALUATION_BYTES:
+        return None
+    return account_id.get(), hashlib.sha256(data).digest()
+
+
+def _prepared_evaluation(request: GraphRequest) -> PreparedEvaluation:
+    key = _evaluation_key(request)
+    if key is not None:
+        with _evaluation_lock:
+            if key in _evaluation_cache:
+                _evaluation_cache.move_to_end(key)
+                return _evaluation_cache[key]
+    # Do not serialize unrelated users behind a long graph validation, or cache failures.
     analysis = migrate_editor_scene(request.graph, request.timeline, request.scene)
     if analysis.ir is None:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in analysis.validation.issues])
-    return evaluate_scene(analysis.ir, request.time)
+    result = PreparedEvaluation(analysis.ir)
+    if key is None or result.canonical_size > _MAX_EVALUATION_BYTES:
+        return result
+    with _evaluation_lock:
+        winner = _evaluation_cache.setdefault(key, result)
+        _evaluation_cache.move_to_end(key)
+        while len(_evaluation_cache) > _MAX_EVALUATION_ENTRIES:
+            _evaluation_cache.popitem(last=False)
+        return winner
+
+
+class EvaluateBatchRequest(GraphRequest):
+    times: list[Annotated[float, Field(ge=0, le=3600, allow_inf_nan=False)]] = Field(min_length=1, max_length=8)
+
+
+class EvaluatedBatch(StrictModel):
+    frames: list[EvaluatedScene]
+
+
+@router.post("/api/graphs/evaluate", response_model=EvaluatedScene)
+def evaluate_graph(request: PreviewFrameRequest) -> EvaluatedScene:
+    return _prepared_evaluation(request).at(request.time)
+
+
+@router.post("/api/graphs/evaluate-batch", response_model=EvaluatedBatch)
+def evaluate_graph_batch(request: EvaluateBatchRequest) -> EvaluatedBatch:
+    """Bounded read-ahead for the approximate stage, preserving caller order and single-frame clamping."""
+    scene = _prepared_evaluation(request)
+    return EvaluatedBatch(frames=[scene.at(t) for t in request.times])
 
 
 @router.post("/api/graphs/twin", response_model=TwinReport)

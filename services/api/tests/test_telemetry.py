@@ -43,7 +43,7 @@ def test_proposal_correlates_real_validation_and_safe_provider_usage(telemetry_r
     assert response.status_code == 200, response.text
     request_id = response.headers["x-request-id"]
     assert len(request_id) == 32 and int(request_id, 16) > 0
-    assert response.headers["access-control-expose-headers"] == "X-Request-ID"
+    assert {header.strip() for header in response.headers["access-control-expose-headers"].split(",")} == {"X-Request-ID", "X-Next-Cursor"}
     records = [json.loads(record.getMessage()) for record in telemetry_records]
     assert {event["request_id"] for event in records} == {request_id}
     stages = {event["stage"] for event in records if event["event"] == "stage"}

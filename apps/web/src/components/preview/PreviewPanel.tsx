@@ -1,9 +1,11 @@
-import { lazy, Suspense, useMemo, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useMemo, type RefObject } from 'react';
 import { ArrowDownToLine, Captions, Gauge, LoaderCircle, Shapes, Video, Volume2 } from 'lucide-react';
 import { api } from '../../api';
 import { formatElapsed } from '../../renderStatus';
 import { renderStageLabel } from '../../sceneOutputs';
 import { sameSceneRevision, type SceneRevisionIdentity } from '../../sceneRevision';
+import { usePlayheadAtTime } from '../../hooks/usePlayheadTime';
+import type { StudioTransport } from '../../transport/studioTransport';
 import type { ParabolaLesson } from '../../hooks/useParabolaLesson';
 import type {
   ProjectGraph,
@@ -37,16 +39,14 @@ export type PreviewPanelProps = {
   nodes: StudioNode[];
   selectedNodeId: string | null;
   currentIdentity: SceneRevisionIdentity;
-  playheadTime: number;
+  transport: StudioTransport;
   playing?: boolean;
-  transportAttached?: boolean;
-  onPlayheadTimeChange: (time: number) => void;
   onStageSelect?: (nodeId: string | null) => void;
   onCommitParameters?: (nodeId: string, patch: Record<string, unknown>) => void;
   previewVideoRef: RefObject<HTMLVideoElement | null>;
   previewFrame: { time: number; durationMs: number } | null;
   previewFrameUrl: string | null;
-  previewFrameCurrent: boolean;
+  previewFrameMatchesScene: boolean;
   previewFrameRequest: { time: number; startedAt: number } | null;
   previewFrameLoading: boolean;
   previewFrameElapsed: number | null;
@@ -94,16 +94,14 @@ export function PreviewPanel({
   nodes,
   selectedNodeId,
   currentIdentity,
-  playheadTime,
+  transport,
   playing = false,
-  transportAttached = false,
-  onPlayheadTimeChange,
   onStageSelect,
   onCommitParameters,
   previewVideoRef,
   previewFrame,
   previewFrameUrl,
-  previewFrameCurrent,
+  previewFrameMatchesScene,
   previewFrameRequest,
   previewFrameLoading,
   previewFrameElapsed,
@@ -140,6 +138,18 @@ export function PreviewPanel({
   onRenderFinal,
   onOpenRendererSettings,
 }: PreviewPanelProps) {
+  const hasVideo = job?.status === 'succeeded' && Boolean(job.artifactUrl);
+  // A still can be inspected when paused, but must never replace a playing MP4 as its clock crosses that time.
+  const stillTime = previewFrameMatchesScene && !(hasVideo && playing) ? previewFrame?.time ?? null : null;
+  const previewFrameCurrent = usePlayheadAtTime(transport, stillTime);
+  const attachVideo = useCallback((video: HTMLVideoElement | null) => {
+    previewVideoRef.current = video;
+    // React can replay attach → detach → attach for one mounted video in development. Apply only
+    // the final ref in this commit, so a throwaway detach cannot cancel the live-to-media play intent.
+    queueMicrotask(() => {
+      if (previewVideoRef.current === video) transport.attachMedia(video);
+    });
+  }, [previewVideoRef, transport]);
   const nodeNames = useMemo(() => new Map(nodes.map((node) => [node.id, node.data.name])), [nodes]);
   const previewFrameNote = !manimWarm
     ? WARM_UP_NOTE
@@ -168,7 +178,8 @@ export function PreviewPanel({
                 graph={currentGraph}
                 timeline={timeline}
                 scene={scene}
-                time={playheadTime}
+                transport={transport}
+                duration={transport.getSnapshot().duration}
                 revision={currentIdentity.revision}
                 selectedNodeId={selectedNodeId}
                 nodes={nodes}
@@ -188,13 +199,12 @@ export function PreviewPanel({
           ) : job?.status === 'succeeded' && job.artifactUrl ? (
             <video
               key={job.id}
-              ref={previewVideoRef}
+              ref={attachVideo}
               controls
               playsInline
               src={job.artifactUrl}
-              onTimeUpdate={transportAttached ? undefined : (event) => onPlayheadTimeChange(event.currentTarget.currentTime)}
               onLoadedMetadata={(event) => {
-                event.currentTarget.currentTime = Math.min(playheadTime, event.currentTarget.duration);
+                event.currentTarget.currentTime = Math.min(transport.getTime(), event.currentTarget.duration);
               }}
             >
               {job.subtitlesUrl && (

@@ -16,7 +16,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from app.artifact_storage import S3ArtifactStore
-from app.db import session_scope
+from app.db import dispose_engines, session_scope
 from app.main import app
 from app.main import render_manager as api_render_manager
 from app.models import RenderJobRecord
@@ -31,16 +31,19 @@ from app.storage import save_project
 class ApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(dispose_engines)
+        self.addCleanup(api_render_manager.shutdown, wait=True)
         self.previous_data_dir = os.environ.get("MANIM_STUDIO_DATA_DIR")
         os.environ["MANIM_STUDIO_DATA_DIR"] = self.temp_dir.name
         self.client = TestClient(app)
+        self.addCleanup(self.client.close)
 
     def tearDown(self) -> None:
         if self.previous_data_dir is None:
             os.environ.pop("MANIM_STUDIO_DATA_DIR", None)
         else:
             os.environ["MANIM_STUDIO_DATA_DIR"] = self.previous_data_dir
-        self.temp_dir.cleanup()
 
     def test_health_and_component_registry(self) -> None:
         health = self.client.get("/api/health")

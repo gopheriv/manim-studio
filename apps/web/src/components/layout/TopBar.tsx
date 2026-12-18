@@ -15,8 +15,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { WorkspaceDraft } from '../../drafts';
-import type { HealthStatus, ProjectDocument, RenderBackend, RendererStatus, SceneDocument } from '../../types';
+import type { WorkspaceDraftSummary } from '../../drafts';
+import type { HealthStatus, ProjectDocument, ProjectSummary, RenderBackend, RendererStatus, SceneDocument } from '../../types';
 import type { BusyAction } from '../../workspace/types';
 
 export type TopBarProps = {
@@ -35,9 +35,9 @@ export type TopBarProps = {
   remoteRenderer: RendererStatus | null;
   health: HealthStatus | undefined;
   examples: ProjectDocument[];
-  projects: ProjectDocument[];
+  projects: ProjectSummary[];
   projectsWithDrafts: ReadonlySet<string | null>;
-  recoverableStandaloneDrafts: WorkspaceDraft[];
+  recoverableStandaloneDrafts: WorkspaceDraftSummary[];
   sessionControl?: ReactNode;
   onSwitchScene: (sceneId: string) => void;
   onRenameScene: () => void;

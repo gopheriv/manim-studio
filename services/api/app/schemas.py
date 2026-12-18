@@ -173,6 +173,13 @@ class SavedComponentDocument(SavedComponentSummary):
     timeline: list[TimelineEvent]
 
 
+class ProjectSummary(StrictModel):
+    id: str
+    name: str
+    updated_at: datetime = Field(alias="updatedAt")
+    scene_count: int = Field(alias="sceneCount", ge=1)
+
+
 class ProjectDocument(StrictModel):
     schema_version: Literal["1.0.0"] = Field(default="1.0.0", alias="schemaVersion")
     id: str = Field(default_factory=lambda: str(uuid4()))

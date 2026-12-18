@@ -302,6 +302,35 @@ def test_audio_probe_and_real_ffmpeg_mux_passes_verify_video(tmp_path: Path) -> 
     assert verification.decoded is True
     assert verification.duration >= 1.9
 
+    # A final render must use FFprobe's source duration minus each clip's trim,
+    # not the standalone 3-second fallback or the duration of the whole video.
+    from app.rendering.finalizer import RenderFinalizer
+
+    inferred = clip.model_copy(update={"duration": None, "trim_start": 0.4, "caption_text": "One"})
+    repeated = inferred.model_copy(update={"id": "tone-2", "start": 1.1, "trim_start": 0.7, "caption_text": "Two"})
+    from app.services import audio as audio_service
+
+    with patch.object(audio_service, "_probe_duration", wraps=audio_service._probe_duration) as probe_duration:
+        result = RenderFinalizer(api_support.render_manager).finalize(
+            job_dir=tmp_path, output_path=video_in, clips=[inferred, repeated],
+            materialized=[(inferred, wav_path), (repeated, wav_path)], timeout=30, verify_timeout=30)
+    assert sum(call.kwargs.get("label") == "audio" for call in probe_duration.call_args_list) == 1
+    assert result.mux is not None and result.mux.audio_end == pytest.approx(1.6)
+    for fmt, sep in [("srt", ","), ("vtt", ".")]:
+        output = result.subtitles[fmt].read_text(encoding="utf-8")
+        assert f"00:00:00{sep}200 --> 00:00:01{sep}000" in output
+        assert f"00:00:01{sep}100 --> 00:00:01{sep}600" in output
+
+
+def test_caption_duration_fallback_explicit_short_and_trimmed_away():
+    inferred = AudioClip(label="Narration", assetId="source", id="a", start=1, trimStart=4, captionText="Measured")
+    explicit = inferred.model_copy(update={"id": "b", "start": 2, "duration": 0.5, "caption_text": "Explicit"})
+    assert "00:00:01,000 --> 00:00:04,000" in build_subtitles([inferred], "srt")
+    result = build_subtitles([inferred, explicit], "srt", source_seconds={"source": 4.1})
+    assert "00:00:01,000 --> 00:00:01,100" in result and "00:00:02,000 --> 00:00:02,500" in result
+    empty = build_subtitles([inferred, explicit], "srt", source_seconds={"source": 4})
+    assert "Measured" not in empty and empty.startswith("1\n00:00:02,000")
+
 
 def test_audio_tts_endpoint_probe_and_render_asset_ownership(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _isolated_env(monkeypatch, tmp_path, access_mode="local")

@@ -23,10 +23,10 @@ import { useWorkspaceLifecycle } from './hooks/useWorkspaceLifecycle';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
 import { chooseNodeScreenPosition } from './nodePlacement';
 import { exportFormat } from './renderStatus';
-import { sceneRevision, type SceneRevisionIdentity } from './sceneRevision';
+import { createSceneContentSelector, sceneRevision, type SceneRevisionIdentity } from './sceneRevision';
 import { getComponentById, useStudio } from './store';
-import { compositionDuration } from './transport/studioTransport';
-import type { SceneDocument } from './types';
+import { compositionDuration, StudioTransport } from './transport/studioTransport';
+import type { ComponentDefinition, SceneDocument } from './types';
 import { deepEqual } from './utils/deepEqual';
 import { apiGraph, IS_MAC } from './workspace/projectDocuments';
 import type { BusyAction, DockTab, WorkspaceMessage } from './workspace/types';
@@ -42,6 +42,7 @@ export {
   type WorkspaceRecoveryMessage,
 } from './workspace/recovery';
 
+const EMPTY_COMPONENTS: ComponentDefinition[] = [];
 const EMPTY_SCENES: SceneDocument[] = [];
 const RendererSettingsDialog = lazy(() => import('./components/renderer/RendererSettingsDialog'));
 
@@ -73,7 +74,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const updateParameters = useStudio((state) => state.updateParameters);
   const removeNodes = useStudio((state) => state.removeNodes);
 
-  const [playheadTime, setPlayheadTime] = useState(0);
+  const [clock] = useState(() => new StudioTransport());
   const [dockTab, setDockTab] = useState<DockTab>('Timeline');
   const [message, setMessage] = useState<WorkspaceMessage | null>(null);
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -91,20 +92,22 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     setBusy,
     setMessage,
     setDockTab,
-    setPlayheadTime,
+    setPlayheadTime: clock.seek,
     onResetPreviewForExample,
     setParabolaLesson: lesson.setParabolaLesson,
   });
 
   const currentGraph = useMemo(() => apiGraph(nodes, edges), [nodes, edges]);
+  const [selectSceneContent] = useState(createSceneContentSelector);
+  const contentGraph = useMemo(() => selectSceneContent(currentGraph), [currentGraph, selectSceneContent]);
   const currentIdentity = useMemo<SceneRevisionIdentity>(() => {
     const projectId = currentProject?.id ?? lifecycle.activeDraftKey ?? 'unsaved';
     return {
       projectId,
       sceneId: lifecycle.currentSceneId,
-      revision: sceneRevision(projectId, lifecycle.currentSceneId, currentGraph, timeline, scene),
+      revision: sceneRevision(projectId, lifecycle.currentSceneId, contentGraph, timeline, scene),
     };
-  }, [currentProject?.id, lifecycle.activeDraftKey, lifecycle.currentSceneId, currentGraph, timeline, scene]);
+  }, [currentProject?.id, lifecycle.activeDraftKey, lifecycle.currentSceneId, contentGraph, timeline, scene]);
 
   // The same scene exported at the other render quality, as a one-off 1080p export is.
   const otherQualityIdentity = useMemo<SceneRevisionIdentity>(() => ({
@@ -112,14 +115,15 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     revision: sceneRevision(
       currentIdentity.projectId,
       currentIdentity.sceneId,
-      currentGraph,
+      contentGraph,
       timeline,
       { ...scene, quality: scene.quality === 'production' ? 'preview' : 'production' },
     ),
-  }), [currentIdentity, currentGraph, timeline, scene]);
+  }), [currentIdentity, contentGraph, timeline, scene]);
 
   const rendering = useRenderAndPreview({
     currentGraph,
+    contentGraph,
     currentIdentity,
     otherQualityIdentity,
     audioTracks,
@@ -127,8 +131,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     activeDraftKeyRef: lifecycle.activeDraftKeyRef,
     latestDraftProjectRef: lifecycle.latestDraftProjectRef,
     projectNameRef: lifecycle.projectNameRef,
-    playheadTime,
-    setPlayheadTime,
+    transport: clock,
     setBusy,
     setMessage,
     setDockTab,
@@ -143,7 +146,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const diagnostics = useDiagnosticNavigation({
     currentIdentity,
     flowCanvasRef,
-    setPlayheadTime,
+    setPlayheadTime: clock.seek,
     setDockTab,
   });
 
@@ -156,6 +159,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     latestDraftProjectRef: lifecycle.latestDraftProjectRef,
     compileIssues: rendering.compileIssues,
     job: rendering.job,
+    renderIdentity: rendering.currentOutput?.renderIdentity,
     renderStale: rendering.renderStale,
     persistCurrentDraft: lifecycle.persistCurrentDraft,
     setMessage,
@@ -170,21 +174,13 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     () => Math.max(4, compositionDuration(timelineEnd, audioTracks)),
     [audioTracks, timelineEnd],
   );
-  const mediaActive = rendering.previewMode === 'manim'
-    && !rendering.previewFrameCurrent
-    && rendering.job?.status === 'succeeded'
-    && Boolean(rendering.job.artifactUrl);
   const transport = useStudioTransport({
     projectId: currentProject?.id ?? null,
     sceneId: lifecycle.currentSceneId,
     duration: transportDuration,
     frameRate: scene.frameRate,
     audioTracks,
-    playheadTime,
-    setPlayheadTime,
-    previewVideoRef: rendering.previewVideoRef,
-    mediaActive,
-    mediaKey: mediaActive ? (rendering.job?.id ?? null) : null,
+    transport: clock,
   });
 
   const selectFromStage = useCallback((nodeId: string | null) => {
@@ -235,16 +231,17 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   );
 
   // Check failures first: the workspace never boots without components and projects.
-  if (lifecycle.componentsQuery.isError || lifecycle.projectsQuery.isError) {
+  if (lifecycle.bootError || (!lifecycle.booted && (lifecycle.componentsQuery.isError || lifecycle.projectsQuery.isError))) {
     return (
       <div className="loading-screen error-screen" role="alert">
         <div className="error-screen-message">
-          <AlertCircle /> API connection failed. Start the FastAPI service, then retry.
+          <AlertCircle /> {lifecycle.bootError ? `Could not open your saved project: ${lifecycle.bootError}` : 'API connection failed. Start the FastAPI service, then retry.'}
         </div>
         <div className="error-screen-actions">
           <button
             className="button button-outline compact"
             onClick={() => {
+              lifecycle.retryBoot();
               void lifecycle.componentsQuery.refetch();
               void lifecycle.projectsQuery.refetch();
             }}
@@ -351,7 +348,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         } as CSSProperties}
       >
         <ComponentLibraryPanel
-          components={lifecycle.componentsQuery.data ?? []}
+          components={lifecycle.componentsQuery.data ?? EMPTY_COMPONENTS}
           savedComponents={lifecycle.savedComponentsQuery.data ?? []}
           savedComponentsLoading={lifecycle.savedComponentsQuery.isLoading}
           savedComponentsError={lifecycle.savedComponentsQuery.isError}
@@ -406,7 +403,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
 
           <ErrorBoundary inline fallbackTitle="Canvas error">
             <GraphCanvas
-              components={lifecycle.componentsQuery.data ?? []}
+              components={lifecycle.componentsQuery.data ?? EMPTY_COMPONENTS}
               onSelect={setSelectedNodeId}
               onRemove={removeNodes}
               canvasRef={flowCanvasRef}
@@ -434,16 +431,14 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             nodes={nodes}
             selectedNodeId={selectedNodeId}
             currentIdentity={currentIdentity}
-            playheadTime={playheadTime}
+            transport={clock}
             playing={transport.state.playing}
-            transportAttached={mediaActive}
-            onPlayheadTimeChange={transport.seek}
             onStageSelect={selectFromStage}
             onCommitParameters={updateParameters}
             previewVideoRef={rendering.previewVideoRef}
             previewFrame={rendering.previewFrame}
             previewFrameUrl={rendering.previewFrameUrl}
-            previewFrameCurrent={rendering.previewFrameCurrent}
+            previewFrameMatchesScene={rendering.previewFrameMatchesScene}
             previewFrameRequest={rendering.previewFrameRequest}
             previewFrameLoading={rendering.previewFrameLoading}
             previewFrameElapsed={rendering.previewFrameElapsed}
@@ -522,9 +517,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         audioTracks={audioTracks}
         projectName={lifecycle.projectName}
         selectedNodeId={selectedNodeId}
-        playheadTime={playheadTime}
         transport={transport}
-        onPlayheadChange={transport.seek}
         onTimelineChange={setTimeline}
         onAddAudioClip={addAudioClip}
         onUpdateAudioClip={updateAudioClip}
@@ -537,9 +530,9 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         currentProject={currentProject}
         currentSceneId={lifecycle.currentSceneId}
         currentGraph={currentGraph}
-        currentIdentity={currentIdentity}
+        currentIdentity={ai.proposalIdentity}
         dirty={dirty}
-        components={lifecycle.componentsQuery.data ?? []}
+        components={lifecycle.componentsQuery.data ?? EMPTY_COMPONENTS}
         health={rendering.healthQuery.data}
         compiledCode={rendering.compiledCode}
         compiledStale={rendering.compiledStale}
@@ -554,9 +547,6 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         storage={rendering.storageQuery.data}
         storageLoading={rendering.storageQuery.isLoading}
         storageError={rendering.storageQuery.isError}
-        renderHistory={rendering.renderHistoryQuery.data ?? []}
-        renderHistoryLoading={rendering.renderHistoryQuery.isLoading}
-        renderHistoryError={rendering.renderHistoryQuery.isError}
         deletingRenderId={rendering.deletingRenderId}
         assets={lifecycle.assets}
         assetUploading={lifecycle.assetUploading}

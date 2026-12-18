@@ -11,6 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { usePlayheadTime, type PlayheadSource } from '../../hooks/usePlayheadTime';
 import { api } from '../../api';
 import type { AudioClip, AudioClipKind, ProjectAsset } from '../../types';
 import { fileSlug } from '../../workspace/projectDocuments';
@@ -23,7 +24,7 @@ export type AudioPanelProps = {
   projectName: string;
   assets: ProjectAsset[];
   audioTracks: AudioClip[];
-  playheadTime: number;
+  transport: PlayheadSource;
   onAddClip: (clip: AudioClip) => void;
   onUpdateClip: (clipId: string, patch: Partial<AudioClip>) => void;
   onRemoveClip: (clipId: string) => void;
@@ -35,12 +36,26 @@ function isAudioAsset(asset: ProjectAsset): boolean {
   return asset.mediaType.startsWith('audio/') || /\.(wav|mp3|ogg|m4a|flac|aac|webm)$/i.test(asset.name);
 }
 
+function UsePlayheadButton({ transport, onUse }: { transport: PlayheadSource; onUse: (time: number) => void }) {
+  const time = usePlayheadTime(transport);
+  return (
+    <button
+      type="button"
+      className="text-button"
+      onClick={() => onUse(Number(transport.getTime().toFixed(2)))}
+      title="Set start to current timeline playhead"
+    >
+      Use playhead ({time.toFixed(1)}s)
+    </button>
+  );
+}
+
 export function AudioPanel({
   projectId,
   projectName,
   assets,
   audioTracks,
-  playheadTime,
+  transport,
   onAddClip,
   onUpdateClip,
   onRemoveClip,
@@ -176,6 +191,7 @@ export function AudioPanel({
       onMessage({ kind: 'error', text: 'Save the project before uploading audio files.' });
       return;
     }
+    const playheadTime = transport.getTime();
     setUploadingAudio(true);
     onMessage(null);
     try {
@@ -213,6 +229,7 @@ export function AudioPanel({
     if (!projectId || !attachingAssetId) return;
     const asset = audioAssets.find((item) => item.id === attachingAssetId);
     if (!asset) return;
+    const playheadTime = transport.getTime();
     setUploadingAudio(true);
     try {
       const probe = await api.probeAudioAsset(projectId, asset.id);
@@ -300,14 +317,7 @@ export function AudioPanel({
                   value={startTime}
                   onChange={(event) => setStartTime(Math.max(0, Number(event.target.value) || 0))}
                 />
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => setStartTime(Number(playheadTime.toFixed(2)))}
-                  title="Set start to current timeline playhead"
-                >
-                  Use playhead ({playheadTime.toFixed(1)}s)
-                </button>
+                <UsePlayheadButton transport={transport} onUse={setStartTime} />
               </div>
             </label>
 
@@ -519,7 +529,7 @@ export function AudioPanel({
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => onUpdateClip(clip.id, { start: Number(playheadTime.toFixed(2)) })}
+                      onClick={() => onUpdateClip(clip.id, { start: Number(transport.getTime().toFixed(2)) })}
                       title="Snap clip start to playhead"
                     >
                       Snap

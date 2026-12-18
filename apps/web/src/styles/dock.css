@@ -374,7 +374,8 @@
 }
 
 .timeline-ruler,
-.timeline-row {
+.timeline-row,
+.timeline-playhead-overlay {
   display: grid;
   grid-template-columns: 130px minmax(200px, 1fr) 230px;
   gap: 9px;
@@ -491,7 +492,7 @@
   background: #2a3945;
 }
 
-.timeline-rows {
+.timeline-rows-scroll {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -499,9 +500,38 @@
   scrollbar-color: var(--border-strong) transparent;
 }
 
+.timeline-rows {
+  --row-height: 40px;
+  --track-height: 27px;
+  position: relative;
+}
+
+/* One marker spans all tracks; use the row grid so its width includes the actual scrollbar gutter. */
+.timeline-playhead-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  align-items: stretch;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+.timeline-playhead-overlay .timeline-track {
+  grid-column: 2;
+  border-color: transparent;
+  background: none;
+}
+
+.timeline-playhead-overlay .timeline-playhead {
+  /* Leave the same gaps between tracks as their individual markers. */
+  --gap: calc((var(--row-height) - 1px - var(--track-height)) / 2);
+  mask-image: repeating-linear-gradient(to bottom, transparent 0 var(--gap),
+    black var(--gap) calc(var(--gap) + var(--track-height)), transparent calc(var(--gap) + var(--track-height)) var(--row-height));
+}
+
 .timeline-row {
-  height: 40px;
-  min-height: 40px;
+  height: var(--row-height);
+  min-height: var(--row-height);
   padding: 0 12px;
   border-bottom: 1px solid #192530;
   transition: background .12s;
@@ -535,7 +565,7 @@
 }
 
 .timeline-row .timeline-track {
-  height: 27px;
+  height: var(--track-height);
 }
 
 .timeline-clip {
@@ -893,7 +923,7 @@
   overflow: hidden;
 }
 
-.monaco-loading {
+.python-loading {
   width: 100%;
   height: 100%;
   display: grid;

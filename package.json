@@ -6,8 +6,7 @@
     "apps/web"
   ],
   "overrides": {
-    "dompurify": "3.5.1",
-    "monaco-editor": "0.57.0"
+    "dompurify": "3.5.1"
   },
   "scripts": {
     "dev": "npm run dev --workspace @manim-studio/web",
@@ -17,9 +16,10 @@
     "test": "npm run test --workspace @manim-studio/web",
     "test:web": "npm run test --workspace @manim-studio/web",
     "test:api": "uv run --directory services/api pytest",
-    "test:api:fast": "uv run --directory services/api pytest tests/test_deploy_config.py tests/test_database.py tests/test_readiness.py tests/test_hosted_controls.py tests/test_startup_and_controls_hardening.py tests/test_ai_quota_hardening.py tests/test_storage_integrity_hardening.py tests/test_challenger_regressions.py tests/test_modernization.py tests/test_gpu_and_audio.py tests/test_ir.py tests/test_temporal.py tests/test_presentation.py tests/test_retention.py tests/test_sandbox_transport.py tests/test_telemetry.py tests/test_preview_limit.py tests/test_render_fairness.py tests/test_render_storage.py tests/test_artifact_storage.py tests/test_monitor_hosted.py tests/test_hosted_release_gate.py tests/test_visual_twin.py",
-    "test:deploy": "uv run --directory services/api pytest tests/test_deploy_config.py",
+    "test:api:fast": "uv run --directory services/api pytest tests/test_deploy_config.py tests/test_database.py tests/test_readiness.py tests/test_hosted_controls.py tests/test_startup_and_controls_hardening.py tests/test_ai_quota_hardening.py tests/test_storage_integrity_hardening.py tests/test_challenger_regressions.py tests/test_modernization.py tests/test_gpu_and_audio.py tests/test_ir.py tests/test_temporal.py tests/test_presentation.py tests/test_retention.py tests/test_sandbox_transport.py tests/test_telemetry.py tests/test_preview_limit.py tests/test_render_fairness.py tests/test_render_storage.py tests/test_artifact_storage.py tests/test_monitor_hosted.py tests/test_hosted_release_gate.py tests/test_visual_twin.py tests/test_stage_evaluation_cache.py tests/test_render_events.py tests/test_phase4_schema.py tests/test_project_summaries.py tests/test_render_history_pages.py tests/test_recovery_wakeup.py tests/test_sqlite_pool.py",
+    "test:deploy": "uv run --directory services/api pytest tests/test_deploy_config.py tests/test_web_bundle_policy.py",
     "e2e": "playwright test",
+    "e2e:phase4": "playwright test e2e/phase4-projects-history.spec.ts e2e/phase4-project-navigation.spec.ts",
     "lint": "npm run lint --workspace @manim-studio/web",
     "lint:web": "npm run lint --workspace @manim-studio/web",
     "lint:api": "uv run --project services/api ruff check services/api deploy/windows .github/scripts",
