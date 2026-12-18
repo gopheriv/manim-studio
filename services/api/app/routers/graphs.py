@@ -6,12 +6,13 @@ import json
 from collections import OrderedDict
 from threading import Lock
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import Field
 
 from .. import api_support
-from ..account_context import account_id
+from ..account_context import account_id, hosted_mode
 from ..account_quotas import admit_preview
 from ..api_support import animation_engine, parse_project_id, parse_scene_id
 from ..compiler import compile_ir
@@ -34,9 +35,11 @@ from ..remote_renderer import (
     RendererUnavailable,
     effective_default_backend,
     remote_queue,
+    renderer_role,
     require_available_renderer,
 )
 from ..rendering import PreviewRenderFailed, sandbox_required
+from ..rendering.preview_sections import section_enabled
 from ..retrieval.knowledge import knowledge_index
 from ..scene_evaluator import EvaluatedScene, PreparedEvaluation
 from ..schemas import (
@@ -47,8 +50,8 @@ from ..schemas import (
     StrictModel,
     ValidationResult,
 )
-from ..storage import commit_scene_patch, list_scene_patch_revisions
-from ..telemetry import stage
+from ..storage import commit_scene_patch, get_project, list_scene_patch_revisions
+from ..telemetry import record, stage
 from ..visual.repair import verify_candidate_manifest, verify_visual_patch
 
 router = APIRouter()
@@ -129,6 +132,28 @@ def compile_canonical_scene(ir: AnimationSceneIR) -> CompileResult:
     return compile_ir(ir)
 
 
+def _local_preview_optimizations(backend: str) -> bool:
+    return (
+        backend == "cairo" and api_support.render_manager.queue_mode == "local"
+        and not hosted_mode() and not sandbox_required() and not renderer_role()
+    )
+
+
+def _preview_section_scope(request: PreviewFrameRequest) -> tuple[str, str] | None:
+    """Only an actual saved scene can opt into a local incremental-preview namespace."""
+    if not section_enabled() or not request.project_id or not request.scene_id:
+        return None
+    try:
+        project_id = str(UUID(request.project_id))
+    except ValueError:
+        return None
+    project = get_project(project_id)
+    if project is None or not any(scene.id == request.scene_id for scene in project.scenes):
+        record("preview_section_scope", hit=False, reason="scene_not_in_scope")
+        return None
+    return project_id, request.scene_id
+
+
 @router.post("/api/graphs/preview-frame", response_model=None)
 def preview_frame(request: PreviewFrameRequest) -> Response:
     admit_preview()
@@ -148,12 +173,17 @@ def preview_frame(request: PreviewFrameRequest) -> Response:
     duration = max((event.start + event.duration for event in request.timeline), default=0.2)
     requested_time = min(request.time, duration)
     backend_options = {"renderer_backend": backend} if backend != "cairo" else {}
+    optimizations = {}
+    if _local_preview_optimizations(backend):
+        optimizations["compiled_source_hash"] = hashlib.sha256(compiled.code.encode("utf-8")).hexdigest()
+        if scope := _preview_section_scope(request):
+            optimizations["section_scope"] = scope
     try:
         with stage("native_preview"):
             image, duration_ms = api_support.render_manager.preview_frame(
                 compiled.code, requested_time, ir_digest=compiled.ir_digest, compiler=compiled.compiler_version,
                 profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
-                source_map=compiled.source_map, **backend_options,
+                source_map=compiled.source_map, **backend_options, **optimizations,
             )
     except PreviewRenderFailed as error:
         detail = [issue.model_dump(by_alias=True) for issue in error.diagnostics]
@@ -175,7 +205,7 @@ def _remote_preview_frame(request: PreviewFrameRequest, backend: str = "cairo") 
     compiled = animation_engine.compile(request.graph, request.timeline, preview_scene)
     if not compiled.valid or compiled.code is None:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
-    payload = request.model_dump(mode="json", by_alias=True)
+    payload = request.model_dump(mode="json", by_alias=True, exclude={"project_id", "scene_id"})
     if backend != "cairo":  # The renderer applies the selected backend (it rejects OpenGL inside a CPU sandbox).
         payload["rendererBackend"] = backend
     try:

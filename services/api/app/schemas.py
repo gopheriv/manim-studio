@@ -216,6 +216,8 @@ class SceneCompileRequest(GraphRequest):
 
 class PreviewFrameRequest(GraphRequest):
     time: float = Field(default=0, ge=0, le=3600)
+    project_id: str | None = Field(default=None, alias="projectId", max_length=160)
+    scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
     renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
 
 

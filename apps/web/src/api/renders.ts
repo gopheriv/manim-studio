@@ -41,6 +41,7 @@ export const rendersApi = {
     scene: SceneConfig,
     time: number,
     rendererBackend?: RenderBackend,
+    scope?: { projectId: string; sceneId: string },
   ): Promise<PreviewFrameResult> => {
     const response = await fetchChecked('/api/graphs/preview-frame', {
       method: 'POST',
@@ -51,6 +52,7 @@ export const rendersApi = {
         scene,
         time,
         ...(rendererBackend ? { rendererBackend } : {}),
+        ...scope,
       }),
     });
     return {
