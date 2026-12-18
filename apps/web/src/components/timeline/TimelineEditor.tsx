@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Clock3, Plus, X } from 'lucide-react';
 import { getTimelineView, playheadPercent, timelinePercent } from '../../timeline';
 import type { StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from '../../types';
@@ -22,6 +22,13 @@ export function TimelineEditor({ nodes, edges, events, issue, selectedNodeId, pl
   const playheadPosition = playheadPercent(playheadTime, viewStart, visibleDuration);
   const firstTick = Math.ceil(viewStart);
   const ticks = Array.from({ length: Math.floor(viewStart + visibleDuration) - firstTick + 1 }, (_, index) => firstTick + index);
+  const eventByNodeId = useMemo(() => {
+    const index = new Map<string, TimelineEvent>();
+    for (const event of events) {
+      if (!index.has(event.nodeId)) index.set(event.nodeId, event);
+    }
+    return index;
+  }, [events]);
   const owners = animationGroupOwners(nodes, edges);
   const animationNodes = nodes.filter((node) => !owners.has(node.id) && isTimelineAnimation(node.data));
   return <div className="timeline-editor">
@@ -32,7 +39,7 @@ export function TimelineEditor({ nodes, edges, events, issue, selectedNodeId, pl
     <div className="timeline-ruler"><span className="timeline-row-label">TRACK</span><div className="ruler-track">{ticks.map((tick) => <span key={tick} style={{ left: `${timelinePercent(tick, viewStart, visibleDuration)}%` }}>{tick}<i /></span>)}<i className="timeline-playhead" style={{ left: `${playheadPosition}%` }} /></div></div>
     <div className="timeline-rows">
       {animationNodes.length ? animationNodes.map((node) => {
-        const event = events.find((entry) => entry.nodeId === node.id);
+        const event = eventByNodeId.get(node.id);
         const primary = Boolean(issue && (issue.eventId ? event?.id === issue.eventId : node.id === issue.nodeId));
         const affected = primary || Boolean(event && issue?.relatedEventId === event.id);
         const describeIssue = affected ? diagnosticId : undefined;
