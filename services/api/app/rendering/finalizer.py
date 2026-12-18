@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
 
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked
 from ..models import ProjectRecord
 from ..render_identity import VideoVerification, canonical_hash, content_hash, renderer_environment
 from ..schemas import AudioClip, ProjectAsset
@@ -77,6 +78,8 @@ class RenderFinalizer:
         """Copy project-owned audio assets into ``dest_dir`` and return them with deterministic content hashes."""
         if not clips:
             return [], {}
+        if audio_processing_blocked():
+            raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
         if not project_id:
             raise AudioFinalizationError("Audio tracks require a saved project with uploaded audio assets.")
         from .. import rendering as rendering_pkg
@@ -84,6 +87,8 @@ class RenderFinalizer:
 
         with rendering_pkg.session_scope() as session:
             record = session.get(ProjectRecord, project_id)
+            if record is not None and record.owner_id is not None:
+                raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
             raw_assets = (record.document or {}).get("assets", []) if record is not None else []
         assets_by_id = {
             asset.id: asset
@@ -139,6 +144,8 @@ class RenderFinalizer:
 
         media = FinalizedMedia()
         if materialized:
+            if audio_processing_blocked():
+                raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
             if log is not None:
                 log.write(f"\nMuxing {len(materialized)} audio track(s) into output.mp4...\n")
                 log.flush()

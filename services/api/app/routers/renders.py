@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from .. import api_support
 from ..ai import ProviderUnavailable
 from ..api_support import asset_location_is_owned, parse_project_id, parse_render_id
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
@@ -18,7 +19,7 @@ from ..remote_renderer import effective_default_backend, renderer_role, require_
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
 from ..rendering.events import render_event_stream, status_response
-from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
+from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, AudioFinalizationError, ffmpeg_available
 from ..rendering.history import MAX_PAGE_SIZE, PAGE_SIZE, decode_cursor, encode_cursor
 from ..retrieval.knowledge import knowledge_index
 from ..schemas import (
@@ -79,6 +80,8 @@ def create_render(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
     export: Annotated[str | None, Header(alias="X-Manim-Studio-Export", pattern=r"^production$")] = None,
 ) -> RenderJobResponse:
+    if any(not clip.muted for clip in request.audio_tracks) and audio_processing_blocked():
+        raise HTTPException(status_code=422, detail=AUDIO_RENDER_UNAVAILABLE)
     if renderer_role():
         return _create_renderer_job(request, idempotency_key, production_export=export == "production")
     final_export = request.approved_run_id is not None
@@ -128,6 +131,8 @@ def create_render(
                                     profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
                                     scene_ir=analysis.ir, submission=submission, production_export=final_export,
                                     renderer_backend=renderer_backend, audio_tracks=serialized_audio)
+    except AudioFinalizationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:

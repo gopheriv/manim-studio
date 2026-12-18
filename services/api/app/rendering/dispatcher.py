@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select, update
 
+from ..account_quotas import release_render_slot
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
 from ..models import RenderJobRecord
 from ..render_cache import cache_lock
 from ..telemetry import stage
@@ -76,11 +78,16 @@ class RenderDispatcher:
                 metadata = record.request_data
                 if metadata.get("dispatchConfirmed"):
                     return False
+                blocked_audio = render_audio_blocked(metadata.get("audioTracks"), owner_id=record.owner_id)
                 attempts = metadata.get("dispatchAttempts", 0)
-                retry_in = _dispatch_delay(record.updated_at, attempts)
-                if retry_in > 0:
+                if not blocked_audio and (retry_in := _dispatch_delay(record.updated_at, attempts)) > 0:
                     self.manager.recovery_wakeup.retry_after(retry_in)
                     return False
+            if blocked_audio:
+                failed = self.manager._set_status(job_id, "failed", AUDIO_RENDER_UNAVAILABLE, only_queued=True)
+                if failed is not None and failed.status == "failed":
+                    release_render_slot(job_id)
+                return False
             try:
                 with stage("broker_dispatch", job_id=job_id, attempt=attempts + 1):
                     celery_app.send_task("manim_studio.render_job", args=[job_id], task_id=job_id, retry=False)
