@@ -86,14 +86,22 @@ fall back to IPv4.
 ## 1. Deploy one candidate
 
 Follow [HOSTED_BETA.md](../HOSTED_BETA.md#deploy-to-linux-staging) at the release commit: images, broker unit,
-`docker compose ... up -d --wait --no-build`, monitor, backup timer. Create accounts `a` and `b` with invites. Then record what
-is running:
+`docker compose ... up -d --wait --no-build`, monitor and backup timer. Create accounts `a` and `b` with invites.
+
+The broker runs Python from its host checkout, not from the sandbox image. Before accepting a staging candidate,
+verify that the staging service's `MANIM_STUDIO_CHECKOUT` points to the approved clean checkout (normally
+`/opt/manim-studio`), pinned to the same full SHA as the images. During an approved staging maintenance window,
+restart the broker so it loads that checkout. Confirm readiness before recording the first identity.
 
 ```bash
-# RELEASE_SHA is the approved full commit; PROJECT and STAGING_ORIGIN are the actual staging values.
+# RELEASE_SHA is the approved full commit. Use the actual staging values for PROJECT and STAGING_ORIGIN.
+# BROKER_CHECKOUT must be the path in the staging broker service's MANIM_STUDIO_CHECKOUT setting.
 test "$(git rev-parse HEAD)" = "$RELEASE_SHA" &&
-sudo python3 services/api/scripts/check_hosted_release.py identity --compose-project "$PROJECT" \
-  --commit "$RELEASE_SHA" --origin "$STAGING_ORIGIN" --out identity.json
+test "$(git -C "$BROKER_CHECKOUT" rev-parse HEAD)" = "$RELEASE_SHA" &&
+test -z "$(git -C "$BROKER_CHECKOUT" status --porcelain)" &&
+sudo systemctl restart manim-studio-broker &&
+sudo systemctl is-active manim-studio-broker &&
+curl -fsS "$STAGING_ORIGIN/api/ready"
 ```
 
 ## 2. Release sign-off through the real ingress
@@ -107,9 +115,24 @@ test "$(gh repo view "$PRIVATE_OPS_REPO" --json visibility --jq .visibility)" = 
 ```
 
 **Manual acceptance:** on the authorized host, run the staging release-gate steps in the
-[release workflow](../../.github/workflows/ci.yml) directly from the checked-out candidate. Use the same before/after
-identity and final validation, but keep every output in an operator-owned private folder and skip GitHub upload steps.
-Do not substitute a local dev environment for the intended host or ingress.
+[release workflow](../../.github/workflows/ci.yml) directly from the checked-out candidate. Keep every output in an
+operator-owned private folder and skip GitHub upload steps. Do not substitute a local dev environment for the
+intended host or ingress.
+
+In the manual path, capture both identities around the staging checks (before the separate reboot drill). Use the
+same commit, project and origin, without redeploying or restarting the broker between the captures:
+
+```bash
+# Run before the staging checks:
+sudo python3 services/api/scripts/check_hosted_release.py identity --compose-project "$PROJECT" \
+  --commit "$RELEASE_SHA" --origin "$STAGING_ORIGIN" --out "$EVIDENCE_DIR/identity-before.json"
+# Run again after the staging checks:
+sudo python3 services/api/scripts/check_hosted_release.py identity --compose-project "$PROJECT" \
+  --commit "$RELEASE_SHA" --origin "$STAGING_ORIGIN" --out "$EVIDENCE_DIR/identity-after.json"
+```
+
+Pass the two files to `report --final` as `--identity "$EVIDENCE_DIR/identity-before.json"` and
+`--identity-after "$EVIDENCE_DIR/identity-after.json"` along with the other evidence inputs in the workflow.
 
 Both paths must produce:
 - deployment identity before and after testing, tied to the candidate image revisions and the same running
