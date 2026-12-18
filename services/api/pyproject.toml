@@ -8,7 +8,7 @@ dependencies = [
     "uvicorn[standard]==0.41.0",
     "pydantic==2.13.3",
     "manim==0.21.0",
-    "av==17.0.1",
+    "av==19.1.0",
     "sympy==1.14.0",
     "SQLAlchemy==2.1.8",
     "alembic==1.20.1",
