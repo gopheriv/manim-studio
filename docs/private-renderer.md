@@ -28,7 +28,9 @@ One always-on Linux machine that you approve, signed in to **your** Tailscale ta
 
 > **No always-on Linux VM yet?** You can run an ephemeral Linux + TeX Live remote renderer on **Google Colab** (with optional Google Drive caching) over a loopback or Tailscale tunnel using [`docs/COLAB_GUIDE.md`](COLAB_GUIDE.md) and [`notebooks/01_colab_remote_renderer.ipynb`](../notebooks/01_colab_remote_renderer.ipynb). The editor accepts `http://127.0.0.1:<port>` loopback tunnels and Tailscale addresses natively.
 
-Do not use GitHub Actions or Codespaces for everyday rendering.
+Do not use GitHub Actions or Codespaces for everyday rendering. Do not register this renderer or a real staging
+host as a self-hosted runner in a public repository. Use the manual or private-operations path in
+[private staging acceptance](qa/staging-acceptance.md) for deployment verification.
 
 ## 1. Prepare the renderer machine
 

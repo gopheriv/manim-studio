@@ -8,13 +8,13 @@ ingress and certificate, its kernel's limits, a reboot, the operator's alerts an
 
 | Required gate | Keep this evidence |
 | --- | --- |
-| Exact release through private HTTPS | Release SHA, running API/web/worker and sandbox identity, green staging workflow, trusted certificate and renewal, outside-tailnet request rejected |
+| Exact release through private HTTPS | Release SHA, running API/web/worker and sandbox identity, passing final staging gate, trusted certificate and renewal, outside-tailnet request rejected |
 | Off-host recovery | Fresh snapshot ID, clean restore project, verified project and MP4 manifest/hash, passing restore-browser report, measured recovery time |
 | Reboot and alerts | Recovered readiness and post-reboot render, outage/all-clear receipts from an independent private probe, service and disk alert receipts at the approved operator destination |
 
 All three gates must pass for the candidate. Local tests, GitHub's disposable stacks and a backup-success message do
-not replace them. Record timestamps and keep evidence private; do not attach account files, restic secrets or session
-tokens. Rehearse with synthetic accounts and projects, not live creator data. If a host, origin, backup destination
+not replace them. Record timestamps, keep real staging evidence in operator-controlled private storage, and never
+upload it to public GitHub Actions. Do not attach account files, restic secrets or session tokens anywhere. Rehearse with synthetic accounts and projects, not live creator data. If a host, origin, backup destination
 or alert recipient is missing, record the blocker rather than substituting a public or production resource.
 
 ## Prerequisites (external)
@@ -25,10 +25,18 @@ or alert recipient is missing, record the blocker rather than substituting a pub
 - An off-host restic repository (for example an S3 bucket with a bucket-scoped key) and its password, stored off the
   VM as well.
 - An operator contact and a support contact, filled into `docs/pilot/PILOT_GUIDE.md` and `PRIVACY_NOTICE.md`.
-- A GitHub self-hosted runner on the VM with Docker access and passwordless sudo, labelled for example
-  `["self-hosted", "linux", "manim-staging"]`. The repository needs the variables `MANIM_STUDIO_STAGING_RUNNER`,
-  `MANIM_STUDIO_STAGING_URL`, `MANIM_STUDIO_STAGING_AI=disabled` and `MANIM_STUDIO_STAGING_PROJECT`, plus the
-  `hosted-staging` secret `MANIM_STUDIO_STAGING_ACCOUNTS` (accounts `a` and `b` with separate passwords).
+- Choose either **manual acceptance on the authorized host** or an **approved private operations repository** with an
+  access-controlled staging environment and a dedicated self-hosted runner. Never register a staging/production
+  runner on the public upstream repository. Public CI uses synthetic fixtures only and has no access to real staging
+  credentials, disks, certificates or evidence.
+
+For the private automation path only, mirror the exact authorized release commit and workflow to the private
+operations repository. Restrict runner use and environment secrets to trusted maintainers and protected refs; do
+not run fork PRs or other untrusted code on the runner. Configure runner Docker access and the required passwordless
+sudo on the dedicated staging VM, an approved runner label in `MANIM_STUDIO_STAGING_RUNNER`, then
+`MANIM_STUDIO_STAGING_URL`, `MANIM_STUDIO_STAGING_PROJECT` and `MANIM_STUDIO_STAGING_AI=disabled`. Store the two
+accounts in the private `hosted-staging` environment secret `MANIM_STUDIO_STAGING_ACCOUNTS` only. The manual path
+does not need a GitHub runner or repository secrets.
 
 ## Private HTTPS through Tailscale
 
@@ -90,9 +98,20 @@ sudo python3 services/api/scripts/check_hosted_release.py identity --compose-pro
 
 ## 2. Release sign-off through the real ingress
 
-Dispatch `gh workflow run ci.yml --ref "$RELEASE_REF" -f hosted=staging` from an approved branch or tag that
-resolves to `$RELEASE_SHA`. The staging job runs on the VM and produces
-the full evidence:
+**Private automation only:** after checking the approved private ref resolves to `$RELEASE_SHA`, dispatch
+explicitly to the authorized private operations repository, never to the default public upstream:
+
+```bash
+test "$(gh repo view "$PRIVATE_OPS_REPO" --json visibility --jq .visibility)" = PRIVATE &&
+  gh workflow run ci.yml --repo "$PRIVATE_OPS_REPO" --ref "$RELEASE_REF" -f hosted=staging
+```
+
+**Manual acceptance:** on the authorized host, run the staging release-gate steps in the
+[release workflow](../../.github/workflows/ci.yml) directly from the checked-out candidate. Use the same before/after
+identity and final validation, but keep every output in an operator-owned private folder and skip GitHub upload steps.
+Do not substitute a local dev environment for the intended host or ingress.
+
+Both paths must produce:
 - deployment identity before and after testing, tied to the candidate image revisions and the same running
   API, web, worker and sandbox broker;
 - the two-account and account-lifecycle browser suites through the real ingress;
@@ -101,7 +120,8 @@ the full evidence:
 - quota and recovery checks with a throwaway account;
 - the latest backup status.
 It signs off with `report --final`, which fails on any missing, skipped or failed check, a gap, a stale backup, or
-evidence from another commit or image. The evidence artifact uploads only after its credential scan passes.
+evidence from another commit or image. Scan all retained evidence for credentials. Any workflow artifact upload
+is only to the approved private operations repository after the scan; the manual path has no GitHub upload.
 
 ## 3. Reboot
 
