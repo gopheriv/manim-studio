@@ -29,6 +29,7 @@ from ..schemas import AudioClip, ValidationIssue
 from ..telemetry import elapsed_ms, stage
 from ..telemetry import record as record_telemetry
 from ..visual.contract import VisualReport
+from ..warm_native import WarmJob
 from .diagnostics import SANDBOX_BUSY, _record_sandbox_memory, _runtime_diagnostics, sandbox_required
 from .finalizer import AUDIO_INPUTS_DIR, audio_clips_from_metadata
 from .models import (
@@ -41,6 +42,7 @@ from .models import (
     _candidate_budget_issue,
     _candidate_budget_remaining,
 )
+from .warm_pool import warm_job_key
 
 if TYPE_CHECKING:
     from .manager import RenderManager
@@ -70,9 +72,11 @@ class RenderExecutionRunner:
         with rendering_pkg.session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
             metadata = dict(record.request_data or {}) if record else {}
+            # The caller's ContextVar alone does not preserve ownership through crash recovery.
+            metadata["_persistedOwner"] = record is None or record.owner_id is not None
         stored_req_id = metadata.get("requestId")
         req_id = current_request_id() or (stored_req_id if isinstance(stored_req_id, str) and stored_req_id else None)
-        with bind_request_id(req_id):
+        with bind_request_id(req_id), self.manager._warm_pool.foreground():
             self._run_attempt(job_id, quality, active, job, metadata, job_dir, log_path)
 
     def _run_attempt(
@@ -156,17 +160,24 @@ class RenderExecutionRunner:
                     return
                 supervisor = _APP_DIR / "render_supervisor.py"
                 native_started = time.monotonic()
-                process = rendering_pkg.subprocess.Popen(
-                    [sys.executable, str(supervisor), str(job_dir), _NATIVE_LOCK, *command],
-                    cwd=job_dir,
-                    env=env,
-                    stdin=subprocess.PIPE,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    creationflags=creationflags,
-                    start_new_session=os.name != "nt",
+                warm_key = warm_job_key(
+                    self.manager.queue_mode, identity, metadata.get("compiledSourceHash"), job_dir,
+                    owned=bool(metadata.get("_persistedOwner", True) or metadata.get("executionTarget") != "local"),
                 )
+                warm_job = WarmJob.for_command(job_dir, media_dir, command, identity.source_hash, "render") if warm_key else None
+                process = self.manager._warm_pool.take(warm_key, warm_job, kind="render")
+                if process is None:
+                    process = rendering_pkg.subprocess.Popen(
+                        [sys.executable, str(supervisor), str(job_dir), _NATIVE_LOCK, *command],
+                        cwd=job_dir,
+                        env=env,
+                        stdin=subprocess.PIPE,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        creationflags=creationflags,
+                        start_new_session=os.name != "nt",
+                    )
                 with self.manager.lock:
                     active.process = process
                 encoding_marker = media_dir / "encoding.started"
@@ -201,6 +212,8 @@ class RenderExecutionRunner:
                 if return_code != 0:
                     diagnostics = _runtime_diagnostics(job_dir, log_path)
                     raise RuntimeError(f"ManimCE exited with code {return_code}.")
+                if warm_job is not None:
+                    self.manager._warm_pool.prime(warm_key, env)
                 final_job = self.manager._set_status(job_id, "running", "Checking the MP4 and assessing frames.", stage="verifying")
                 if final_job is None or final_job.status != "running":
                     return

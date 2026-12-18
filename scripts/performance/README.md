@@ -27,3 +27,40 @@ Useful iteration loop: run the baseline comparison, profile one hotspot, make a 
 2. **After editing**, pass that directory as the sole argument to the same command. The runner builds the new candidate and alternates five trials per variant in the same browser. Alternatively, use `--compare-only <baseline-dir> <candidate-dir>` to compare two already captured builds.
 3. Both sides wait for startup autosave to settle. Per trial, ten real display frames warm up the transport, followed by 40 measured frames. React Profiler actualDuration is the sum of React render work, **not** paint, total frame time, hardware FPS or Manim export time. The report separates work per display frame and per visible timeline update, plus component invocation counts and actual playhead vs wall-clock progress.
 4. On paired runs the command exits nonzero if the median render work per display frame does not improve by **2×** from the pre-Phase-2 baseline, static panels render on time-only updates, or live playback drifts outside the clock tolerance. The build IDs and complete five-trial samples are saved in the candidate directory's `result.json`.
+
+## Repeat native renders (Phase 5)
+
+Run the same script and Python environment against two trusted local checkouts. No backend service is
+needed: the script starts the actual FastAPI app against a fresh disposable SQLite database and drives
+the same native preview and render endpoints as the editor. It refuses configured external databases,
+remote renderers and hosted/sandbox setups. These measurements are **local Cairo** results, not hosted
+service, GPU, browser paint, editing or browser network timings.
+
+From the repository root, with the API's development dependencies, Manim, FFmpeg and ffprobe on PATH:
+
+```sh
+python services/api/scripts/benchmark_repeat_render.py --repo /path/to/clean-baseline --output before.json
+python services/api/scripts/benchmark_repeat_render.py --repo . --output after.json --compare before.json
+```
+
+The bundled "Stagger two reveals" example has a 2 s animation followed by a still hold. For each of four
+requests the 320 × 180, 12 fps settings and animation stay fixed; the final hold is .50, .75, 1.00 or 1.25 s.
+Each API path must see four different IR digests. Edit 0 is the first request for that path; the reported
+speedup uses the median of edits 1–3, which are whole-artifact misses. The timer covers POST through PNG
+delivery for preview, and POST through observation of completed status (polled every 50 ms) for export.
+File download, checks and independent FFmpeg RGB decoding happen outside the timer; the harness adds no
+simulated think time unless explicitly requested. All decoded frame pixels **and timestamps** are checked
+against the baseline, not just frame count or one screenshot. The PNG shown on the canvas is separately
+checked. Each manifest must match the downloaded MP4 SHA-256 and show successful independent production
+verification. The harness never equates an MP4 byte difference between versions with a visual change.
+
+Use `--mode preview` or `--mode render` in separate fresh runs to isolate a path. For warm-standby
+tests, set `MANIM_STUDIO_WARM_RENDERER=1`; distinguish immediate repeats from `--wait-ready`,
+which times a user deliberately waiting for standby **separately**. The report includes both values; do
+not claim that waiting time disappeared. For native preview section tests, use `--saved-preview` on
+both sides and set `MANIM_STUDIO_PREVIEW_SECTIONS=1` on the candidate, `0` on the control. This uses one locally owned saved
+project and scene per disposable run. PR31's preview endpoint does not accept saved context; for this
+one ablation use the same candidate with the feature disabled as control. Keep the independent worker option
+the same in both runs. Inspect recorded events for actual cache hits or worker use rather than assuming a
+feature was exercised. Use `--min-speedup 2` only on the target workload you intend to gate; failure
+to meet a threshold is distinct from a parity failure.

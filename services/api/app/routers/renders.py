@@ -1,6 +1,7 @@
 """Render jobs, artifacts, manifests and post-render review."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from typing import Annotated, Literal
 
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
+from ..account_context import hosted_mode
 from ..ai import ProviderUnavailable
 from ..api_support import asset_location_is_owned, parse_project_id, parse_render_id
 from ..compiler import compile_analysis
@@ -17,6 +19,7 @@ from ..proposal_runs import read_proposal_run
 from ..remote_renderer import effective_default_backend, renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering.diagnostics import sandbox_required
 from ..rendering.events import render_event_stream, status_response
 from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
 from ..rendering.history import MAX_PAGE_SIZE, PAGE_SIZE, decode_cursor, encode_cursor
@@ -121,13 +124,17 @@ def create_render(
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
         renderer_backend = request.renderer_backend or effective_default_backend()
         serialized_audio = [clip.model_dump(mode="json", by_alias=True) for clip in request.audio_tracks] or None
+        warm_options = {}
+        if (renderer_backend == "cairo" and api_support.render_manager.queue_mode == "local"
+                and not hosted_mode() and not sandbox_required()):
+            warm_options["compiled_source_hash"] = hashlib.sha256(compiled.code.encode("utf-8")).hexdigest()
         job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,
                                     request.scene_id, request.revision, request.scene_name,
                                     source_map=compiled.source_map, ir_digest=compiled.ir_digest,
                                     compiler=compiled.compiler_version,
                                     profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
                                     scene_ir=analysis.ir, submission=submission, production_export=final_export,
-                                    renderer_backend=renderer_backend, audio_tracks=serialized_audio)
+                                    renderer_backend=renderer_backend, audio_tracks=serialized_audio, **warm_options)
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:
