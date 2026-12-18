@@ -104,12 +104,20 @@ class FakeDocker:
         self.changes = []
         self.on_stop = None
         self.on_start = None
+        self.health_checks = 0
+        self.on_health = lambda: "healthy"
 
     def run(self, docker, command, *arguments, timeout=600):
         assert docker == "docker" and timeout > 0
         if command == "ps":
             assert arguments == ("--no-trunc", "--format", "{{.Names}}\t{{.ID}}")
             return "\n".join(f"{name}\t{key}" for key, name in self.names.items() if key in self.running)
+        if command == "inspect":
+            assert arguments == ("--type", "container", "--format",
+                                 "{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}", "api-id")
+            assert "api-id" in self.running and "web-id" not in self.running
+            self.health_checks += 1
+            return self.on_health()
         self.changes.append((command, *arguments))
         assert arguments and all(self.names[key].startswith("test-") for key in arguments)
         if command == "stop":
@@ -254,8 +262,8 @@ def test_changed_writer_during_drain_aborts_without_touching_replacement(fake_ma
     monkeypatch.setattr(module, "psql", api_rollout)
     with pytest.raises(RuntimeError, match="writers changed"):
         module.backup_command(args, {})
-    assert docker.changes == [("stop", "web-id"), ("start", "web-id")]
-    assert docker.running == {"web-id", "replacement-id", "worker-id", "other-id"} and not stores
+    assert docker.changes == [("stop", "web-id")]
+    assert docker.running == {"replacement-id", "worker-id", "other-id"} and not stores
 
 
 def test_failed_archive_cleans_plaintext_and_restores_the_previous_state(fake_maintenance, monkeypatch):
@@ -271,3 +279,73 @@ def test_failed_archive_cleans_plaintext_and_restores_the_previous_state(fake_ma
         module.backup_command(args, {})
     assert docker.changes == [("stop", "web-id"), ("stop", "api-id"), ("start", "api-id"), ("start", "web-id")]
     assert docker.running == {"web-id", "api-id", "other-id"} and not stores
+
+
+
+
+@pytest.mark.parametrize("gone", ["api-id", "worker-id"])
+def test_a_writer_disappearing_during_drain_is_never_restarted_or_hidden(fake_maintenance, monkeypatch, gone):
+    module, args, docker, stores = fake_maintenance
+
+    def disappears(*_):
+        docker.running.remove(gone)
+        return "0"
+
+    monkeypatch.setattr(module, "psql", disappears)
+    with pytest.raises(RuntimeError, match="writers changed"):
+        module.backup_command(args, {})
+    assert docker.changes == [("stop", "web-id")]
+    assert gone not in docker.running and docker.health_checks == 0 and not stores
+    status = json.loads(args.status_file.read_text())
+    assert "original Compose backend" in status["lastError"]
+
+
+def test_ingress_stays_closed_until_compose_says_the_restarted_api_is_ready(fake_maintenance, monkeypatch):
+    from types import SimpleNamespace
+
+    module, args, docker, stores = fake_maintenance
+    observed = iter(["starting", "unhealthy", "healthy"])
+    docker.on_health = lambda: next(observed)
+    delays = []
+    monkeypatch.setattr(module, "time", SimpleNamespace(strftime=module.time.strftime, gmtime=module.time.gmtime,
+                                                       monotonic=lambda: 0, sleep=delays.append))
+    module.backup_command(args, {})
+    assert docker.health_checks == 3 and delays == [2, 2]
+    assert docker.changes[-2:] == [("start", "api-id", "worker-id"), ("start", "web-id")]
+    assert stores == ["stored"]
+
+
+@pytest.mark.parametrize(("health", "detail"), [("unhealthy", "did not become healthy"),
+                                                 ("missing", "healthcheck is unavailable")])
+def test_unready_api_blocks_ingress_even_when_docker_lists_it_running(fake_maintenance, monkeypatch, health, detail):
+    module, args, docker, stores = fake_maintenance
+    docker.on_health = lambda: health
+    monkeypatch.setattr(module, "API_READINESS_TIMEOUT", 0)
+    with pytest.raises(RuntimeError, match=detail):
+        module.backup_command(args, {})
+    assert docker.changes == [("stop", "web-id"), ("stop", "api-id", "worker-id"), ("start", "api-id", "worker-id")]
+    assert docker.running == {"api-id", "worker-id", "other-id"} and docker.health_checks == 2 and not stores
+    assert detail in json.loads(args.status_file.read_text())["lastError"]
+
+
+def test_healthcheck_success_is_not_enough_if_the_worker_disappears(fake_maintenance):
+    module, args, docker, stores = fake_maintenance
+
+    def loses_worker():
+        docker.running.remove("worker-id")
+        return "healthy"
+
+    docker.on_health = loses_worker
+    with pytest.raises(RuntimeError, match="original Compose backend"):
+        module.backup_command(args, {})
+    assert docker.changes == [("stop", "web-id"), ("stop", "api-id", "worker-id"), ("start", "api-id", "worker-id")]
+    assert docker.running == {"api-id", "other-id"} and docker.health_checks == 1 and not stores
+
+
+def test_preexisting_stopped_api_is_not_started_as_a_side_effect(fake_maintenance):
+    module, args, docker, stores = fake_maintenance
+    docker.running.remove("api-id")
+    with pytest.raises(RuntimeError, match="API was not running before backup"):
+        module.backup_command(args, {})
+    assert docker.changes == [("stop", "web-id"), ("stop", "worker-id"), ("start", "worker-id")]
+    assert docker.running == {"worker-id", "other-id"} and docker.health_checks == 0 and not stores

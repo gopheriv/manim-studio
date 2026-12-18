@@ -41,6 +41,7 @@ WRITERS = ("web", "api", "render-worker")
 RETENTION = ("--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6")
 BACKUP_FILES = ("postgres.dump", "artifacts.tar", "artifacts.sha256.json")
 TAG = "manim-studio"
+API_READINESS_TIMEOUT = 60
 
 
 def now() -> str:
@@ -78,7 +79,7 @@ def inventory(project: str, image: str) -> dict[str, str]:
 
 def running_writer_ids(project: str) -> dict[str, str]:
     names = {f"{project}-{service}-1" for service in WRITERS}
-    rows = run("docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.ID}}").splitlines()
+    rows = run("docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.ID}}", timeout=10).splitlines()
     return {name: container_id for row in rows for name, _, container_id in [row.partition("\t")]
             if name in names and container_id}
 
@@ -271,6 +272,8 @@ class BackupMaintenance:
     def __init__(self, project: str) -> None:
         self.project = project
         self.web = f"{project}-web-1"
+        self.api = f"{project}-api-1"
+        self.original_backend: dict[str, str] = {}
         self.pending: dict[str, str] = {}
 
     def stop(self, targets: dict[str, str], *, timeout: int) -> None:
@@ -283,6 +286,7 @@ class BackupMaintenance:
     def quiesce(self, drain_seconds: int) -> None:
         """Close ingress, drain renders, then stop API and worker writes."""
         before = running_writer_ids(self.project)
+        self.original_backend = {name: container_id for name, container_id in before.items() if name != self.web}
         if self.web in before:
             self.stop({self.web: before[self.web]}, timeout=120)
         deadline = time.monotonic() + drain_seconds
@@ -291,13 +295,42 @@ class BackupMaintenance:
                 raise RuntimeError(f"{active} renders were still queued or running after {drain_seconds} s; backup skipped.")
             time.sleep(5)
         current = running_writer_ids(self.project)
-        if self.web in current or any(before.get(name) != container_id for name, container_id in current.items()):
+        if current != self.original_backend:
             raise RuntimeError("The Compose writers changed during the backup drain; backup skipped.")
         self.stop(current, timeout=300)
 
     def _retain_stopped(self) -> None:
-        running = set(running_writer_ids(self.project).values())
-        self.pending = {name: container_id for name, container_id in self.pending.items() if container_id not in running}
+        running = running_writer_ids(self.project)
+        if any(name in running and running[name] != container_id for name, container_id in self.pending.items()):
+            raise RuntimeError("A backup-stopped container was replaced during maintenance.")
+        self.pending = {name: container_id for name, container_id in self.pending.items()
+                        if running.get(name) != container_id}
+
+    def _check_backend(self) -> None:
+        current = {name: container_id for name, container_id in running_writer_ids(self.project).items() if name != self.web}
+        if current != self.original_backend:
+            raise RuntimeError("Cannot reopen ingress: the original Compose backend is not running.")
+
+    def _wait_for_api(self) -> None:
+        api = self.original_backend.get(self.api)
+        if api is None:
+            raise RuntimeError("Cannot reopen ingress: the API was not running before backup.")
+        deadline = time.monotonic() + API_READINESS_TIMEOUT
+        while True:
+            self._check_backend()
+            # Use Compose's local /api/ready healthcheck, not a public-URL probe. Never
+            # interpret an absent healthcheck, a replaced container, or mere "running" as ready.
+            health = run("docker", "inspect", "--type", "container", "--format",
+                         "{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}", api, timeout=10)
+            if health == "healthy":
+                self._check_backend()
+                return
+            if health not in {"starting", "unhealthy"}:
+                raise RuntimeError("Cannot reopen ingress: the API's Compose healthcheck is unavailable.")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(f"Cannot reopen ingress: the API did not become healthy in {API_READINESS_TIMEOUT}s.")
+            time.sleep(min(2, remaining))
 
     def resume(self) -> None:
         if not self.pending:
@@ -313,6 +346,7 @@ class BackupMaintenance:
             if any(name != self.web for name in self.pending):
                 raise RuntimeError("A backup-stopped backend container did not stay running.")
         if self.web in self.pending:
+            self._wait_for_api()
             run("docker", "start", self.pending[self.web], timeout=300)
             self._retain_stopped()
             if self.web in self.pending:
