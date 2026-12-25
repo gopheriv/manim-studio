@@ -50,7 +50,8 @@ class WarmJob:
                 and self.quality in ("-ql", "-qh") and self.capture in ("plain", "export", "sections")
                 and type(self.labels) is bool and type(self.disable_cache) is bool):
             raise ValueError("Invalid native worker job.")
-        if self.labels and (self.capture != "export" or not self.disable_cache):
+        # With the animation cache on, the capture replays the labels of an animation it does not draw again.
+        if self.labels and self.capture != "export":
             raise ValueError("Invalid native label capture job.")
         if self.capture == "sections" and (self.quality != "-ql" or not self.disable_cache):
             raise ValueError("Sections are only available for preview.")

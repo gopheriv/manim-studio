@@ -28,6 +28,9 @@ def test_only_known_native_commands_are_reconstructed(tmp_path):
     capture = [sys.executable, str(APP / "native_label_capture.py"), str(media / "encoding.started"),
                str(media / "label-plan.json"), *command[3:-2], "--disable_caching", *command[-2:]]
     assert WarmJob.for_command(tmp_path, media, capture, sha, "render")
+    keeping = [part for part in capture if part != "--disable_caching"]  # Unchanged animations are used again.
+    kept = WarmJob.for_command(tmp_path, media, keeping, sha, "render")
+    assert kept and kept.labels and kept.command(tmp_path / "scene.py") == keeping
     assert not WarmJob.for_command(tmp_path, media, capture, sha, "preview")
     with pytest.raises(ValueError):
         WarmJob.decode(b"{}")
