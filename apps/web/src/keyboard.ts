@@ -8,7 +8,8 @@ export function getEditorShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' |
   if (event.key === 'Enter') return 'compile';
 
   const target = event.target as (EventTarget & { closest?: (selector: string) => unknown }) | null;
-  if (target?.closest?.('input, textarea, [contenteditable="true"]')) return null;
+  // A slider or a checkbox has no text of its own to undo or copy, and keeps the focus after a drag.
+  if (target?.closest?.('input:not([type=range]):not([type=checkbox]), textarea, [contenteditable="true"]')) return null;
   if (key === 'z' && event.shiftKey) return 'redo';
   if (key === 'z') return 'undo';
   if (key === 'y') return 'redo';

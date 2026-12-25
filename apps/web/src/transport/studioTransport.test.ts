@@ -425,25 +425,32 @@ describe('StudioTransport', () => {
     let now = 1000;
     let wake: () => void = () => {};
     const start = vi.fn();
-    const fakeContext = {
-      state: 'suspended', currentTime: 0, destination: {},
+    const card = { state: 'suspended', currentTime: 0 };
+    const fakeContext = Object.assign(card, {
+      destination: {},
       resume: () => new Promise<void>((resolve) => { wake = resolve; }),
       close: vi.fn().mockResolvedValue(undefined),
       decodeAudioData: vi.fn().mockResolvedValue({ duration: 10 } as AudioBuffer),
       createBufferSource: () => ({ playbackRate: { value: 1 }, connect: vi.fn().mockReturnThis(), start, stop: vi.fn(), disconnect: vi.fn() }),
       createGain: () => ({ gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() }, connect: vi.fn().mockReturnThis() }),
-    } as unknown as AudioContext;
+    }) as unknown as AudioContext;
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) }));
     try {
-      const player = new WebAudioClipPlayer((id) => `/api/assets/${id}`, () => fakeContext, () => now);
+      const player = new WebAudioClipPlayer((id) => `/api/assets/${id}`, () => { now += 100; return fakeContext; }, () => now);
       player.start([makeClip()], 2, 1, null);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(start).not.toHaveBeenCalled();
-      now += 250;
       wake();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // It says that it runs, but its clock does not yet. After one tick it pauses again.
+      now += 100;
+      card.currentTime = 0.01;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(start).not.toHaveBeenCalled();
+      now += 50;
+      card.currentTime = 0.06;
       // The clip starts at 1 s with 0.5 s cut off, and the playhead has moved from 2 s to 2.25 s.
-      expect(start).toHaveBeenCalledWith(0, 1.75, 1.75);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledWith(0.06, 1.75, 1.75));
       player.dispose();
     } finally {
       vi.unstubAllGlobals();

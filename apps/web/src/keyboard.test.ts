@@ -37,6 +37,14 @@ describe('editor keyboard shortcuts', () => {
     expect(shortcut('Enter', { metaKey: true })).toBe('compile');
   });
 
+  it('undoes and redoes while a slider or a checkbox has the focus', () => {
+    for (const kind of ['range', 'checkbox']) {
+      const field = { closest: (selector: string) => selector.includes(`input:not([type=range]):not([type=checkbox])`) ? null : { kind } } as unknown as EventTarget;
+      expect(shortcut('z', { ctrlKey: true }, field)).toBe('undo');
+      expect(shortcut('y', { ctrlKey: true }, field)).toBe('redo');
+    }
+  });
+
   it('leaves text editing shortcuts to the focused field', () => {
     const input = { closest: () => ({}) } as unknown as EventTarget;
     expect(shortcut('z', { ctrlKey: true }, input)).toBeNull();

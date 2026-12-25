@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
+import { expect, test, type ConsoleMessage } from '@playwright/test';
 import type { ProjectDocument } from '../apps/web/src/types';
 import { choose, menuButton, openProject } from './catalog-helpers';
 
@@ -94,7 +94,9 @@ test('keeps every header control clickable with long project and scene names', a
 test('keeps typing, focus, panel sizes and undo intact with the keyboard alone', async ({ page, request }) => {
   const problems: string[] = [];
   page.on('pageerror', (error) => problems.push(error.message));
-  page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) problems.push(message.text()); });
+  // A half-typed formula may reach the stage when typing is slow. The server refuses it, which is right.
+  const unfinished = (message: ConsoleMessage) => /\/api\/graphs\/evaluate/.test(message.location().url) && message.text().includes('422');
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !unfinished(message)) problems.push(message.text()); });
   const examples = await (await request.get('/api/examples')).json() as ProjectDocument[];
   const parabola = examples.find((example) => example.name === 'Algebra · Shift a parabola')!;
   const id = randomUUID();

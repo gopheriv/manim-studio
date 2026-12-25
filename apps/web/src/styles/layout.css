@@ -70,7 +70,7 @@
 }
 .desk:has(.split:active) { transition: none; }
 .panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
-.centre { display: grid; grid-template-rows: minmax(0, 1fr) auto clamp(120px, var(--dock), max(150px, min(100vh - 394px, 46vh))); gap: 1px; min-width: 0; min-height: 0; transition: grid-template-rows .24s ease-out; }
+.centre { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto clamp(120px, var(--dock), max(150px, min(100vh - 394px, 46vh))); gap: 1px; min-width: 0; min-height: 0; transition: grid-template-rows .24s ease-out; }
 .upper { display: grid; column-gap: 1px; min-height: 0; transition: grid-template-columns .28s ease-out; }
 .m-stage .upper { grid-template-columns: minmax(0, 1fr) 0px; }
 .m-split .upper { grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); }

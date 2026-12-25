@@ -25,6 +25,11 @@ async function watch(page: Page) {
       void response.clone().arrayBuffer().then((data) => { entry.done = performance.now(); entry.received = data.byteLength; }, () => { entry.aborted = true; });
       return response;
     };
+    // Chrome may draw on the graphics card or on the processor, which smooth edges differently. Pictures are compared here.
+    const context = HTMLCanvasElement.prototype.getContext as (this: HTMLCanvasElement, kind: string, options?: object) => RenderingContext | null;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, options?: object) {
+      return context.call(this, kind, kind === '2d' ? { ...options, willReadFrequently: true } : options);
+    } as typeof HTMLCanvasElement.prototype.getContext;
     // The stage sets the transform once at the start of each picture.
     const transform = CanvasRenderingContext2D.prototype.setTransform;
     CanvasRenderingContext2D.prototype.setTransform = function (this: CanvasRenderingContext2D, ...values: unknown[]) {
@@ -133,7 +138,9 @@ for (const [blocks, limit] of [[30, 1000], [100, 1500]] as const) {
     // Only one request is on its way at a time, so a slow server is not sent a queue of old values.
     expect(evaluations.length).toBeLessThanOrEqual(steps.length + 1);
 
-    // One drag is one step back, to exactly the picture from before, and one step forward again.
+    // One drag is one step back, to exactly the picture from before, and one step forward again,
+    // also while a slider still has the focus.
+    await at.focus();
     await page.keyboard.press('Control+z');
     await expect(slider).toHaveValue('0.3');
     await expect.poll(() => picture(page)).toBe(before);

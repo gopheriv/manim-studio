@@ -502,6 +502,30 @@ export class StudioTransport {
 
 type AudioContextLike = AudioContext;
 
+const WAKE_CHECK_MS = 5;
+const WAKE_LIMIT_MS = 3000;
+const STEADY_MS = 40;
+const STEADY_SLACK_MS = 15;
+
+/**
+ * Waits until the clock of the sound card keeps pace with the playhead's clock. The browser says "running" up to a
+ * quarter of a second before that, and the first ticks can be followed by another pause.
+ */
+async function wakeUp(context: AudioContextLike, now: () => number): Promise<void> {
+  if (context.state !== 'suspended' && context.currentTime > 0) return;
+  await context.resume().catch(() => undefined);
+  let since = now();
+  let from = context.currentTime;
+  for (let waited = 0; waited < WAKE_LIMIT_MS; waited += WAKE_CHECK_MS) {
+    await new Promise((resolve) => setTimeout(resolve, WAKE_CHECK_MS));
+    const passed = now() - since;
+    if (passed < STEADY_MS) continue;
+    if ((context.currentTime - from) * 1000 >= passed - STEADY_SLACK_MS) return;
+    since = now();
+    from = context.currentTime;
+  }
+}
+
 /**
  * Web Audio playback of project audio clips. Buffers are fetched once per asset; each `start` schedules every audible
  * clip from the transport time with its trim, volume and fades, at the playback rate.
@@ -510,6 +534,7 @@ export class WebAudioClipPlayer implements TransportAudio {
   private context: AudioContextLike | null = null;
   private readonly buffers = new Map<string, Promise<AudioBuffer | null>>();
   private sources: AudioScheduledSourceNode[] = [];
+  private awake: Promise<void> | null = null;
   private generation = 0;
   private resolveUrl: ((assetId: string) => string | null) | null;
   private readonly createContext: () => AudioContextLike | null;
@@ -554,16 +579,18 @@ export class WebAudioClipPlayer implements TransportAudio {
   }
 
   start(clips: ReadonlyArray<AudioClip>, time: number, rate: number, until: number | null): void {
+    // Opening the sound card below can take a tenth of a second, and the playhead does not wait for it.
+    const startedAt = this.now();
     this.stop();
     const audible = clips.filter((clip) => clipPlayback(clip, time, until) !== null);
     if (!audible.length) return;
     this.context ??= this.createContext();
     const context = this.context;
     if (!context) return;
-    // The sound card needs a moment to wake up. Its clock stands still until then, so the playhead's clock counts here.
-    const awake = context.state === 'suspended' ? context.resume().catch(() => undefined) : Promise.resolve();
+    // The sound card's clock stands still until it is awake, so the playhead's clock counts here.
+    this.awake ??= wakeUp(context, this.now);
+    const awake = this.awake;
     const generation = this.generation;
-    const startedAt = this.now();
     for (const clip of audible) {
       void Promise.all([this.load(context, clip.assetId), awake]).then(([buffer]) => {
         if (!buffer || generation !== this.generation) return;
@@ -611,6 +638,7 @@ export class WebAudioClipPlayer implements TransportAudio {
     this.stop();
     const context = this.context;
     this.context = null;
+    this.awake = null;
     if (context && context.state !== 'closed') void context.close().catch(() => undefined);
   }
 }

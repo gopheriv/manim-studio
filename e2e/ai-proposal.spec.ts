@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ProjectDocument } from '../apps/web/src/types';
 import { choose, menuButton, node, openAsk, openExample } from './catalog-helpers';
-import { apiPython } from './python';
+import { runPython } from './python';
 
 // Substitute the model output while retaining the application's patch builder.
 // The browser still calls the real preview and apply endpoints.
@@ -137,10 +136,7 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
     await route.fulfill({ response, json: { ...await response.json(), llmConfigured: true } });
   });
   await page.route('**/api/ai/proposals', async (route) => {
-    const result = execFileSync(apiPython, ['-c', repairFixture], {
-      cwd: resolve('services/api'), input: route.request().postData() ?? '{}', encoding: 'utf8',
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    });
+    const result = await runPython(repairFixture, route.request().postData() ?? '{}');
     // The fixture writes its JSON after any diagnostics from the Python toolchain.
     await route.fulfill({ json: JSON.parse(result.trimEnd().split(/\r?\n/).at(-1)!) });
   });
@@ -165,9 +161,16 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
   await expression.press('Tab');
   await choose(page, 'File', 'Compile Python');
   await page.getByRole('button', { name: 'Repair with AI' }).click();
+  // The Ask panel is wider than the blocks. A long message is cut or wrapped then, and does not push the workspace over the properties.
+  await expect(page.getByRole('region', { name: 'AI proposal review' }).or(page.getByRole('button', { name: 'Cancel proposal' })).first()).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => {
+    const right = Math.max(...[...document.querySelectorAll('.centre, .centre > *, .dock-empty *')].map((part) => part.getBoundingClientRect().right));
+    return Math.round(right - document.querySelector('.properties-panel')!.getBoundingClientRect().left);
+  })).toBeLessThanOrEqual(0);
 
   const review = page.getByRole('region', { name: 'AI proposal review' });
-  await expect(review.getByRole('list', { name: 'Proposed edits' }).getByRole('listitem')).toHaveCount(1);
+  await expect(review.getByRole('list', { name: 'Proposed edits' }).getByRole('listitem')).toHaveCount(1, { timeout: 60_000 }); // Python has to start.
   await expect(review.getByText(/Set parameters on parabola/)).toBeVisible();
   await review.getByRole('button', { name: 'View proposed graph' }).click();
   const graphDialog = page.getByRole('dialog', { name: 'Proposed graph' });
@@ -193,9 +196,7 @@ test('reviews AI proposals before changing the canvas and rejects stale edits', 
     await route.fulfill({ response, json: { ...await response.json(), llmConfigured: true } });
   });
   await page.route('**/api/ai/proposals', async (route) => {
-    const result = execFileSync(apiPython, ['-c', proposalFixture], {
-      cwd: resolve('services/api'), input: route.request().postData() ?? '{}', encoding: 'utf8',
-    });
+    const result = await runPython(proposalFixture, route.request().postData() ?? '{}');
     await route.fulfill({ json: JSON.parse(result) });
   });
 

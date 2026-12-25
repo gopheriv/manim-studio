@@ -63,7 +63,7 @@ test('scrubs approximate geometry without rendering and falls back for native ef
   await expect(page.locator('.react-flow__edge')).toHaveCount(1);
   await page.getByLabel('Timeline playhead').fill('0.9');
   await expect(page.getByText('Manim preview required', { exact: true })).toBeVisible();
-  await expect(page.getByText('Move 3D Camera needs a Manim frame.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Paragraph needs a Manim frame.', { exact: true })).toBeVisible();
   await expect(page.getByText('Use Preview frame to render this scene.')).toBeVisible();
   expect(rendering).toEqual([]);
   await page.getByRole('button', { name: 'Preview frame', exact: true }).click();
