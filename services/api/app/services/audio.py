@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..account_quotas import release_ai_call, reserve_ai_call
+from ..audio_policy import AUDIO_PROCESSING_UNAVAILABLE, AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked
 from ..config import get_settings
 from ..http_client import HTTPStatusError, HTTPTransportError, request_bytes
 from ..render_identity import renderer_environment
@@ -112,6 +113,8 @@ MAX_WAVEFORM_BARS = 600
 
 def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> dict[str, Any]:
     """Probe an audio file with ffprobe and compute normalized waveform amplitude peaks."""
+    if audio_processing_blocked():
+        raise AudioServiceError(AUDIO_PROCESSING_UNAVAILABLE)
     ffprobe = _tool("ffprobe")
     env = renderer_environment()
     try:
@@ -288,7 +291,17 @@ def _linux_tts_binary() -> str | None:
 
 
 def list_tts_capabilities() -> dict[str, Any]:
-    """Report available voiceover synthesis providers, voices, and FFmpeg readiness."""
+    """Report only the audio processing features available in this workspace."""
+    if audio_processing_blocked():
+        return {
+            "disabledReason": AUDIO_PROCESSING_UNAVAILABLE,
+            "ffmpegAvailable": False,
+            "defaultProvider": None,
+            "providers": {
+                "openai": {"available": False, "voices": [], "model": _OPENAI_TTS_MODEL},
+                "local": {"available": False, "engine": None, "voices": []},
+            },
+        }
     ai_cfg = get_settings().ai
     openai_available = bool(ai_cfg.openai_api_key)
     local_voices = list(_windows_sapi_voices()) if sys.platform == "win32" else ([] if _linux_tts_binary() is None else ["default"])
@@ -325,6 +338,8 @@ def synthesize_speech(
     dest_dir: Path,
 ) -> tuple[Path, str, str]:
     """Synthesize speech audio into ``dest_dir``. Returns ``(audio_path, media_type, resolved_provider)``."""
+    if audio_processing_blocked():
+        raise AudioServiceError(AUDIO_PROCESSING_UNAVAILABLE)
     cleaned = text.strip()
     if not cleaned:
         raise AudioServiceError("Voiceover script text cannot be empty.")
@@ -539,6 +554,8 @@ def mux_audio_tracks(
     if not active:
         shutil.copy2(video_path, output_path)
         return MuxResult(duration=0.0, video_duration=0.0, audio_end=0.0, held_seconds=0.0)
+    if audio_processing_blocked():
+        raise AudioServiceError(AUDIO_RENDER_UNAVAILABLE)
     ffmpeg = _tool("ffmpeg")
     env = renderer_environment()
     probe_timeout = min(30.0, timeout)

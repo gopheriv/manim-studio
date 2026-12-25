@@ -1,6 +1,7 @@
 """Render jobs, artifacts, manifests and post-render review."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from typing import Annotated, Literal
 
@@ -8,8 +9,10 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .. import api_support
+from ..account_context import hosted_mode
 from ..ai import ProviderUnavailable
 from ..api_support import asset_location_is_owned, parse_project_id, parse_render_id
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, audio_processing_blocked, project_audio_is_account_owned
 from ..compiler import compile_analysis
 from ..graph_patches import GraphProposalReview, InvalidPatch, PatchConflict
 from ..ir import migrate_editor_scene
@@ -17,8 +20,9 @@ from ..proposal_runs import read_proposal_run
 from ..remote_renderer import renderer_role, require_available_renderer
 from ..render_identity import ArtifactManifest
 from ..rendering import RenderQueueUnavailable, RenderStillActive, RenderSubmission, RenderSubmissionConflict, job_response
+from ..rendering.diagnostics import sandbox_required
 from ..rendering.events import render_event_stream, status_response
-from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, ffmpeg_available
+from ..rendering.finalizer import SUBTITLE_MEDIA_TYPES, AudioFinalizationError, ffmpeg_available
 from ..rendering.history import MAX_PAGE_SIZE, PAGE_SIZE, decode_cursor, encode_cursor
 from ..rendering.preflight import choose_renderer, chosen_range
 from ..retrieval.knowledge import knowledge_index
@@ -80,6 +84,9 @@ def create_render(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._~-]{16,128}$")] = None,
     export: Annotated[str | None, Header(alias="X-Manim-Studio-Export", pattern=r"^production$")] = None,
 ) -> RenderJobResponse:
+    audible = any(not clip.muted for clip in request.audio_tracks)
+    if audible and audio_processing_blocked():
+        raise HTTPException(status_code=422, detail=AUDIO_RENDER_UNAVAILABLE)
     if renderer_role():
         return _create_renderer_job(request, idempotency_key, production_export=export == "production")
     final_export = request.approved_run_id is not None
@@ -87,6 +94,8 @@ def create_render(
         project_id = _approved_project_id(request)
     else:
         project_id = parse_project_id(request.project_id) if request.project_id else None
+    if audible and project_audio_is_account_owned(project_id):
+        raise HTTPException(status_code=422, detail=AUDIO_RENDER_UNAVAILABLE)
     submission = RenderSubmission.from_request(idempotency_key, request, project_id) if idempotency_key is not None else None
     try:
         if submission is not None:
@@ -107,7 +116,6 @@ def create_render(
             missing_assets = [clip.asset_id for clip in request.audio_tracks if clip.asset_id not in owned_asset_ids]
             if missing_assets:
                 raise HTTPException(status_code=422, detail=f"Unknown or unowned audio asset ID(s): {', '.join(missing_assets[:5])}")
-            audible = any(not clip.muted for clip in request.audio_tracks)
             if audible and api_support.render_manager.queue_mode == "remote" and not ffmpeg_available():
                 raise HTTPException(
                     status_code=422,
@@ -122,6 +130,10 @@ def create_render(
             raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in compiled.issues])
         renderer_backend, formulas = choose_renderer(request, compiled)
         serialized_audio = [clip.model_dump(mode="json", by_alias=True) for clip in request.audio_tracks] or None
+        warm_options = {}
+        if (renderer_backend == "cairo" and api_support.render_manager.queue_mode == "local"
+                and not hosted_mode() and not sandbox_required()):
+            warm_options["compiled_source_hash"] = hashlib.sha256(compiled.code.encode("utf-8")).hexdigest()
         job = api_support.render_manager.create(request.graph, request.timeline, request.scene, compiled.code, project_id,
                                     request.scene_id, request.revision, request.scene_name,
                                     source_map=compiled.source_map, ir_digest=compiled.ir_digest,
@@ -129,7 +141,10 @@ def create_render(
                                     profile=compiled.render_profile.model_dump(by_alias=True) if compiled.render_profile else None,
                                     scene_ir=analysis.ir, submission=submission, production_export=final_export,
                                     renderer_backend=renderer_backend, formulas=formulas, audio_tracks=serialized_audio,
-                                    force_rerender=request.force_rerender, render_range=chosen_range(request))
+                                    force_rerender=request.force_rerender, render_range=chosen_range(request),
+                                    **warm_options)
+    except AudioFinalizationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     except RenderSubmissionConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RenderQueueUnavailable as error:

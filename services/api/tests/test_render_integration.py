@@ -219,8 +219,12 @@ with patch('app.rendering.render_identity', return_value=identity), TestClient(a
         self.assertGreaterEqual(started["queue_delay_ms"], 0)
         self.assertEqual((finished["attempt"], finished["outcome"]), (1, "succeeded"))
         self.assertGreater(finished["native_duration_ms"], 0)
-        self.assertEqual({record["stage"] for record in job_records if record["event"] == "stage"},
+        stages = [record for record in job_records if record["event"] == "stage"]
+        self.assertEqual({record["stage"] for record in stages},
                          {"artifact_verification", "visual_evaluation", "render_reuse_lookup", "render_finalization"})
+        for record in stages:
+            self.assertEqual((record["attempt"], record["outcome"]), (1, "ok"))
+        self.assertEqual(stages[-1]["audio_tracks"], 0)
         self.assertEqual([record["hit"] for record in records if record["event"] == "preview_cache"],
                          [False, True, False])
         self.assertNotIn("verified-scene", json.dumps(records))

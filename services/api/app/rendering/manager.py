@@ -9,7 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ..account_context import account_id
 from ..account_quotas import RenderAccountBusy, admit_queued_render, ensure_render_storage, lock_account
 from ..artifact_storage import ArtifactStore, create_artifact_store
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, render_audio_blocked
 from ..config import parse_positive_int_env, render_ceiling_seconds
 from ..ir import AnimationSceneIR
 from ..models import RenderJobRecord, RenderSubmissionRecord
@@ -39,13 +40,17 @@ from ..visual.contract import VisualReport
 from .diagnostics import _source_map_adapter
 from .dispatcher import RenderDispatcher
 from .events import notify_render_changed
-from .finalizer import RenderFinalizer
+from .finalizer import AudioFinalizationError, RenderFinalizer
 from .history import PAGE_SIZE, Boundary
 from .models import _EXECUTION_LOCK, JobStatus, RenderJob, RenderSubmission, _ActiveJob
 from .preview import PreviewRenderer
 from .recovery_wakeup import RecoveryWakeup
 from .repository import RenderRepository
 from .runner import RenderExecutionRunner
+from .warm_pool import WarmPool
+
+if TYPE_CHECKING:
+    from .preview_sections import PreviewSectionPlan
 
 ExecutionTarget = str  # "local" | "remote" | "celery"; persisted per job as request_data["executionTarget"]
 
@@ -100,6 +105,7 @@ class RenderManager:
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.active: dict[str, _ActiveJob] = {}
+        self._warm_pool = WarmPool(lambda: self.queue_mode)
         self._repo = RenderRepository(self)
         self._preview = PreviewRenderer(self)
         self._runner = RenderExecutionRunner(self)
@@ -113,6 +119,8 @@ class RenderManager:
             executor = self.executor
         for active in active_jobs:
             active.stopping.set()
+        self._warm_pool.close()
+        for active in active_jobs:
             if active.process is not None:
                 self._stop_supervised_render(active.process)
         if executor is not None:
@@ -120,6 +128,7 @@ class RenderManager:
 
     def reopen(self) -> None:
         """Recreate the local executor if previously shut down (e.g. across lifespan cycles)."""
+        self._warm_pool.reopen()
         with self.lock:
             if self.queue_mode in {"local", "remote"} and (
                 self.executor is None or getattr(self.executor, "_shutdown", False)
@@ -192,17 +201,24 @@ class RenderManager:
         source_map: list[SourceMapEntry] | None = None,
         renderer_backend: str = "cairo",
         formulas: str = "latex",
+        section_scope: tuple[str, str] | None = None,
+        compiled_source_hash: str | None = None,
     ) -> tuple[bytes, int]:
-        return self._preview.preview_frame(
-            code,
-            time_seconds,
-            ir_digest=ir_digest,
-            compiler=compiler,
-            profile=profile,
-            source_map=source_map,
-            renderer=renderer_backend,
-            formulas=formulas,
-        )
+        section_options = {"section_scope": section_scope} if section_scope is not None else {}
+        warm_options = {"compiled_source_hash": compiled_source_hash} if compiled_source_hash is not None else {}
+        with self._warm_pool.foreground():
+            return self._preview.preview_frame(
+                code,
+                time_seconds,
+                ir_digest=ir_digest,
+                compiler=compiler,
+                profile=profile,
+                source_map=source_map,
+                renderer=renderer_backend,
+                formulas=formulas,
+                **section_options,
+                **warm_options,
+            )
 
     def _render_preview_video(
         self,
@@ -213,10 +229,16 @@ class RenderManager:
         source_map: list[SourceMapEntry] | None = None,
         reuse_native: bool = True,
         renderer: str = "cairo",
+        section_plan: PreviewSectionPlan | None = None,
+        warm_key: str | None = None,
+        compiled_source_hash: str | None = None,
     ) -> None:
         backend_options = {"renderer": renderer} if renderer != "cairo" else {}
+        section_options = {"section_plan": section_plan} if section_plan is not None else {}
+        warm_options = {"warm_key": warm_key, "compiled_source_hash": compiled_source_hash} if warm_key else {}
         self._preview.render_preview_video(
-            code, cached_video, preview_root, source_map=source_map, reuse_native=reuse_native, **backend_options
+            code, cached_video, preview_root, source_map=source_map, reuse_native=reuse_native,
+            **backend_options, **section_options, **warm_options,
         )
 
     def _extract_preview_frame(self, video: Path, time_seconds: float, *, frame_rate: int = 30) -> bytes:
@@ -341,6 +363,7 @@ class RenderManager:
         proposal_run_id: str | None = None,
         pipeline_run_id: str | None = None,
         production_export: bool = False,
+        compiled_source_hash: str | None = None,
         renderer_backend: str = "cairo",
         formulas: str = "latex",
         audio_tracks: list[dict[str, Any]] | None = None,
@@ -351,6 +374,8 @@ class RenderManager:
 
         if self.queue_mode == "worker":
             raise RuntimeError("RenderManager in worker mode cannot enqueue new jobs.")
+        if render_audio_blocked(audio_tracks, project_ids=(project_id,)):
+            raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
         now = datetime.now(UTC)
         job = RenderJob(
             id=str(rendering_pkg.uuid4()),
@@ -384,6 +409,8 @@ class RenderManager:
             "compilerVersion": compiler,
             "renderProfile": profile or scene.model_dump(by_alias=True),
         }
+        if compiled_source_hash is not None:
+            metadata["compiledSourceHash"] = compiled_source_hash
         if req_id := current_request_id():
             metadata["requestId"] = req_id
         if scene_ir is not None and scene_ir.project_id != project_id:

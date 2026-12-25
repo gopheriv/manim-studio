@@ -368,7 +368,10 @@ export function useRenderAndPreview({
     setPreviewFrameError(null);
     updateSceneOutput(identity, clearRefusal);
     try {
-      const result = await api.previewFrame(currentGraph, timeline, scene, time, backend, options.formulas ?? requestedFormulas);
+      const scope = currentProject?.id === identity.projectId
+        ? { projectId: identity.projectId, sceneId: identity.sceneId }
+        : undefined;
+      const result = await api.previewFrame(currentGraph, timeline, scene, time, backend, options.formulas ?? requestedFormulas, scope);
       if (requestId !== previewFrameRequestRef.current) return;
       setManimWarm(true);
       if (!sameSceneRevision(identity, getLatestIdentity())) return;
@@ -405,6 +408,7 @@ export function useRenderAndPreview({
     currentGraph,
     currentIdentity,
     formulas,
+    currentProject?.id,
     getLatestIdentity,
     needs,
     onPreviewFrameReady,

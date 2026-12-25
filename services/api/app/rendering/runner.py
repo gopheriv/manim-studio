@@ -11,7 +11,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 from fastapi import HTTPException
 
 from ..account_quotas import release_render_slot
+from ..audio_policy import AUDIO_RENDER_UNAVAILABLE, recorded_audio_blocked
 from ..compiler import _var
 from ..config import get_settings
 from ..engine import get_engine
@@ -32,6 +33,7 @@ from ..schemas import AudioClip, RenderReuse, ValidationIssue
 from ..telemetry import elapsed_ms, stage
 from ..telemetry import record as record_telemetry
 from ..visual.contract import VisualReport
+from ..warm_native import WarmJob
 from .diagnostics import (
     SANDBOX_BUSY,
     _record_sandbox_memory,
@@ -40,7 +42,7 @@ from .diagnostics import (
     sandbox_required,
     stopped_issues,
 )
-from .finalizer import AUDIO_INPUTS_DIR, FinalizedMedia, audio_clips_from_metadata, cut_clips
+from .finalizer import AUDIO_INPUTS_DIR, AudioFinalizationError, FinalizedMedia, audio_clips_from_metadata, cut_clips
 from .models import (
     _CANDIDATE_BUDGET_MESSAGE,
     _NATIVE_LOCK,
@@ -53,6 +55,7 @@ from .models import (
 )
 from .progress import ProgressReader, finalize_seconds, load_source_map, render_limits, scene_plan
 from .reuse import Finished, keeps_animations, kept_animations, load_composition, load_visual, store_visual, write_options
+from .warm_pool import warm_job_key
 
 if TYPE_CHECKING:
     from .manager import RenderManager
@@ -113,10 +116,14 @@ class RenderExecutionRunner:
         with rendering_pkg.session_scope() as session:
             record = session.get(RenderJobRecord, job_id)
             metadata = dict(record.request_data or {}) if record else {}
+            owner_id = record.owner_id if record else None
+            # Recovery cannot rely on the caller's ContextVar; unknown jobs are never warm.
+            metadata["_persistedOwner"] = record is None or owner_id is not None
         stored_req_id = metadata.get("requestId")
         req_id = current_request_id() or (stored_req_id if isinstance(stored_req_id, str) and stored_req_id else None)
-        with bind_request_id(req_id):
-            self._run_attempt(job_id, quality, active, job, metadata, job_dir, log_path)
+        with bind_request_id(req_id), ExitStack() as attempt_scope:
+            self._run_attempt(job_id, quality, active, job, metadata, job_dir, log_path,
+                              owner_id=owner_id, attempt_scope=attempt_scope)
 
     def _run_attempt(
         self,
@@ -127,6 +134,9 @@ class RenderExecutionRunner:
         metadata: dict[str, Any],
         job_dir: Path,
         log_path: Path,
+        *,
+        owner_id: str | None,
+        attempt_scope: ExitStack,
     ) -> None:
         from .. import rendering as rendering_pkg
 
@@ -142,10 +152,14 @@ class RenderExecutionRunner:
         output_path = job_dir / "output.mp4"
         audio_inputs_dir = job_dir / AUDIO_INPUTS_DIR
         renderer_backend = str(metadata.get("rendererBackend") or "cairo")
-        active_audio_clips = audio_clips_from_metadata(metadata)
         run = _Attempt(job_id, quality, active, job, metadata, job_dir, media_dir, output_path, log_path, renderer_backend,
                        deadline, started, final_job=job)
         try:
+            if recorded_audio_blocked(metadata, owner_id=owner_id, project_id=job.project_id):
+                raise AudioFinalizationError(AUDIO_RENDER_UNAVAILABLE)
+            # Only admitted renders cancel or delay standby, through final verification and cleanup.
+            attempt_scope.enter_context(self.manager._warm_pool.foreground())
+            active_audio_clips = audio_clips_from_metadata(metadata)
             if renderer_backend == "opengl" and sandbox_required():
                 raise RuntimeError(
                     "OpenGL GPU rendering is unavailable inside the CPU container sandbox. "
@@ -375,17 +389,26 @@ class RenderExecutionRunner:
             return None
         run.reader = reader = ProgressReader(plan, media_dir, run.log_path, limits)
         native_started = time.monotonic()
-        process = rendering_pkg.subprocess.Popen(
-            [sys.executable, str(_APP_DIR / "render_supervisor.py"), str(job_dir), _NATIVE_LOCK, *command],
-            cwd=job_dir,
-            env=self.manager._renderer_environment(),
-            stdin=subprocess.PIPE,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-            start_new_session=os.name != "nt",
+        environment = self.manager._renderer_environment()
+        # An idle interpreter with Manim already imported may take the job. It follows the same supervision.
+        warm_key = warm_job_key(
+            self.manager.queue_mode, identity, run.metadata.get("compiledSourceHash"), job_dir,
+            owned=bool(run.metadata.get("_persistedOwner", True) or run.metadata.get("executionTarget") != "local"),
         )
+        warm_job = WarmJob.for_command(job_dir, media_dir, command, identity.source_hash, "render") if warm_key else None
+        process = self.manager._warm_pool.take(warm_key, warm_job, kind="render")
+        if process is None:
+            process = rendering_pkg.subprocess.Popen(
+                [sys.executable, str(_APP_DIR / "render_supervisor.py"), str(job_dir), _NATIVE_LOCK, *command],
+                cwd=job_dir,
+                env=environment,
+                stdin=subprocess.PIPE,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+                start_new_session=os.name != "nt",
+            )
         with self.manager.lock:
             active.process = process
         encoding_marker = media_dir / "encoding.started"
@@ -420,6 +443,8 @@ class RenderExecutionRunner:
             run.diagnostics = failure_issues(job_dir, media_dir, run.log_path, return_code, reader)
             log.write(f"\nManimCE exited with code {return_code}.\n")
             raise RuntimeError(run.diagnostics[0].message)
+        if warm_job is not None:
+            self.manager._warm_pool.prime(warm_key, environment)
         run.final_job = self.manager._set_status(job_id, "running", "Checking the MP4 and assessing frames.", stage="verifying",
                                                  extra_metadata=_progress_metadata(reader))
         if run.final_job is None or run.final_job.status != "running":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -408,12 +409,19 @@ def use_builtin_formulas() -> None:
     tex_mobject.tex_to_svg_file = typeset
 
 
-def render() -> None:
+def render(*, section_source_hash: str | None = None) -> None:
     encoding_marker, plan_path, *manim_args = sys.argv[1:]
     if __version__ != "0.21.0":
         manim_cli(args=manim_args, prog_name="manim")
         return
 
+    # This marker is never emitted by exports, generic previews or sandboxed jobs.
+    if not plan_path and Path(encoding_marker).name == "preview-sections-encoding.started":
+        import runpy
+
+        sections = runpy.run_path(str(Path(__file__).with_name("section_preview_capture.py")))
+        expected = section_source_hash or os.environ.get("MANIM_STUDIO_VERIFIED_PREVIEW_SOURCE")
+        sections["install"](Path(encoding_marker).parent, Path(manim_args[-2]), expected)
     bound_frame_queue()
     marker = Path(encoding_marker)
     recorder = load_recorder(plan_path)

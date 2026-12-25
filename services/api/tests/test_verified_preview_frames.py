@@ -5,8 +5,10 @@ import shutil
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from enum import Enum
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -85,6 +87,25 @@ def test_rotated_video_preserves_ffmpeg_display_transform(clip, tmp_path):
     assert fallback.call_count == 1
     assert _pixels(result)[0] == (90, 160)
     assert _pixels(result) == _pixels(manager._extract_preview_frame(rotated, .5, frame_rate=12))
+
+
+class _SideDataType(Enum):
+    SEI_UNREGISTERED = 1
+    DISPLAYMATRIX = 2
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["enum-keys", "side-data-records"])
+def test_native_side_data_allowlist_handles_records_and_mapping_keys(wrap):
+    def entry(kind):
+        return SimpleNamespace(type=kind) if wrap else kind
+
+    allowed = entry(_SideDataType.SEI_UNREGISTERED)
+    denied = entry(_SideDataType.DISPLAYMATRIX)
+    assert frames._preview_safe_side_data(())
+    assert frames._preview_safe_side_data([allowed])
+    assert not frames._preview_safe_side_data([allowed, denied])
+    assert not frames._preview_safe_side_data([SimpleNamespace(name="SEI_UNREGISTERED")])
+    assert not frames._preview_safe_side_data([SimpleNamespace(type="SEI_UNREGISTERED")])
 
 
 def _proof(sha: str = "a") -> VideoVerification:

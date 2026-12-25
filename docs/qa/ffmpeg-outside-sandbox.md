@@ -55,4 +55,8 @@ D is in place as follows:
 - **The scan is watched for new decoder findings.** A new critical or high finding in Debian's FFmpeg libraries or in
   PyAV reopens this decision before the release ships.
 
+Uploaded audio is **not** covered by that decision: hosted workspaces do not probe audio assets, generate and
+probe voiceovers, or mix audio during rendering. Muting the tracks deliberately produces a silent MP4. These
+audio features remain available in the trusted local editor.
+
 Public signup (`MANIM_STUDIO_SELF_SIGNUP`) stays off until B is implemented and verified.

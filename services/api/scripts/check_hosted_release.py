@@ -21,7 +21,7 @@ import stat
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 REQUIRED_BROWSER_TESTS = {
@@ -55,6 +55,15 @@ REQUIRED_REHEARSAL_PHASES = ("legacy", "premigrate-backup", "upgrade", "backup",
 SESSION_COOKIE = re.compile(r"__Host-manim-studio=[A-Za-z0-9_-]{43}")
 LINK_TOKEN = re.compile(r"#(?:invite|reset)=[A-Za-z0-9_-]{43}")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+OCI_REVISION = "org.opencontainers.image.revision"
+PUBLIC_ORIGIN_KEY = "MANIM_STUDIO_PUBLIC_ORIGIN"
+BROKER_UNIT = "manim-studio-broker.service"
+BROKER_SOCKET = PurePosixPath("/run/manim-studio/sandbox.sock")
+CONTAINER_SERVICES = ("api", "web", "render-worker")
+PROVENANCE_SERVICES = (*CONTAINER_SERVICES, "sandbox-broker")
 
 
 def check_config(environ: dict[str, str], *, final: bool) -> list[str]:
@@ -163,16 +172,53 @@ def check_backup_status(status: dict, max_age_hours: float | None = None) -> lis
     return errors
 
 
-def check_identity(identity: dict, commit: str | None, origin: str | None, evidence: dict[str, str | None]) -> list[str]:
-    """Final sign-off binds every result to one deployment: its commit, image IDs and HTTPS origin."""
+def _matches(pattern: re.Pattern[str], value: object) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def check_identity(identity: dict, commit: str | None, origin: str | None, evidence: dict[str, str | None],
+                   *, final: bool = False) -> list[str]:
+    """Final sign-off trusts the candidate SHA, not the operator's declaration of what runs."""
     errors = []
+    revision = identity.get("commit")
     for field in ("commit", "apiImageId", "webImageId", "origin"):
         if not identity.get(field):
             errors.append(f"identity: '{field}' is missing.")
-    if commit and identity.get("commit") and not identity["commit"].startswith(commit) and not commit.startswith(identity["commit"]):
-        errors.append(f"identity: the deployment runs {identity['commit']}, not the commit being signed off ({commit}).")
-    if origin and identity.get("origin") and identity["origin"] != origin:
-        errors.append(f"identity: the deployment is {identity['origin']}, but the tests ran against {origin}.")
+    if final and not _matches(FULL_COMMIT, commit):
+        errors.append("identity: the commit being signed off must be the full 40-character candidate SHA.")
+    if commit and revision != commit:
+        errors.append("identity: the observed deployment is not the commit being signed off.")
+    if final and not origin:
+        errors.append("identity: the HTTPS origin tested by the release gate is required.")
+    if origin and identity.get("origin") != origin:
+        errors.append("identity: the deployment origin differs from the tested HTTPS origin.")
+    if final:
+        observed = identity.get("services")
+        if identity.get("provenanceVersion") != 1 or not isinstance(observed, dict):
+            errors.append("identity: observed immutable image provenance is missing; rerun deployment identity.")
+        else:
+            if not _matches(FULL_COMMIT, revision):
+                errors.append("identity: the observed image revisions do not identify a full source commit.")
+            for name in PROVENANCE_SERVICES:
+                item = observed.get(name)
+                if not isinstance(item, dict):
+                    errors.append(f"identity: {name} has no observed image provenance.")
+                    continue
+                image = item.get("imageId")
+                expected = identity.get("webImageId" if name == "web" else "apiImageId")
+                if not _matches(IMAGE_ID, image) or image != expected:
+                    errors.append(f"identity: {name} does not use the expected immutable deployed image ID.")
+                if not _matches(FULL_COMMIT, item.get("revision")) or item["revision"] != commit or item["revision"] != revision:
+                    errors.append(f"identity: {name} image OCI revision is missing or does not match the full candidate SHA.")
+                if name == "sandbox-broker":
+                    pid = item.get("processId")
+                    if type(pid) is not int or pid < 1 or item.get("socket") != str(BROKER_SOCKET):
+                        errors.append("identity: sandbox-broker is not the observed running systemd broker.")
+                else:
+                    if not _matches(CONTAINER_ID, item.get("containerId")):
+                        errors.append(f"identity: {name} has no observed running container ID.")
+                    if name != "web" and item.get("sandboxMount") != str(BROKER_SOCKET.parent):
+                        errors.append(f"identity: {name} does not mount the observed broker socket directory read-only.")
     for name, image in evidence.items():
         if image is None:
             errors.append(f"{name}: the evidence does not name its image.")
@@ -181,15 +227,87 @@ def check_identity(identity: dict, commit: str | None, origin: str | None, evide
     return errors
 
 
+def _capture(*command: str) -> str:
+    return subprocess.check_output(command, text=True, timeout=30).strip()
+
+
+def _broker_image() -> tuple[int, str]:
+    def main_pid() -> int:
+        raw = _capture("systemctl", "show", "--property=MainPID", "--value", BROKER_UNIT)
+        if not re.fullmatch(r"[1-9][0-9]*", raw):
+            raise RuntimeError("The production render broker systemd service has no running main process.")
+        return int(raw)
+
+    pid = main_pid()
+    with (Path("/proc") / str(pid) / "cmdline").open("rb") as stream:
+        argv = stream.read(8193)
+    # The broker is a host service, not a container. Read the actual running argv,
+    # never broker.env: its current contents may not match an already-running service.
+    args = argv.removesuffix(b"\0").split(b"\0")
+    if (len(argv) > 8192 or not argv.endswith(b"\0") or len(args) != 5 or args[0] != b"/usr/bin/python3"
+            or not os.fsdecode(args[1]).endswith("/services/api/app/sandbox_transport.py")
+            or not PurePosixPath(os.fsdecode(args[1])).is_absolute()
+            or args[2:4] != [b"serve", os.fsencode(str(BROKER_SOCKET))]):
+        raise RuntimeError("The running systemd broker does not use the documented production command and socket.")
+    image = os.fsdecode(args[4])
+    if not _matches(IMAGE_ID, image):
+        raise RuntimeError("The running systemd broker does not use an immutable sandbox image ID.")
+    if main_pid() != pid:
+        raise RuntimeError("The systemd render broker changed while its identity was being observed.")
+    return pid, image
+
+
 def deployment_identity(project: str, commit: str, origin: str) -> dict:
-    """Read the running containers' image IDs on the Docker host of a deployment."""
-    def image(service: str) -> str:
-        return subprocess.check_output(["docker", "inspect", "--format", "{{.Image}}", f"{project}-{service}-1"],
-                                       text=True, timeout=30).strip()
-    api, worker = image("api"), image("render-worker")
-    if api != worker:
-        raise SystemExit(f"The API ({api}) and render worker ({worker}) run different images.")
-    return {"commit": commit, "origin": origin, "composeProject": project, "apiImageId": api, "webImageId": image("web")}
+    """Observe running container IDs and their immutable images; do not stamp a supplied claim into evidence."""
+    if not _matches(FULL_COMMIT, commit):
+        raise ValueError("Supply the full 40-character candidate SHA.")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        raise ValueError("Invalid staging Compose project name.")
+    revisions: dict[str, str | None] = {}
+
+    def provenance(image: str) -> dict:
+        if image not in revisions:
+            template = '{{.Id}} {{json (index .Config.Labels "' + OCI_REVISION + '")}}'
+            inspected_id, label = _capture("docker", "image", "inspect", "--format", template, image).split(" ", 1)
+            if inspected_id != image:
+                raise RuntimeError("Docker did not return the requested immutable image ID.")
+            revisions[image] = json.loads(label)
+        return {"imageId": image, "revision": revisions[image]}
+
+    services = {}
+    for name in CONTAINER_SERVICES:
+        template = '{{.Id}} {{.Image}} {{.State.Running}}'
+        if name != "web":
+            # Only observe the one mount that must lead to the same broker we inspect.
+            template += ('{{range .Mounts}}{{if eq .Destination "/run/manim-studio"}} {{.Source}}'
+                         '{{if .RW}}:rw{{end}}{{end}}{{end}}')
+        parts = _capture("docker", "inspect", "--type=container", "--format", template, f"{project}-{name}-1").split()
+        if (len(parts) != (3 if name == "web" else 4) or not _matches(CONTAINER_ID, parts[0])
+                or not _matches(IMAGE_ID, parts[1]) or parts[2] != "true"):
+            raise RuntimeError(f"Could not observe the running {name} container and its immutable image ID.")
+        services[name] = {"containerId": parts[0], **provenance(parts[1])}
+        if name != "web":
+            services[name]["sandboxMount"] = parts[3]
+
+    # Never emit a container's environment: filter inside Docker's template to the public setting only.
+    selected_origin = _capture(
+        "docker", "inspect", "--type=container", "--format",
+        '{{range .Config.Env}}{{if eq (index (split . "=") 0) "' + PUBLIC_ORIGIN_KEY + '"}}{{println .}}{{end}}{{end}}',
+        services["api"]["containerId"],
+    )
+    if selected_origin != f"{PUBLIC_ORIGIN_KEY}={origin}":
+        raise RuntimeError("The running API's configured public origin differs from the requested HTTPS origin.")
+    observed_origin = selected_origin.partition("=")[2]
+    pid, broker_image = _broker_image()
+    services["sandbox-broker"] = {"processId": pid, "socket": str(BROKER_SOCKET), **provenance(broker_image)}
+    # 'commit' and 'origin' are observed values, never a supplied assertion written into evidence.
+    observed = {"provenanceVersion": 1, "commit": services["api"]["revision"], "origin": observed_origin,
+                "composeProject": project, "apiImageId": services["api"]["imageId"],
+                "webImageId": services["web"]["imageId"], "services": services}
+    errors = check_identity(observed, commit, origin, {}, final=True)
+    if errors:
+        raise RuntimeError(" ".join(errors))
+    return observed
 
 
 def check_rehearsal(directory: Path) -> list[str]:
@@ -252,7 +370,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     report.add_argument("--backup", type=Path, help="backup_hosted.py status file")
     report.add_argument("--final", action="store_true",
                         help="release sign-off: requires lifecycle, recovery, limits, backup and identity evidence")
-    report.add_argument("--identity", type=Path, help="the deployment identity from the identity command")
+    report.add_argument("--identity", type=Path, help="the deployment identity observed before checks")
+    report.add_argument("--identity-after", type=Path, help="the deployment identity observed after checks")
     report.add_argument("--commit", help="the commit being signed off (default: GITHUB_SHA)")
     report.add_argument("--scan", type=Path, nargs="*", default=[], help="files or directories that will be uploaded")
     report.add_argument("--secrets", type=Path, nargs="*", default=[],
@@ -262,7 +381,11 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     environ = dict(os.environ if environ is None else environ)
     gaps: list[str] = []
     if args.command == "identity":
-        recorded = deployment_identity(args.compose_project, args.commit, args.origin)
+        try:
+            recorded = deployment_identity(args.compose_project, args.commit, args.origin)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"FAIL deployment identity: {error}", file=sys.stderr)
+            return 1
         args.out.write_text(json.dumps(recorded, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(recorded, indent=2))
         return 0
@@ -278,11 +401,12 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         if args.final:
             # Sign-off needs the whole evidence set, not just the browser suites.
             args.lifecycle = True
-            for flag, value in (("--recovery", args.recovery), ("--limits", args.limits), ("--backup", args.backup),
-                                ("--identity", args.identity)):
+            required_evidence = {"--recovery": args.recovery, "--limits": args.limits, "--backup": args.backup,
+                                 "--identity": args.identity, "--identity-after": args.identity_after}
+            for flag, value in required_evidence.items():
                 if value is None:
                     print(f"FAIL Release sign-off needs {flag} evidence.")
-            if None in (args.recovery, args.limits, args.backup, args.identity):
+            if None in required_evidence.values():
                 print("Hosted release gate failed: required evidence was not supplied.")
                 return 1
         required = dict(REQUIRED_BROWSER_TESTS)
@@ -291,7 +415,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         if args.lifecycle:
             required[LIFECYCLE_BROWSER_TESTS[0]] = LIFECYCLE_BROWSER_TESTS[1]
         missing = [path for path in [*args.playwright, args.recovery, args.limits, args.operations, args.backup,
-                                     args.identity] if path and not path.is_file()]
+                                     args.identity, args.identity_after] if path and not path.is_file()]
         if args.rehearsal and not args.rehearsal.is_dir():
             missing.append(args.rehearsal)
         errors = [f"{path} is missing; its checks did not complete." for path in missing]
@@ -321,8 +445,20 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
                 evidence_images["render limits"] = load(args.limits).get("image")
             if args.backup and args.backup.is_file():
                 evidence_images["backup"] = load(args.backup).get("image")
-            errors += check_identity(load(args.identity), args.commit or environ.get("GITHUB_SHA"),
-                                     environ.get("MANIM_STUDIO_E2E_HOSTED_URL"), evidence_images)
+            identity_before = load(args.identity)
+            ci_commit = environ.get("GITHUB_SHA")
+            if args.final and ci_commit and args.commit and args.commit != ci_commit:
+                errors.append("identity: requested commit differs from the trusted GitHub candidate SHA.")
+            expected_commit = ci_commit or args.commit
+            expected_origin = environ.get("MANIM_STUDIO_E2E_HOSTED_URL")
+            errors += check_identity(identity_before, expected_commit, expected_origin, evidence_images, final=args.final)
+            if args.identity_after and args.identity_after.is_file():
+                if args.final and args.identity.samefile(args.identity_after):
+                    errors.append("identity: final sign-off requires separate observations before and after the checks.")
+                identity_after = load(args.identity_after)
+                errors += check_identity(identity_after, expected_commit, expected_origin, {}, final=args.final)
+                if identity_before != identity_after:
+                    errors.append("identity: deployment changed during release checks.")
         errors += scan_for_secrets([path for path in [*args.playwright, *args.scan] if path.exists()],
                                    account_passwords(args.secrets, environ))
     for gap in gaps:

@@ -14,9 +14,12 @@ RUN npm run build --workspace @manim-studio/web
 # unprivileged the same way: no `user` directive, pid and temp files under /tmp (tmpfs in Compose), uid 101.
 FROM nginx:1.30.8-alpine3.24-slim
 
+ARG MANIM_STUDIO_SOURCE_REVISION=""
+
 LABEL org.opencontainers.image.title="Manim Studio Web" \
       org.opencontainers.image.description="Static editor bundle and unprivileged nginx reverse proxy for Manim Studio." \
-      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio"
+      org.opencontainers.image.source="https://github.com/gopheriv/manim-studio" \
+      org.opencontainers.image.revision="${MANIM_STUDIO_SOURCE_REVISION}"
 
 # Upgrade every package except nginx: a plain `apk upgrade` swaps nginx.org's build for Alpine's, with another config.
 RUN apk upgrade --no-cache $(apk info -q | grep -v '^nginx') \

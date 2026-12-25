@@ -53,15 +53,21 @@ def _pipeline_lease(run_id: str):
 
 def recover_interrupted_runs() -> None:
     """Fail work left behind by another API process before recovering the render queue."""
+    held_lease = False
     for run_id in interrupted_pipeline_candidates():
         with _pipeline_lease(run_id) as orphaned:
             if not orphaned:
+                held_lease = True
                 continue
             interrupt_pipeline_run(run_id)
             run = read_proposal_run(run_id)
             if run is not None and run.status in {"failed", "cancelled", "superseded", "budget_exhausted"}:
                 for job_id in owned_render_ids(run):
                     api_support.render_manager.cancel(job_id)
+    if held_lease:
+        # A dying owner in another process releases its file lock but cannot wake us.
+        # Keep the active-work cadence only while a known pipeline lease is held.
+        api_support.render_manager.recovery_wakeup.retry_after(1.0)
 
 
 def pipeline_vision_settings() -> tuple[str, str] | None:

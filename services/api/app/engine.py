@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 from .bypass import active_scene
 from .compiler import compile_graph
+from .config import source_checkout_root
 from .render_identity import renderer_environment
 from .schemas import CompileResult, NodeGraph, SceneConfig, TimelineEvent
 from .tool_lookup import find_tool
@@ -102,8 +103,10 @@ def renderer_capabilities(*, refresh: bool = False) -> dict[str, Any]:
     path = renderer_environment().get("PATH")
     colab_cli = find_tool("colab", None) is not None
     if not colab_cli:
-        workspace_bin = Path(__file__).resolve().parents[4] / ".colab-tools" / "bin"
-        colab_cli = (workspace_bin / "colab.exe").is_file() or (workspace_bin / "colab").is_file()
+        checkout = source_checkout_root(Path(__file__).resolve().parent.parent)
+        if checkout is not None:
+            workspace_bin = checkout.parent / ".colab-tools" / "bin"
+            colab_cli = (workspace_bin / "colab.exe").is_file() or (workspace_bin / "colab").is_file()
     return {
         "cairo": True,
         **hardware,

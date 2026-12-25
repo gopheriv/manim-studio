@@ -8,8 +8,9 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from enum import Enum
 from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
@@ -54,6 +55,16 @@ class _Frame:
         return (self.tail and target >= self.pts) or target == self.pts or (
             self.previous is not None and self.previous < target < self.pts
         )
+
+
+def _preview_safe_side_data(entries: Iterable[object]) -> bool:
+    # PyAV 17 iterates records, whereas PyAV 19 iterates their Type keys.
+    # Do not use .values(): it raises KeyError on PyAV 17's container.
+    for entry in entries:
+        kind = entry if isinstance(entry, Enum) else getattr(entry, "type", None)
+        if not isinstance(kind, Enum) or kind.name != "SEI_UNREGISTERED":
+            return False
+    return True
 
 
 def _decode(video: Path, verified: VideoVerification, request_us: int, timeout: float) -> _Frame | None:
@@ -120,7 +131,7 @@ def _decode(video: Path, verified: VideoVerification, request_us: int, timeout: 
                     or selected.format.name != "yuv420p" or selected.colorspace != 2
                     or selected.color_range not in (0, 1) or selected.color_primaries != 2 or selected.color_trc != 2
                     or selected.interlaced_frame or selected.rotation
-                    or any(item.type.name != "SEI_UNREGISTERED" for item in selected.side_data)):
+                    or not _preview_safe_side_data(selected.side_data)):
                 return None
             image = BytesIO()
             selected.to_image().save(image, format="PNG", compress_level=3)
