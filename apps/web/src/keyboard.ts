@@ -21,8 +21,8 @@ export function getEditorShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' |
 
 export type TransportShortcut = 'toggle' | 'start' | 'end' | 'step-back' | 'step-forward' | 'step-back-10' | 'step-forward-10' | 'loop-in' | 'loop-out' | 'marker';
 
-export type WorkspaceShortcut = 'stage' | 'split' | 'graph' | 'search' | 'delete' | 'escape' | 'quick-add' | 'tidy' | 'mute' | 'solo';
-const SHIFTED: Partial<Record<string, WorkspaceShortcut>> = { a: 'quick-add', t: 'tidy', m: 'mute', s: 'solo' };
+export type WorkspaceShortcut = 'stage' | 'split' | 'graph' | 'search' | 'delete' | 'escape' | 'quick-add' | 'tidy' | 'mute' | 'solo' | 'next-problem' | 'previous-problem';
+const SHIFTED: Partial<Record<string, WorkspaceShortcut>> = { a: 'quick-add', t: 'tidy', m: 'mute', s: 'solo', n: 'previous-problem' };
 
 /** Unmodified keys that change the layout or act on the selection. The graph handles Delete itself. */
 export function getWorkspaceShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'>): WorkspaceShortcut | null {
@@ -33,6 +33,7 @@ export function getWorkspaceShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey
   if (event.key === '/') return 'search';
   if (event.key === 'Escape') return 'escape';
   if (event.shiftKey) return SHIFTED[event.key.toLowerCase()] ?? null;
+  if (event.key.toLowerCase() === 'n') return 'next-problem';
   if (event.key === '1') return 'stage';
   if (event.key === '2') return 'split';
   if (event.key === '3') return 'graph';

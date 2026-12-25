@@ -36,6 +36,7 @@ import { useWelcome } from './hooks/useWelcome';
 import { useRenderAndPreview } from './hooks/useRenderAndPreview';
 import { backendName } from './renderRecovery';
 import { MacroInspector } from './components/inspector/MacroInspector';
+import { useProblemWalk } from './hooks/useProblemWalk';
 import { useSceneHealth } from './hooks/useSceneHealth';
 import { sceneStart } from './sceneHealth';
 import { useStudioTransport } from './hooks/useStudioTransport';
@@ -43,7 +44,7 @@ import { useWorkbench, type LayoutMode } from './hooks/useWorkbench';
 import { useWorkspaceLifecycle } from './hooks/useWorkspaceLifecycle';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
 import type { WorkspaceShortcut } from './keyboard';
-import { LiveContext } from './live/LiveContext';
+import { LiveProvider } from './live/LiveContext';
 import { useLiveExpressions } from './live/useLiveExpressions';
 import { useVoice } from './live/useVoice';
 import { exportFormat } from './renderStatus';
@@ -307,6 +308,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     revision: currentIdentity.revision, graph: currentGraph, nodes, edges, timeline, chapters, components: blockCatalog, enabled: lifecycle.booted,
     renderer: { backend: rendering.rendererBackend, opengl: Boolean(renderTarget?.backends?.opengl), tex, formulas: rendering.formulaChoice },
   });
+  const walk = useProblemWalk(health, focusIssue);
+  const nextProblem = walk.step;
   const { openQuickAdd, setBypass, tidy } = authoring;
   const nextStep = useMemo(() => sceneStart(nodes, edges, timeline, health), [edges, health, nodes, timeline]);
 
@@ -322,13 +325,17 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       release();
     } else if (action === 'quick-add') openQuickAdd();
     else if (action === 'tidy') tidy();
+    else if (action === 'next-problem' || action === 'previous-problem') {
+      if (!health.length) return false;
+      nextProblem(action === 'next-problem' ? 1 : -1);
+    }
     else if (action === 'mute' || action === 'solo') {
       const ids = pickedIds();
       if (!ids.length) return false;
       setBypass(ids, action);
     } else goTo(action);
     return true;
-  }, [deleteBlocks, goTo, isHeld, openQuickAdd, openSearch, release, setBypass, tidy]);
+  }, [deleteBlocks, goTo, health.length, isHeld, nextProblem, openQuickAdd, openSearch, release, setBypass, tidy]);
 
   useWorkspaceShortcuts({
     openingExample: lifecycle.openingExample,
@@ -342,6 +349,8 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     const end = timeline.reduce((value, event) => Math.max(value, event.start + event.duration), 0);
     setTimeline([...timeline, { id: crypto.randomUUID(), nodeId, start: end, duration: 1, easing: 'linear' }]);
   }, [setTimeline, timeline]);
+
+  const tellSnapped = useCallback((text: string) => setMessage({ kind: 'success', text, action: { label: 'Undo', run: undo } }), []);
 
   const deleteTimelineEvent = useCallback(
     (eventId: string) => setTimeline(timeline.filter((event) => event.id !== eventId)),
@@ -417,6 +426,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   const connected = new Set(edges.map((edge) => `${edge.target}/${edge.targetHandle ?? 'object'}`));
   const leftOut = bypassedNodes(nodes, edges);
   const problems = nodes.filter((node) => !leftOut.has(node.id) && (nodeIssues[node.id]?.length || node.data.inputs.some((port) => port.required && !connected.has(`${node.id}/${port.id}`))));
+  const blocking = health.filter((item) => item.level === 'bad').length;
 
   const owners = animationGroupOwners(nodes, edges);
   const rowCount = nodes.filter((node) => isTimelineAnimation(node.data) && !owners.has(node.id)).length + audioTracks.length;
@@ -442,6 +452,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     { label: 'Mute blocks', keys: 'Shift+M', run: () => setBypass(pickedIds(), 'mute'), disabled: !picked },
     { label: 'Solo blocks', keys: 'Shift+S', run: () => setBypass(pickedIds(), 'solo'), disabled: !picked },
     { label: 'Tidy graph', keys: 'Shift+T', run: tidy, disabled: nodes.length < 2 },
+    { label: 'Next problem', keys: 'N', run: () => nextProblem(1), disabled: !health.length },
     { rule: true },
     { label: 'Save graph for reuse', run: () => lifecycle.setSaveTemplateOpen(true), disabled: !nodes.length },
   ];
@@ -458,7 +469,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
   ];
 
   return (
-    <LiveContext.Provider value={live}>
+    <LiveProvider value={live}>
     <BlockActionsContext.Provider value={authoring.actions}>
     <div className={`app m-${mode}${transport.state.playing ? ' playing' : ''}`}>
       <TopBar
@@ -645,7 +656,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             </section>
           </div>
           <div className="health-row">
-            <HealthStrip items={health} onSelect={(nodeId) => focusIssue({ code: 'scene.check', message: '', nodeId })} onFix={authoring.fix} />
+            <HealthStrip items={health} walk={walk} onSelect={(nodeId) => focusIssue({ code: 'scene.check', message: '', nodeId })} onFix={authoring.fix} />
           </div>
 
           <WorkspaceDock
@@ -662,7 +673,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
             magnet={workbench.magnet}
             onTracksChange={(tracks) => change({ tracks })}
             onMagnetChange={(magnet) => change({ magnet })}
-            onSnapped={(text) => setMessage({ kind: 'success', text, action: { label: 'Undo', run: undo } })}
+            onSnapped={tellSnapped}
             projectName={lifecycle.projectName}
             selectedNodeId={selectedNodeId}
             transport={transport}
@@ -746,13 +757,13 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
         job={rendering.job}
         renderActive={rendering.renderActive}
         renderElapsed={rendering.renderElapsed}
-        problems={problems.length}
+        problems={blocking || problems.length}
         blockCount={nodes.length}
         size={sceneExport.detail}
         remoteRenderer={remoteRenderer}
         health={rendering.healthQuery.data}
         onDismiss={() => setMessage(null)}
-        onShowProblem={() => { if (problems[0]) focusIssue({ code: 'graph.problem', message: nodeIssues[problems[0].id]?.[0] ?? '', nodeId: problems[0].id }); }}
+        onShowProblem={() => { if (blocking) nextProblem(1); else if (problems[0]) focusIssue({ code: 'graph.problem', message: nodeIssues[problems[0].id]?.[0] ?? '', nodeId: problems[0].id }); }}
       />
 
       <SaveTemplateDialog
@@ -786,7 +797,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
       {authoring.overlays}
     </div>
     </BlockActionsContext.Provider>
-    </LiveContext.Provider>
+    </LiveProvider>
   );
 }
 

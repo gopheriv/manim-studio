@@ -14,7 +14,7 @@ import { isNearAnyBlock, pendingLinkFor, type BlockSuggestion, type PendingLink 
 import { followEdges } from '../../bindings';
 import { chapterNodeId, dropTargets, edgeView, graphView, isChapterNode, type ChapterNode } from '../../graphView';
 import { activeState } from '../../live/active';
-import { useLive, useLiveText } from '../../live/LiveContext';
+import { useLiveText } from '../../live/LiveContext';
 import { innerHandle } from '../../macros';
 import { ConnectMenu } from './ConnectMenu';
 
@@ -55,8 +55,7 @@ function GraphTools({ fitOptions, minimapWidth, blockCount, chapterCount, allFol
 
 /** Which blocks are in the picture at the time cursor: how many, a filter that dims the others, and a jump to them. */
 function ActiveBlocks({ on, chapters, folded, onFlip, onShow }: { on: boolean; chapters: Chapter[]; folded: ReadonlySet<string>; onFlip: (on: boolean) => void; onShow: (ids: string[]) => void }) {
-  const live = useLive();
-  const ids = useLiveText((time) => [...(live?.active ?? [])].filter(([, spans]) => activeState(spans, time)).map(([id]) => id).join('|'));
+  const ids = useLiveText((time, live) => [...(live?.active ?? [])].filter(([, spans]) => activeState(spans, time)).map(([id]) => id).join('|'));
   const shown = ids ? ids.split('|') : [];
   const drawn = () => [...new Set(shown.map((id) => {
     const closed = chapters.find((chapter) => folded.has(chapter.id) && chapter.nodeIds.includes(id));

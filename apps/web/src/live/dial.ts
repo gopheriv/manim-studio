@@ -78,4 +78,5 @@ export function curveDial(node: StudioNode, nodes: readonly StudioNode[], edges:
   }
 }
 
+export const drawsCurve = (componentId: string) => CURVES.has(componentId);
 export const isTracker = (componentId: string) => componentId === TRACKER;

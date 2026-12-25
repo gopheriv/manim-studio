@@ -74,7 +74,7 @@ def serve(arguments: argparse.Namespace) -> None:
     from app import engine as engines
 
     class StandInEngine(engines.ManimCEEngine):
-        def render_command(self, source: Path, media_dir: Path, quality: str) -> list[str]:
+        def render_command(self, source: Path, media_dir: Path, quality: str, *, renderer: str = "cairo") -> list[str]:
             if quality not in {"preview", "production"}:
                 raise ValueError(f"Unsupported render quality '{quality}'.")
             # An argument, not an environment variable: renders run with a reduced environment.

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import { Plus, Volume2, VolumeX, X } from 'lucide-react';
 import { bypassedNodes } from '../../bypass';
 import { animationGroupOwners, isTimelineAnimation } from '../../connectionValidation';
-import { useLive, useLiveText } from '../../live/LiveContext';
+import { useLivePart, useLiveText } from '../../live/LiveContext';
 import { ease } from '../../live/scene';
 import { snapTime, wordStartingAt, type SnapTarget, type SpokenWord } from '../../live/words';
 import { INK } from '../../live/wires';
@@ -55,8 +55,7 @@ type TimelineRowsProps = {
 
 /** Lit while the time cursor is inside the clip. */
 function useRunning(start: number, end: number): boolean {
-  const live = useLive();
-  return useLiveText((time) => !live?.isHeld && time >= start && time < end ? 'on' : '') === 'on';
+  return useLiveText((time, live) => !live?.isHeld && time >= start && time < end ? 'on' : '') === 'on';
 }
 
 function EventClip({ node, event, start, duration, dragging, tint, selected, words, viewStart, visibleDuration, trackWidth, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onSelect, onNudge }: {
@@ -92,7 +91,7 @@ export const TimelineRows = memo(function TimelineRows({
   nodes, edges, events, audioTracks, words, magnet, issue, selectedNodeId, viewStart, visibleDuration, trackWidth, diagnosticId,
   onChange, onUpdateAudioClip, onSelect, onDelete, onOpenAudio, onSnap, onSnapped,
 }: TimelineRowsProps) {
-  const live = useLive();
+  const tints = useLivePart((live) => live?.tints);
   const [clipDrag, setClipDrag] = useState<ClipDrag | null>(null);
   const suppressClickRef = useRef(false);
   const diagnosticControl = useRef<HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>(null);
@@ -221,7 +220,7 @@ export const TimelineRows = memo(function TimelineRows({
         const drag = event && clipDrag?.kind === 'event' && clipDrag.id === event.id && clipDrag.moved ? clipDrag : null;
         const start = drag?.part === 'start' ? drag.value : event?.start ?? 0;
         const duration = drag?.part === 'end' ? drag.value : event?.duration ?? 0;
-        const tint = live?.tints.get(node.id) ?? INK;
+        const tint = tints?.get(node.id) ?? INK;
         const selected = selectedNodeId === node.id || (source !== undefined && selectedNodeId === source.id);
         return (
           <div className={`timeline-row${selected ? ' row-selected' : ''}${affected ? ' row-diagnostic' : ''}${out.has(node.id) ? ' is-out' : ''}`} key={node.id} title={out.has(node.id) ? 'Muted: not in the video' : undefined}>

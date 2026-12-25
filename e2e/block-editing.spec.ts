@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { addBlock, blockItem, browseBlocks, choose, connect, fitGraph, node } from './catalog-helpers';
+import { addBlock, blockItem, browseBlocks, choose, connect, fitGraph, node, openProject } from './catalog-helpers';
+import { stressScene } from './fixtures/stress-scene';
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -269,4 +270,33 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
+});
+
+test('N goes from problem to problem in a large scene, chapter by chapter', async ({ page }) => {
+  // Sixty blocks in two chapters. Each chapter has one unfinished block; a third unfinished one is muted, so it is no problem.
+  const { graph, timeline, scene } = stressScene(60);
+  const loose = (id: string, x: number, bypass?: string) => ({ id, componentId: 'animation.create', parameters: {}, position: { x, y: 900 }, ...(bypass ? { bypass } : {}) });
+  const document = { graph: { ...graph, nodes: [...graph.nodes, loose('late', 1600), loose('early', 0), loose('muted', 800, 'mute')] }, scene,
+    timeline: [...timeline, ...['late', 'early', 'muted'].map((id) => ({ id: `at-${id}`, nodeId: id, start: 1, duration: 1 }))],
+    chapters: [{ id: 'one', name: 'Opening', color: '#58a6ff', nodeIds: ['point', 'early'] }, { id: 'two', name: 'Ending', color: '#f0883e', nodeIds: ['shape-3', 'late'] }] };
+  const made = await page.request.post('/api/projects', { data: { name: `Problems ${Date.now().toString(36)}`, ...document } });
+  expect(made.status(), await made.text()).toBe(201);
+  await page.goto('/');
+  await openProject(page, (await made.json()).id);
+  const check = page.getByRole('region', { name: 'Scene check' });
+  const chosen = page.locator('.react-flow__node.selected');
+  await expect(check).toContainText('1/');
+  await expect(check).toContainText('Opening');
+  await page.keyboard.press('n');
+  await expect(chosen).toHaveAttribute('data-id', 'early');
+  await page.keyboard.press('n');
+  await expect(check).toContainText('Ending');
+  await expect(chosen).toHaveAttribute('data-id', 'late');
+  await expect(chosen).toBeInViewport();
+  await page.keyboard.press('Shift+N');
+  await expect(check).toContainText('Opening');
+  await expect(chosen).toHaveAttribute('data-id', 'early');
+  await expect(chosen).toBeInViewport();
+  // Going there is no edit, so opening the project was not stopped by it.
+  await expect(page.locator('.status')).not.toContainText('Could not open');
 });

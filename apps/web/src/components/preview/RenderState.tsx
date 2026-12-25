@@ -56,7 +56,7 @@ export function RenderProgressRow({ job, label, backend, elapsed, note, onCancel
         {progress?.currentLabel && (nodeId
           ? <button type="button" className="link cut" title="Show this block" onClick={() => onShowBlock(nodeId)}>{progress.currentLabel}</button>
           : <span className="cut">{progress.currentLabel}</span>)}
-        {job.status === 'queued' && job.message && <span>{job.message}</span>}
+        {(job.status === 'queued' || job.message?.startsWith('Reconnecting ')) && job.message && <span>{job.message}</span>}
         {(job.attempt ?? 0) > 1 && <span>Attempt {job.attempt}</span>}
         {note && !count && <span>{note}</span>}
         <span className="render-times mono">

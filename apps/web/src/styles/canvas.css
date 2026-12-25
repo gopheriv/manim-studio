@@ -104,6 +104,7 @@
 .is-warn > .health-mark { color: var(--warn); }
 .is-good > .health-mark { color: var(--good); }
 .health-text { min-width: 0; margin-right: 4px; text-align: left; }
+.health-chapter { flex: 0 1 auto; min-width: 48px; max-width: 160px; }
 button.health-text:hover { text-decoration: underline; text-underline-offset: 3px; }
 .health > .btn { flex: none; }
 

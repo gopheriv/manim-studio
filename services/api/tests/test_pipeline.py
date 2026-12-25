@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.pipeline.msir import MathStoryboard, beat_prompt, storyboard_schema
-from app.pipeline.orchestrator import Pipeline, PipelineRequest, PipelineTools
+from app.pipeline.orchestrator import Pipeline, PipelineRequest, PipelineTools, _frame_times
 from app.schemas import GeneratedGraphAddition, GraphGenerationResponse, GraphNode, GraphRequest, TimelineEvent
 from app.visual.vision_review import VisionFinding
 
@@ -146,6 +146,11 @@ def test_vision_findings_drive_a_targeted_repair_and_one_confirming_render():
     issue = fake.repairs[-1][0]
     assert issue.code == "parameter.layout" and issue.node_id == "title" and "x" in issue.parameters
     assert outcome.state["repairs"][-1]["stage"] == "inspecting"
+
+
+def test_the_moments_the_model_was_shown_are_reported_once_and_in_order():
+    assert _frame_times(SimpleNamespace(frames=[SimpleNamespace(time=time) for time in (2.0, 0.5, 2.0)])) == [0.5, 2.0]
+    assert _frame_times(SimpleNamespace(frames=None)) == []
 
 
 def test_stopping_is_never_swallowed():

@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .account_context import hosted_mode
 from .config import get_settings, parse_positive_int_env
 from .observability.middleware import apply_security_headers
-from .telemetry import record
+from .telemetry import record, registry
 
 _logger = logging.getLogger(__name__)
 
@@ -128,6 +128,8 @@ class _SlidingWindow:
         self._redis_script = None
         self._redis_backoff_until = 0.0
         self._redis_failure_backoff_seconds = _REDIS_FAILURE_BACKOFF_SECONDS
+        # Since when shared limits were asked for but each process counts on its own.
+        self._degraded_since: float | None = None
         if redis_url:
             try:
                 import redis
@@ -137,12 +139,52 @@ class _SlidingWindow:
             except Exception:
                 _logger.warning("Could not initialize Redis rate limiter; falling back to in-process window")
                 self._redis = None
+                self._redis_failed()
 
     def _should_use_redis(self) -> bool:
         if self._redis_script is None:
             return False
         with self.lock:
             return self.clock() >= self._redis_backoff_until
+
+    def _redis_failed(self) -> None:
+        now = self.clock()
+        with self.lock:
+            self._redis_backoff_until = now + self._redis_failure_backoff_seconds
+            if self._degraded_since is None:
+                self._degraded_since = now
+            degraded = now - self._degraded_since
+        # One event for each failed attempt, so a monitor that reads only the latest log still sees how long it lasts.
+        record("rate_limiter", backend="local", degraded_seconds=int(degraded))
+
+    def _redis_answered(self) -> None:
+        if self._degraded_since is None:
+            return
+        with self.lock:
+            since, self._degraded_since = self._degraded_since, None
+        if since is not None:
+            record("rate_limiter", backend="redis", degraded_seconds=0, recovered_after_seconds=int(self.clock() - since))
+
+    def status(self) -> tuple[str, float]:
+        """The backend that counts requests now, and for how many seconds it has replaced Redis."""
+        with self.lock:
+            degraded = 0.0 if self._degraded_since is None else max(0.0, self.clock() - self._degraded_since)
+            shared = self._redis_script is not None and self._degraded_since is None
+        return "redis" if shared else "local", degraded
+
+    def publish(self) -> None:
+        """Set the limiter's gauges. Redis is asked first, so an outage or its end shows without any limited request."""
+        if self._redis is not None and self._should_use_redis():
+            try:
+                self._redis.ping()
+                self._redis_answered()
+            except Exception:
+                self._redis_failed()
+        backend, degraded = self.status()
+        access = "hosted" if hosted_mode() else "local"
+        for name in ("redis", "local"):
+            registry.rate_limiter_backend.set(name == backend, backend=name, access=access)
+        registry.rate_limiter_degraded.set(degraded, access=access)
 
     def admit(self, name: str, client: str) -> float | None:
         """Record an admitted request, or return the seconds until one would be admitted."""
@@ -157,10 +199,11 @@ class _SlidingWindow:
                     keys=[f"manim_studio:rl:{name}:{client}"],
                     args=[window_ms, limit.requests, member],
                 )
-                return max(0.001, float(retry_ms) / 1000.0) if int(retry_ms) > 0 else None
+                wait = max(0.001, float(retry_ms) / 1000.0) if int(retry_ms) > 0 else None
+                self._redis_answered()
+                return wait
             except Exception:
-                with self.lock:
-                    self._redis_backoff_until = self.clock() + self._redis_failure_backoff_seconds
+                self._redis_failed()
                 _logger.warning(
                     "Redis rate limit check failed; falling back to in-process window for %.0fs",
                     self._redis_failure_backoff_seconds,
@@ -244,6 +287,8 @@ class HostedControls:
             await self.app(scope, receive, send)
             return
         path, method = scope.get("path", ""), scope.get("method", "GET")
+        if path == "/metrics":
+            await run_in_threadpool(self.limiter.publish)
         if not path.startswith("/api/") or method == "OPTIONS":
             await self.app(scope, receive, send)
             return

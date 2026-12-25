@@ -493,7 +493,7 @@ class Pipeline:
                 self.state["vision"] = {"status": "failed", "detail": str(detail)[:300]}
                 review = None
             if review is not None:
-                self.state["vision"] = {"status": review.status, "model": review.model,
+                self.state["vision"] = {"status": review.status, "model": review.model, "times": _frame_times(review),
                                         "issues": [issue.model_dump(mode="json", by_alias=True) for issue in review.issues]}
                 issues, sources = self._vision_issues(review, manifest, reviewed_scene)
                 if not changed and (repaired := self._repair("inspecting", self.scene, issues)) is not None:
@@ -558,7 +558,8 @@ class Pipeline:
                         if previous["severity"] != "low" and not _sampled(getattr(review, "frames", None), previous["time"]):
                             unresolved.append({**previous, "unconfirmed": True})
                 status = "needs_revision" if unresolved else review.status
-                self.state["visionAfterRepair"] = {"status": status, "model": review.model, "issues": [*issues, *unresolved]}
+                self.state["visionAfterRepair"] = {"status": status, "model": review.model, "times": _frame_times(review),
+                                                    "issues": [*issues, *unresolved]}
             else:
                 self.state["visionAfterRepair"] = {"status": "failed", "detail": review_error or "Review returned no result."}
         visual = manifest.visual_report.findings if manifest is not None and manifest.visual_report else []
@@ -634,6 +635,11 @@ class Pipeline:
         return PipelineOutcome(candidate=self.scene, summary=summary[:500], state=self.state, preview_job_id=job_id,
                                evidence_ids=list(dict.fromkeys(self.evidence_ids))[:24],
                                retrieved=list(self.retrieved.values())[:24])
+
+
+def _frame_times(review: VisionReview) -> list[float]:
+    """The moments of the preview that the model was shown."""
+    return sorted({frame.time for frame in getattr(review, "frames", None) or []})
 
 
 def _existing_items[T: (GraphEdge, TimelineEvent)](original: list[T], candidate: list[T]) -> list[T]:

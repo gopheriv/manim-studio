@@ -73,7 +73,9 @@ export function useLiveSession({ nodes, edges, timeline, duration, clock, sceneK
   const motions = useMemo(() => new Map(scene.trackers.map((tracker) => [tracker.id, trackerMotion(tracker.id, liveNodes, edges, timeline)])), [edges, liveNodes, scene.trackers, timeline]);
   const motionAt = useCallback((trackerId: string, time: number) => motions.get(trackerId)?.(time) ?? 0, [motions]);
   const valueAt = useCallback((trackerId: string, time: number) => held[trackerId] ?? motionAt(trackerId, time), [held, motionAt]);
-  const tints = useMemo(() => blockTints(liveNodes, edges), [edges, liveNodes]);
+  // The same colours stay the same map, so that a dragged number does not redraw every block and timeline row.
+  const colours = useMemo(() => JSON.stringify([...blockTints(liveNodes, edges)]), [edges, liveNodes]);
+  const tints = useMemo(() => new Map(JSON.parse(colours) as Array<[string, string]>), [colours]);
   const spans = useMemo(() => wireSpans(nodes, edges, timeline), [edges, nodes, timeline]);
   const active = useMemo(() => activeSpans(nodes, edges, timeline), [edges, nodes, timeline]);
   const carried = useMemo(() => heldWires(isHeld ? nodes : NO_NODES, edges, held), [edges, held, isHeld, nodes]);

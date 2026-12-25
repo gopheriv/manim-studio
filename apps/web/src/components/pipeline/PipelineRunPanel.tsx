@@ -1,5 +1,6 @@
 import { AlertCircle, Check, CircleDashed, LoaderCircle, X } from 'lucide-react';
 import type { ClaimOutcome, LessonProblem, LessonStatus, PipelineClaim, PipelineRun, TwinFinding } from '../../types';
+import { timesText } from '../../checkCoverage';
 import { isPipelineActive, PIPELINE_STAGES } from '../../workspace/pipelineStatus';
 
 export { isPipelineActive };
@@ -111,7 +112,7 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
       })}</ol>
     </div>}
     {twin && <div className="pipeline-section">
-      <div className="pipeline-section-title">VISUAL TWIN · {twin.passed ? 'passed' : 'issues remain'} · {twin.samples} samples{twin.gaps.length ? ` · ${twin.gaps.length} block${twin.gaps.length === 1 ? '' : 's'} need a rendered frame` : ''}</div>
+      <div className="pipeline-section-title">VISUAL TWIN · {!twin.passed ? 'issues remain' : twin.gaps.length ? 'no issues in what could be checked' : 'passed'} · {twin.samples} samples{twin.gaps.length ? ` · ${twin.gaps.length} block${twin.gaps.length === 1 ? '' : 's'} need a rendered frame` : ''}</div>
       {twinFindings.length > 0 && <ul className="pipeline-findings">{twinFindings.slice(0, 8).map((finding, index) => <li key={`${finding.code}-${index}`}>
         {finding.nodeId
           ? <button type="button" className="text-button" onClick={() => onFocusNode(finding.nodeId!, finding.message)}>{finding.severity === 'error' ? '●' : '○'} {finding.message}</button>
@@ -136,6 +137,7 @@ export default function PipelineRunPanel({ run, onCancel, onFocusNode, onRenderF
     </div>}
     {vision && <div className="pipeline-section">
       <div className="pipeline-section-title">{hasFinalVision ? 'FINAL VISION' : 'VISION'} · {vision.status}{vision.model ? ` · ${vision.model}` : ''}</div>
+      {!!vision.times?.length && <small>Looked at {vision.times.length} frame{vision.times.length === 1 ? '' : 's'}, at {timesText(vision.times)}.</small>}
       {vision.detail && <small>{vision.detail}</small>}
       {recheck && !hasFinalVision && <p>Vision could not confirm the repaired preview. The earlier review is shown here.</p>}
       {(vision.issues?.length ?? 0) > 0 && <ul className="pipeline-findings">{vision.issues!.map((issue, index) => {

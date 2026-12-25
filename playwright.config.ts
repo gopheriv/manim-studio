@@ -15,6 +15,10 @@ const visionUrl = `http://127.0.0.1:${visionPort}`;
 const proposalFixture = process.env.MANIM_STUDIO_E2E_PROPOSALS === '1';
 const proposalPort = Number(process.env.MANIM_STUDIO_E2E_PROPOSAL_PORT ?? 8023);
 const proposalUrl = `http://127.0.0.1:${proposalPort}`;
+// A private renderer that draws test patterns, for remote-contract.spec.ts alone: the editor then renders nothing itself.
+const remoteFixture = process.env.MANIM_STUDIO_E2E_REMOTE === '1';
+const remotePort = Number(process.env.MANIM_STUDIO_E2E_REMOTE_PORT ?? 8024);
+const remoteUrl = `http://127.0.0.1:${remotePort}`;
 // Without a fixture no provider is set up, whatever this computer's environment holds. A server that only counts takes
 // the place of all of them, so a test can prove that nothing was called (and no key was used).
 const providerFree = !visionFixture && !proposalFixture;
@@ -46,12 +50,13 @@ export default defineConfig({
     ...(visionFixture ? [{ command: `node e2e/fixtures/vision-provider.mjs ${visionPort}`, url: `${visionUrl}/health`, timeout: 10_000 }] : []),
     ...(proposalFixture ? [{ command: `node e2e/fixtures/proposal-provider.mjs ${proposalPort}`, url: `${proposalUrl}/health`, timeout: 10_000 }] : []),
     ...(providerFree ? [{ command: `node e2e/fixtures/no-provider.mjs ${noProviderPort}`, url: `${noProviderUrl}/health`, timeout: 10_000 }] : []),
+    ...(remoteFixture ? [{ command: `node e2e/fixtures/private-renderer.mjs ${remotePort} "${apiPython}" "${dataDir}"`, url: `${remoteUrl}/health`, timeout: 120_000 }] : []),
     {
       command: `"${apiPython}" -m uvicorn app.main:app --host 127.0.0.1 --port ${apiPort}`,
       cwd: 'services/api',
       url: `${apiUrl}/api/health`,
       timeout: 120_000,
-      reuseExistingServer: !process.env.CI && !visionFixture && !proposalFixture,
+      reuseExistingServer: !process.env.CI && !visionFixture && !proposalFixture && !remoteFixture,
       env: {
         ...process.env,
         MANIM_STUDIO_DATA_DIR: dataDir,
@@ -63,6 +68,13 @@ export default defineConfig({
           MANIM_STUDIO_OPENAI_BASE_URL: `${noProviderUrl}/v1`,
           MANIM_STUDIO_OLLAMA_URL: noProviderUrl,
           OPENAI_API_KEY: '',
+        } : {}),
+        ...(remoteFixture ? {
+          MANIM_STUDIO_RENDER_QUEUE: 'remote',
+          MANIM_STUDIO_RENDERER_URL: remoteUrl,
+          MANIM_STUDIO_RENDERER_TOKEN_FILE: join(dataDir, 'renderer.token'),
+          MANIM_STUDIO_RENDERER_NAME: 'test-renderer',
+          MANIM_STUDIO_RENDERER_POLL_SECONDS: '0.5',
         } : {}),
         ...(visionFixture ? {
           MANIM_STUDIO_VISION_PROVIDER: 'openai',

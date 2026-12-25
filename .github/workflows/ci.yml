@@ -212,6 +212,10 @@ jobs:
         env:
           MANIM_STUDIO_E2E_VISION: '1'
         run: npx playwright test e2e/vision-review.spec.ts
+      - name: Remote rendering with a disposable stand-in renderer
+        env:
+          MANIM_STUDIO_E2E_REMOTE: '1'
+        run: npx playwright test e2e/remote-contract.spec.ts
       - uses: actions/upload-artifact@v5
         if: failure()
         with:

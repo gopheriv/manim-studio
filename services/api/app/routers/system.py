@@ -4,17 +4,20 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import shutil
+from datetime import UTC, datetime
 from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .. import api_support, model_gateway
 from ..ai import llm_is_configured
 from ..config import get_settings
-from ..db import database_is_ready
+from ..db import database_is_ready, session_scope
 from ..engine import renderer_capabilities
+from ..models import RenderJobRecord
 from ..observability.metrics import render_prometheus
 from ..registry import COMPONENT_BY_ID
 from ..remote_renderer import (
@@ -69,12 +72,24 @@ def _check_broker() -> bool:
         return False
 
 
+def _oldest_queued_seconds() -> float | None:
+    """How long the oldest queued render has waited, over all accounts. None when the database does not answer."""
+    try:
+        with session_scope() as session:
+            queued = session.scalar(select(func.min(RenderJobRecord.created_at)).where(RenderJobRecord.status == "queued"))
+    except SQLAlchemyError:
+        return None
+    if queued is None:
+        return 0.0
+    return max(0.0, (datetime.now(UTC) - (queued if queued.tzinfo else queued.replace(tzinfo=UTC))).total_seconds())
+
+
 @router.get("/metrics", include_in_schema=False)
 async def metrics() -> Response:
     """Internal Prometheus text exposition endpoint (blocked from public ingress by Nginx)."""
     active = len(getattr(api_support.render_manager, "active", ()))
     return Response(
-        content=render_prometheus(active_renders=active),
+        content=render_prometheus(active_renders=active, queue_age=await asyncio.to_thread(_oldest_queued_seconds)),
         media_type="text/plain; version=0.0.4; charset=utf-8",
         headers={"Cache-Control": "no-store"},
     )

@@ -2,6 +2,7 @@ import { bypassedNodes } from './bypass';
 import { showWithOptions } from './connectionSuggestions';
 import { animationGroupOwners, connectable, isPortConnectionCompatible, isTimelineAnimation } from './connectionValidation';
 import { isOverlap } from './authoring';
+import { chapterByNode } from './chapters';
 import { blockNames } from './macros';
 import { componentMapFor } from './store';
 import type { Chapter, ComponentDefinition, FormulaEngine, PortDefinition, RenderBackend, SceneRequirements, StudioEdge, StudioNode, TimelineEvent, ValidationIssue } from './types';
@@ -23,6 +24,8 @@ export type HealthItem = {
   level: 'bad' | 'warn' | 'note';
   text: string;
   nodeId?: string;
+  /** The chapter of the block, so that the points of a large graph come chapter by chapter. */
+  chapter?: string;
   fixes: Array<{ label: string; fix: HealthFix }>;
 };
 
@@ -98,13 +101,15 @@ export function findHealth({ nodes, edges, timeline, chapters = [], components, 
     }
   }
 
-  const clashes = issues.filter(isOverlap);
-  if (clashes.length) {
-    const [first] = clashes;
-    const other = timeline.find((event) => event.id === first.relatedEventId);
-    const pair = other && first.nodeId ? `${names.get(other.nodeId)} and ${names.get(first.nodeId)} change the same thing at ${(first.start ?? 0).toFixed(2)} s` : first.message.replace(/\.$/, '');
-    items.push({ key: `clash:${first.eventId}`, level: 'bad', nodeId: first.nodeId ?? undefined, text: `${pair}${clashes.length > 1 ? `, and ${clashes.length - 1} more` : ''}.`,
-      fixes: [{ label: 'Stagger automatically', fix: { kind: 'stagger' } }, { label: 'Show', fix: { kind: 'jump', issue: first } }] });
+  const seen = new Set<string>();
+  for (const clash of issues.filter(isOverlap)) {
+    const key = `clash:${[clash.eventId, clash.relatedEventId].sort().join(':')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const other = timeline.find((event) => event.id === clash.relatedEventId);
+    items.push({ key, level: 'bad', nodeId: clash.nodeId ?? undefined,
+      text: other && clash.nodeId ? `${names.get(other.nodeId)} and ${names.get(clash.nodeId)} change the same thing at ${(clash.start ?? 0).toFixed(2)} s.` : clash.message,
+      fixes: [{ label: 'Stagger automatically', fix: { kind: 'stagger' } }, { label: 'Show', fix: { kind: 'jump', issue: clash } }] });
   }
   for (const issue of issues) {
     if (isOverlap(issue) || OWN_CODES.has(issue.code)) continue;
@@ -150,5 +155,19 @@ export function findHealth({ nodes, edges, timeline, chapters = [], components, 
     items.push({ key: 'bypass', level: 'note', text: solo ? `Solo is on: ${gone.size} of ${nodes.length} blocks are left out of the video.` : `${gone.size} block${gone.size === 1 ? ' is' : 's are'} muted and left out of the video.`,
       fixes: [{ label: solo ? 'Turn solo off' : 'Unmute all', fix: { kind: 'unmute' } }] });
   }
-  return items.map((item, index) => ({ item, index })).sort((left, right) => LEVELS[left.item.level] - LEVELS[right.item.level] || left.index - right.index).map(({ item }) => item);
+  const owner = chapterByNode(chapters);
+  const order = new Map(chapters.map((chapter, index) => [chapter.id, index]));
+  return items.map((item, index) => {
+    const chapter = item.nodeId ? owner.get(item.nodeId) : undefined;
+    return { item: chapter ? { ...item, chapter: chapter.name } : item, index, place: chapter ? order.get(chapter.id)! : chapters.length };
+  }).sort((left, right) => LEVELS[left.item.level] - LEVELS[right.item.level] || left.place - right.place || left.index - right.index).map(({ item }) => item);
+}
+
+/** What to show for a point: the input that is empty, the moment of a clash, or else the block. Null where the point is about the whole scene. */
+export function problemFocus({ fixes, nodeId }: HealthItem): ValidationIssue | null {
+  for (const { fix } of fixes) {
+    if (fix.kind === 'jump') return fix.issue;
+    if (fix.kind === 'port') return { code: 'port.required', message: '', nodeId: fix.nodeId, portId: fix.portId };
+  }
+  return nodeId ? { code: 'scene.check', message: '', nodeId } : null;
 }

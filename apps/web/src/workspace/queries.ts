@@ -22,6 +22,7 @@ export const queryKeys = {
   renderManifest: (jobId: string | undefined) => ['render-manifest', jobId] as const,
   visionReview: (jobId: string) => ['vision-review', jobId] as const,
   proposalRun: (runId: string | undefined) => ['proposal-run', runId] as const,
+  proposalLayout: (digest: string) => ['proposal-layout', digest] as const,
   proposalCandidate: (jobId: string | undefined) => ['proposal-candidate', jobId] as const,
   pipelineRun: (runId: string | undefined) => ['pipeline-run', runId] as const,
 };

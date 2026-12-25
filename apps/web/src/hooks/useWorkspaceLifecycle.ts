@@ -39,6 +39,7 @@ import {
   bootWorkspaceWithRecovery,
   openProjectWithRecovery,
   restoreWorkspaceDraftWithDeps,
+  sameGraph,
   type RestoredDraftResult,
 } from '../workspace/recovery';
 import type { BusyAction, DockTab, WorkspaceMessage } from '../workspace/types';
@@ -623,7 +624,7 @@ export function useWorkspaceLifecycle({
         request.assertCurrent();
         const state = useStudio.getState();
         if (name !== projectNameRef.current || state.project?.id !== original.project?.id ||
-            state.nodes !== original.nodes || state.edges !== original.edges || state.timeline !== original.timeline ||
+            !sameGraph(state, original) || state.timeline !== original.timeline ||
             state.audioTracks !== original.audioTracks || state.chapters !== original.chapters || state.scene !== original.scene) {
           throw new Error('The current project changed while loading. Your changes have been kept');
         }

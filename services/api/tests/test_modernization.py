@@ -8,8 +8,9 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -482,6 +483,54 @@ def test_redis_rate_limiter_lua_clock_unique_member_non_blocking_and_backoff() -
     assert fail_count == 1  # Redis probed only once during backoff window
     assert r1 is None and r2 is None
     assert r3 is not None and r3 > 0  # In-process fallback enforced limit=2
+
+
+def test_a_limiter_that_loses_redis_says_so_until_redis_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, up = [100.0], [True]
+
+    def answer(**_kwargs) -> int:
+        if not up[0]:
+            raise ConnectionError("redis unreachable")
+        return 0
+
+    limiter = _SlidingWindow({"ai": RateLimit(2, 60.0)}, clock=lambda: now[0])
+    assert limiter.status() == ("local", 0.0)  # Nothing else was asked for, so this is no outage.
+    limiter._redis_script, limiter._redis = answer, SimpleNamespace(ping=answer)
+    assert limiter.status() == ("redis", 0.0)
+    up[0] = False
+    limiter.admit("ai", "10.0.0.1")
+    now[0] += 40
+    limiter.admit("ai", "10.0.0.1")  # Redis is asked again and fails again: the outage goes on.
+    monkeypatch.setattr("app.hosted_controls.hosted_mode", lambda: True)
+    limiter.publish()
+    assert limiter.status() == ("local", 40.0)
+    text = render_prometheus(queue_age=12.5)
+    assert 'manim_studio_rate_limiter_backend{backend="local",access="hosted"} 1' in text
+    assert 'manim_studio_rate_limiter_backend{backend="redis",access="hosted"} 0' in text
+    assert 'manim_studio_rate_limiter_degraded_seconds{access="hosted"} 40' in text
+    assert "manim_studio_render_queue_oldest_seconds 12.5" in text
+    # Redis comes back while nobody sends a limited request: reading the metrics finds out.
+    up[0] = True
+    now[0] += 20
+    limiter.publish()
+    assert limiter.status() == ("redis", 0.0)
+    assert 'manim_studio_rate_limiter_degraded_seconds{access="hosted"} 0' in render_prometheus()
+    assert "manim_studio_render_queue_oldest_seconds NaN" in render_prometheus()
+
+
+def test_metrics_show_the_age_of_the_oldest_queued_render(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("MANIM_STUDIO_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    db.engine_for_url()
+    client = TestClient(studio_app)
+    assert "manim_studio_render_queue_oldest_seconds 0\n" in client.get("/metrics").text
+    with db.session_scope() as session:
+        for status, minutes in (("queued", 3), ("queued", 1), ("running", 60)):
+            since = datetime.now(UTC) - timedelta(minutes=minutes)
+            session.add(RenderJobRecord(id=str(uuid4()), status=status, quality="preview", request_data={}, logs_path="render.log",
+                                        created_at=since, updated_at=since))
+    line = next(line for line in client.get("/metrics").text.splitlines() if line.startswith("manim_studio_render_queue_oldest_seconds"))
+    assert 180 <= float(line.split()[1]) < 200
 
 
 def test_render_manager_publish_output_routes_through_set_status(

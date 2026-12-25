@@ -7,6 +7,7 @@ Runs on the Docker host from a systemd timer (deploy/monitor/). Standard library
 - the TLS certificate: it must verify and have more than MONITOR_CERT_MIN_HOURS left (IP certificates last ~6 days);
 - free disk space on MONITOR_DISK_PATHS;
 - persistent API errors: HTTP 5xx responses in the API's request log over the last 10 minutes;
+- shared rate limits: the API must not have counted requests without Redis for MONITOR_LIMITER_DEGRADED_SECONDS;
 - renders: the oldest queued job, a running job with no progress, and failures in the last hour (read from PostgreSQL
   inside the Compose `db` container);
 - backups: /var/lib/manim-studio/backup-status.json must show a success within MONITOR_BACKUP_MAX_AGE_HOURS and no error.
@@ -28,6 +29,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +59,7 @@ class Settings:
     stalled_render_seconds: float = 1200
     failed_renders_per_hour: int = 5
     api_errors_per_10_minutes: int = 10
+    limiter_degraded_seconds: float = 300
     backup_status: str = "/var/lib/manim-studio/backup-status.json"
     backup_max_age_hours: float = 26
     state_file: str = "/var/lib/manim-studio-monitor/state.json"
@@ -86,6 +89,7 @@ class Settings:
             stalled_render_seconds=number("MONITOR_STALLED_RENDER_SECONDS", 1200),
             failed_renders_per_hour=int(number("MONITOR_FAILED_RENDERS_PER_HOUR", 5)),
             api_errors_per_10_minutes=int(number("MONITOR_API_ERRORS_PER_10_MINUTES", 10)),
+            limiter_degraded_seconds=number("MONITOR_LIMITER_DEGRADED_SECONDS", 300),
             backup_status=env.get("MONITOR_BACKUP_STATUS", "/var/lib/manim-studio/backup-status.json"),
             backup_max_age_hours=number("MONITOR_BACKUP_MAX_AGE_HOURS", 26),
             state_file=env.get("MONITOR_STATE_FILE", "/var/lib/manim-studio-monitor/state.json"),
@@ -107,6 +111,7 @@ class Readings:
     disk_errors: dict[str, str] = field(default_factory=dict)
     api_errors: int | None = None
     api_errors_error: str | None = None
+    limiter_degraded: float = 0
     renders: dict[str, float] | None = None
     renders_error: str | None = None
     backup: dict[str, object] | None = None
@@ -166,22 +171,33 @@ def render_stats(settings: Settings) -> tuple[dict[str, float] | None, str | Non
         return None, f"unexpected database answer: {error}"
 
 
-def count_server_errors(log_text: str) -> int:
-    """Count http_request telemetry events with a 5xx status in the API's container log."""
-    errors = 0
+def _events(log_text: str, name: str) -> Iterator[dict[str, object]]:
+    """The telemetry events of one kind in the API's container log, oldest first."""
     for line in log_text.splitlines():
-        start = line.find('{"event":"http_request"')
+        start = line.find(f'{{"event":"{name}"')
         if start < 0:
             continue
         try:
-            status = json.loads(line[start:]).get("status")
+            yield json.loads(line[start:])
         except ValueError:
             continue
-        errors += isinstance(status, int) and status >= 500
-    return errors
 
 
-def api_errors(settings: Settings) -> tuple[int | None, str | None]:
+def count_server_errors(log_text: str) -> int:
+    """Count http_request telemetry events with a 5xx status in the API's container log."""
+    return sum(isinstance(status := event.get("status"), int) and status >= 500 for event in _events(log_text, "http_request"))
+
+
+def limiter_degraded_seconds(log_text: str) -> float:
+    """How long the API had counted rate-limited requests without Redis when it last said so, 0 after it recovered."""
+    seconds = 0.0
+    for event in _events(log_text, "rate_limiter"):
+        value = event.get("degraded_seconds")
+        seconds = float(value) if isinstance(value, int | float) else 0.0
+    return seconds
+
+
+def api_log(settings: Settings) -> tuple[str | None, str | None]:
     if not settings.compose:
         return None, "MONITOR_COMPOSE is not set, so API errors cannot be read"
     try:
@@ -191,7 +207,7 @@ def api_errors(settings: Settings) -> tuple[int | None, str | None]:
         return None, f"could not read the API log: {error}"
     if result.returncode != 0:
         return None, f"could not read the API log: {result.stderr.strip()[-300:]}"
-    return count_server_errors(result.stdout + result.stderr), None
+    return result.stdout + result.stderr, None
 
 
 def backup_status(settings: Settings) -> tuple[dict[str, object] | None, str | None]:
@@ -208,7 +224,10 @@ def collect(settings: Settings) -> Readings:
     readings.ready_status, readings.ready_error = check_ready(settings)
     readings.cert_hours_left, readings.cert_error = certificate_hours_left(settings)
     readings.disks, readings.disk_errors = disk_usage(settings.disk_paths)
-    readings.api_errors, readings.api_errors_error = api_errors(settings)
+    log_text, readings.api_errors_error = api_log(settings)
+    if log_text is not None:
+        readings.api_errors = count_server_errors(log_text)
+        readings.limiter_degraded = limiter_degraded_seconds(log_text)
     readings.renders, readings.renders_error = render_stats(settings)
     readings.backup, readings.backup_error = backup_status(settings)
     return readings
@@ -248,6 +267,9 @@ def evaluate(readings: Readings, settings: Settings, now: datetime) -> dict[str,
     elif readings.api_errors is not None and readings.api_errors >= settings.api_errors_per_10_minutes:
         alerts["api-errors"] = (f"The API returned {readings.api_errors} server errors (HTTP 5xx) in the last 10 minutes. "
                                 "Check `docker compose logs api`.")
+    if readings.limiter_degraded >= settings.limiter_degraded_seconds:
+        alerts["limiter"] = (f"The API has counted requests without Redis for {readings.limiter_degraded / 60:.0f} min, so rate "
+                             "limits are looser than configured. Check `docker compose ps redis`.")
     if readings.renders_error:
         alerts["renders"] = f"Render health is unknown: {readings.renders_error}."
     elif readings.renders is not None:

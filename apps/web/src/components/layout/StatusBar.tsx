@@ -60,7 +60,7 @@ export function StatusBar({ message, job, renderActive, renderElapsed, problems,
         </span>
       ) : hint ? <span className="job"><span className="cut">{hint}</span></span> : problems > 0 ? (
         <span className="job">{problems} problem{problems === 1 ? '' : 's'} in the graph
-          <button type="button" className="link" onClick={onShowProblem}>Show block</button></span>
+          <button type="button" className="link" onClick={onShowProblem}>Next problem</button></span>
       ) : <span className="job">Ready</span>}
       <span className="grow" />
       <span role="status" aria-label="Renderer status" title={renderer.title}>{renderer.text}</span>

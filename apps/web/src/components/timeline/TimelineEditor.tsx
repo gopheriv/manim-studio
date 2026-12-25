@@ -4,7 +4,7 @@ import { chapterRibbon } from '../../chapters';
 import { partText, SHORTEST_PART } from '../../renderPart';
 import { usePlayheadTime } from '../../hooks/usePlayheadTime';
 import type { StudioTransportControls } from '../../hooks/useStudioTransport';
-import { useLive, useLiveText } from '../../live/LiveContext';
+import { useLivePart, useLiveText } from '../../live/LiveContext';
 import type { Voice } from '../../live/useVoice';
 import type { SnapTarget } from '../../live/words';
 import { getTimelineView, timelineExtent, timelinePercent, timelineTicks } from '../../timeline';
@@ -39,10 +39,10 @@ export function TimelineTools({ transport, zoom, renderBlocked, onRenderPart, on
 }
 
 function Cursor({ viewStart, visibleDuration, onScrub }: { viewStart: number; visibleDuration: number; onScrub: (event: ReactPointerEvent<HTMLElement>) => void }) {
-  const live = useLive();
+  const held = useLivePart((live) => Boolean(live?.isHeld));
   const left = useLiveText((time) => timelinePercent(time, viewStart, visibleDuration).toFixed(3));
   const at = Number(left);
-  return at < -0.01 || at > 100.01 ? null : <div className={`cursor${live?.isHeld ? ' held' : ''}`} style={{ left: `${left}%` }} onPointerDown={onScrub} />;
+  return at < -0.01 || at > 100.01 ? null : <div className={`cursor${held ? ' held' : ''}`} style={{ left: `${left}%` }} onPointerDown={onScrub} />;
 }
 
 /** Keyboard and assistive control of the time cursor. The pointer uses the scale it lies on. */

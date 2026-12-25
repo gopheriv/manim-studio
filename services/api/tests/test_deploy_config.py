@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 
+from app.observability.metrics import registry
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 NGINX_CONF_PATH = REPO_ROOT / "deploy" / "nginx.conf"
@@ -117,3 +119,13 @@ def test_nginx_hosted_tls_hardening_without_localhost_hsts() -> None:
     nginx_text = NGINX_CONF_PATH.read_text(encoding="utf-8")
     assert "Strict-Transport-Security" not in hosted_text
     assert "Strict-Transport-Security" not in nginx_text
+
+
+def test_every_alert_reads_a_metric_the_api_exports():
+    rules = [rule for group in yaml.safe_load((REPO_ROOT / "deploy/observability/alerts.yml").read_text(encoding="utf-8"))["groups"]
+             for rule in group["rules"]]
+    known = {collector.name for collector in registry.all_collectors()}
+    for rule in rules:
+        for name in re.findall(r"manim_studio_\w+", rule["expr"]):
+            assert name in known or re.sub(r"_(bucket|count|sum)$", "", name) in known, f"{rule['alert']} reads {name}"
+    assert {"ManimStudioRateLimiterDegraded", "ManimStudioRenderQueueStalled"} <= {rule["alert"] for rule in rules}

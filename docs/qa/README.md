@@ -40,7 +40,7 @@ Errors log `Status` is `open`, `fixed` or `retested`. `Severity` is **Logic** (a
 
 **How it was tested.**
 
-- Local: the full Playwright suite (`npx playwright test`), the fixture specs (`MANIM_STUDIO_E2E_PROPOSALS=1` for proposal-decisions and ai-pipeline, `MANIM_STUDIO_E2E_VISION=1` for vision-review), `pytest` in `services/api`, and `npm run typecheck`, `npm run lint` and `npm test` in `apps/web`.
+- Local: the full Playwright suite (`npx playwright test`), the fixture specs (`MANIM_STUDIO_E2E_PROPOSALS=1` for proposal-decisions and ai-pipeline, `MANIM_STUDIO_E2E_VISION=1` for vision-review, `MANIM_STUDIO_E2E_REMOTE=1` for remote-contract), `pytest` in `services/api`, and `npm run typecheck`, `npm run lint` and `npm test` in `apps/web`.
 - Hosted: a local HTTPS stack, with the API in hosted mode (`MANIM_STUDIO_ACCESS_MODE=hosted`, public origin `https://localhost:5443`) behind a TLS proxy, synthetic accounts and the operator CLI. On it ran the hosted Playwright specs (`MANIM_STUDIO_E2E_HOSTED_URL`, `MANIM_STUDIO_E2E_HOSTED_ACCOUNTS`, `MANIM_STUDIO_E2E_OPERATOR`, `MANIM_STUDIO_E2E_LOCAL_CERT=1`), API and browser probes, and a second API run with tiny limits (4-byte storage quota, 2 previews and 2 AI calls a minute, 4 KB request bodies). The probes were throwaway scripts with local paths and test credentials, so they are not in the repository; each row says what they checked.
 
 | Check | Before the fixes (4 Dec) | After the fixes (5 Dec) |

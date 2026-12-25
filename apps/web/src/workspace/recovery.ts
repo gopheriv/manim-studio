@@ -1,5 +1,5 @@
 import { newDraftKey, projectDraftKey, type WorkspaceDraft } from '../drafts';
-import type { ComponentDefinition, ProjectAsset, ProjectDocument, ProjectSummary } from '../types';
+import type { ComponentDefinition, ProjectAsset, ProjectDocument, ProjectSummary, StudioEdge, StudioNode } from '../types';
 import { makeStarterGraph } from './projectDocuments';
 
 export type WorkspaceRecoveryMessage = { kind: 'error' | 'success'; text: string };
@@ -138,6 +138,17 @@ export type OpenProjectResult = {
   assets?: ProjectAsset[];
   message: WorkspaceRecoveryMessage;
 };
+
+type Graph = { nodes: readonly StudioNode[]; edges: readonly StudioEdge[] };
+/** Whether two states hold the same blocks and wires. Selecting a block, or measuring it, is not a change. */
+export function sameGraph(left: Graph, right: Graph): boolean {
+  return left.nodes.length === right.nodes.length && left.edges.length === right.edges.length
+    && left.nodes.every((node, index) => { const other = right.nodes[index]; return node.id === other.id && node.data === other.data && node.position === other.position; })
+    && left.edges.every((edge, index) => {
+      const other = right.edges[index];
+      return edge.id === other.id && edge.source === other.source && edge.target === other.target && edge.sourceHandle === other.sourceHandle && edge.targetHandle === other.targetHandle;
+    });
+}
 
 export async function openProjectWithRecovery(
   id: string,

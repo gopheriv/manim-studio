@@ -68,6 +68,26 @@ groups:
           summary: "Repeated in-process Manim Studio render failures"
           description: "At least 5 local in-process render attempts failed over the last hour."
 
+      # Redis counts the limited requests of all API processes together. Without it each process counts on its own, so
+      # the limits are looser than configured. `access="hosted"` leaves out a local stack.
+      - alert: ManimStudioRateLimiterDegraded
+        expr: max by (instance) (manim_studio_rate_limiter_degraded_seconds{access="hosted"}) > 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shared rate limits are not in effect on Manim Studio API {{ $labels.instance }}"
+          description: "The API has counted requests in its own memory for {{ $value | humanizeDuration }} because Redis does not answer."
+
+      - alert: ManimStudioRenderQueueStalled
+        expr: max(manim_studio_render_queue_oldest_seconds) > 600
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Renders are waiting in the Manim Studio queue"
+          description: "The oldest queued render has waited {{ $value | humanizeDuration }}. Check the render worker and the sandbox broker."
+
       - alert: ManimStudioAdmissionRejectionsSpike
         expr: sum by (reason) (rate(manim_studio_admission_rejections_total[5m])) > 0.5
         for: 5m

@@ -1,5 +1,6 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { checkCoverage, checkSummary } from '../../checkCoverage';
 import { lazyPanel } from '../../lazyPanel';
 import { api } from '../../api';
 import { renderStageLabel } from '../../sceneOutputs';
@@ -14,6 +15,7 @@ import type {
 import { visualRepairResult } from '../../visualRepair';
 import { queryKeys } from '../../workspace/queries';
 import MathReport from '../code/MathReport';
+import { CheckCoverage } from './CheckCoverage';
 
 const ProposalGraph = lazyPanel(() => import('./ProposalGraph'));
 
@@ -99,6 +101,18 @@ export default function ProposalReview({
     staleTime: Infinity,
   });
   const report = reportQuery.data?.visualReport;
+  // The layout check knows which objects it cannot size. The sampled frames may have measured some of them.
+  const twinQuery = useQuery({
+    queryKey: queryKeys.proposalLayout(proposal.ir_digest),
+    queryFn: () => api.checkTwin(proposal.graph, proposal.timeline, proposal.scene),
+    enabled: Boolean(report),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const blocks = useMemo(() => new Map(proposal.graph.nodes.map((node) => [node.id, components.find((component) => component.id === node.componentId)])), [components, proposal.graph]);
+  const coverage = useMemo(() => checkCoverage(twinQuery.data, report,
+    new Set([...blocks].flatMap(([id, block]) => (block?.executionBehavior === 'object' ? [id] : [])))), [blocks, report, twinQuery.data]);
+  const coverageLines = <CheckCoverage coverage={coverage} nameOf={(id) => blocks.get(id)?.name ?? id} />;
   const visual = source && (reportQuery.isSuccess || reportQuery.isError) ? visualRepairResult(source, report) : null;
   const canApply = !stale && !applying && !rejecting && !repairing && proposal.patch.operations.length > 0 && (!source || (!busy && !running && visual?.verified));
 
@@ -207,6 +221,7 @@ export default function ProposalReview({
             {job?.manifestUrl && <a href={job.manifestUrl} target="_blank" rel="noreferrer">Candidate report</a>}
           </p>
         )}
+        {visual && report && !runId && coverageLines}
         {!!proposal.repairEvidence?.length && (
           <details>
             <summary>Repair sources</summary>
@@ -269,13 +284,10 @@ export default function ProposalReview({
         {runId && report && (
           <div>
             <p role="status">
-              {report.status === 'findings'
-                ? 'Visual checks found issues.'
-                : report.status === 'not_run'
-                  ? 'Visual checks did not run.'
-                  : `Visual checks are ${report.status}.`}
+              {checkSummary(report.status, coverage)}
               {job?.manifestUrl && <> <a href={job.manifestUrl} target="_blank" rel="noreferrer">Candidate report</a></>}
             </p>
+            {coverageLines}
             {!!report.findings.length && (
               <ul aria-label="Candidate visual findings">
                 {report.findings.map((finding, index) => (

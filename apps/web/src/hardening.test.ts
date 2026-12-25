@@ -11,7 +11,8 @@ import { ErrorBoundary, resetActiveDraftAndReload } from './components/ErrorBoun
 import { Inspector, isHttpCitationUrl } from './components/inspector/Inspector';
 import { activeDraftKey, newDraftKey, projectDraftKey, setActiveDraftKey, type WorkspaceDraft } from './drafts';
 import { useStudio } from './store';
-import type { ComponentDefinition, NodeExplanation, ProjectDocument, StudioNode } from './types';
+import type { ComponentDefinition, NodeExplanation, ProjectDocument, StudioEdge, StudioNode } from './types';
+import { sameGraph } from './workspace/recovery';
 
 function makeComponent(id: string, name: string, category: string, kind: string): ComponentDefinition {
   return {
@@ -482,5 +483,22 @@ describe('M4 frontend hardening', () => {
       expect(html).not.toContain('href="repo://');
       expect(html).not.toContain('href="package://');
     });
+  });
+});
+
+describe('what counts as a change while another project loads', () => {
+  const block = { id: 'a', data: {}, position: { x: 0, y: 0 } } as StudioNode;
+  const wire = { id: 'w', source: 'a', target: 'b' } as StudioEdge;
+  const before = { nodes: [block], edges: [wire] };
+
+  it('leaves out selecting and measuring', () => {
+    expect(sameGraph(before, { nodes: [{ ...block, selected: true, measured: { width: 9, height: 9 } }], edges: [{ ...wire, selected: true }] })).toBe(true);
+  });
+
+  it('sees a moved, edited, added or rewired block', () => {
+    expect(sameGraph(before, { ...before, nodes: [{ ...block, position: { x: 1, y: 0 } }] })).toBe(false);
+    expect(sameGraph(before, { ...before, nodes: [{ ...block, data: { ...block.data } }] })).toBe(false);
+    expect(sameGraph(before, { ...before, nodes: [block, { ...block, id: 'b' }] })).toBe(false);
+    expect(sameGraph(before, { ...before, edges: [{ ...wire, target: 'c' }] })).toBe(false);
   });
 });

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { cursorAfter, placeBeside, planTime, rankBlocks, smartLinks, staggerAll, staggerOnce } from './authoring';
 import { matchesSaved, matchesWords, parseLibrary, passesFilters, searchAdvice, withPin, withRecent, type BlockFilter } from './blockLibrary';
 import { bypassedNodes } from './bypass';
-import { findHealth, providerFor, sceneStart } from './sceneHealth';
+import { walkTo } from './hooks/useProblemWalk';
+import { findHealth, problemFocus, providerFor, sceneStart } from './sceneHealth';
 import { toProjectDocument, useStudio } from './store';
 import { tidyGraph } from './tidyGraph';
 import type { Chapter, ComponentDefinition, PortDefinition, TimelineEvent, ValidationIssue } from './types';
@@ -167,10 +168,65 @@ describe('the scene check', () => {
     const [first, second] = [add(create, [text]), add(create, [ball])];
     const clash = { code: 'timeline.resource_conflict', message: 'These events overlap on x.y.', nodeId: second, eventId: eventOf(second).id, relatedEventId: eventOf(first).id, start: 1 };
     const found = health([clash, clash, { code: 'port.required', message: 'again' }], { needs3d: true, texNodeIds: [text] });
-    expect(found.map((item) => item.key)).toEqual([`clash:${clash.eventId}`, 'tex', 'slow']);
-    expect(found[0].text).toBe('create and create change the same thing at 1.00 s, and 1 more.');
+    expect(found.map((item) => item.key)).toEqual([`clash:${[clash.eventId, clash.relatedEventId].sort().join(':')}`, 'tex', 'slow']);
+    expect(found[0].text).toBe('create and create change the same thing at 1.00 s.');
     studio().setBypass([ball], 'mute');
     expect(health([], { needs3d: false }).map((item) => [item.key, item.text])).toEqual([['bypass', '2 blocks are muted and left out of the video.']]);
+  });
+});
+
+describe('going from problem to problem in a large scene', () => {
+  const renderer = { backend: 'cairo' as const, opengl: true, tex: true, formulas: 'latex' as const };
+  /** Two chapters, each with an open input, an animation without a time, an object nobody shows and a clash. The first also has a muted branch. */
+  function lesson() {
+    const ids: Record<string, string> = {};
+    for (const part of ['b', 'a']) {
+      ids[`${part}Shape`] = add(circle);
+      ids[`${part}Show`] = add(create, [ids[`${part}Shape`]]);
+      ids[`${part}Move`] = add(shift, [ids[`${part}Shape`]]);
+      ids[`${part}Curve`] = add(curve);
+      ids[`${part}Late`] = add(fadeIn, [ids[`${part}Shape`]]);
+      ids[`${part}Spare`] = add(circle);
+    }
+    ids.mutedCurve = add(curve);
+    ids.mutedShow = add(create, [ids.mutedCurve]);
+    studio().setBypass([ids.mutedCurve], 'mute');
+    studio().setTimeline(studio().timeline.filter((event) => ![ids.aLate, ids.bLate].includes(event.nodeId)));
+    const own = (part: string) => Object.entries(ids).filter(([name]) => name.startsWith(part)).map(([, id]) => id);
+    const chapters: Chapter[] = [{ id: 'one', name: 'One', color: '#7ea6cf', nodeIds: [...own('a'), ids.mutedCurve, ids.mutedShow] }, { id: 'two', name: 'Two', color: '#c9a06a', nodeIds: own('b') }];
+    const clash = (part: string) => ({ code: 'timeline.resource_conflict', message: '', nodeId: ids[`${part}Move`], eventId: eventOf(ids[`${part}Move`]).id, relatedEventId: eventOf(ids[`${part}Show`]).id, start: 3 });
+    const { nodes, edges, timeline } = studio();
+    return { ids, chapters, items: findHealth({ nodes, edges, timeline, chapters, components: all, issues: [clash('b'), clash('a')], requirements: null, renderer }) };
+  }
+
+  it('goes chapter by chapter, what stops a render first, and leaves muted blocks alone', () => {
+    const { ids, items } = lesson();
+    const kinds = items.map((item) => [item.level, item.chapter, item.key.split(':')[0]]);
+    const stops = (chapter: string) => [['bad', chapter, 'port'], ['bad', chapter, 'clash'], ['bad', chapter, 'time']];
+    expect(kinds.slice(0, 6)).toEqual([...stops('One'), ...stops('Two')]);
+    // An object that is not used is only pointed out: it never stops a render.
+    expect(items.filter((item) => item.key.startsWith('orphan')).every((item) => item.level === 'warn')).toBe(true);
+    expect(items.some((item) => item.nodeId === ids.mutedCurve || item.nodeId === ids.mutedShow)).toBe(false);
+    expect(items.at(-1)).toMatchObject({ key: 'bypass', level: 'note' });
+  });
+
+  it('shows the empty input, the moment of a clash, or the block', () => {
+    const { ids, items } = lesson();
+    expect(problemFocus(items[0])).toMatchObject({ code: 'port.required', nodeId: ids.aCurve, portId: 'axes' });
+    expect(problemFocus(items[1])).toMatchObject({ code: 'timeline.resource_conflict', nodeId: ids.aMove, eventId: eventOf(ids.aMove).id, start: 3 });
+    expect(problemFocus(items[2])).toMatchObject({ code: 'scene.check', nodeId: ids.aLate });
+    expect(problemFocus(items.at(-1)!)).toBeNull();
+  });
+
+  it('starts at the first point, goes round, and stays in place when a point was put right', () => {
+    const { items } = lesson();
+    expect(walkTo(items, null, 1)).toBe(0);
+    expect(walkTo(items, null, -1)).toBe(items.length - 1);
+    expect(walkTo(items, { key: items[0].key, index: 0 }, 1)).toBe(1);
+    expect(walkTo(items, { key: items.at(-1)!.key, index: items.length - 1 }, 1)).toBe(0);
+    const left = items.filter((_, index) => index !== 2);
+    expect(left[walkTo(left, { key: items[2].key, index: 2 }, 1)].key).toBe(items[3].key);
+    expect(walkTo([], null, 1)).toBe(-1);
   });
 });
 

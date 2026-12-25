@@ -150,6 +150,8 @@ export type PipelineStage = 'storyboarding' | 'lowering' | 'validating' | 'simul
 
 export type PipelineVision = {
   status: string; model?: string; detail?: string;
+  /** The moments of the preview that the model was shown. */
+  times?: number[];
   issues?: { type: string; nodeId: string | null; severity: string; description: string; time: number;
     attribution?: { detail: string; nodeIds: string[] }; unconfirmed?: boolean }[];
 };

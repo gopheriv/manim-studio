@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
+import { timesText } from '../../checkCoverage';
 import type { RenderJob, VisionReview, VisionReviewState, VisualFinding, VisualReport } from '../../types';
 import { queryKeys } from '../../workspace/queries';
 
@@ -90,7 +91,7 @@ export default function VisualChecks({ job, onJump, canRepair, onRepair, repairi
       {manifest.isPending && <p role="status">Loading the visual report…</p>}
       {manifest.isError && <p role="alert">Could not load the visual report.</p>}
       {report && <>
-        <p>{report.samples.length ? `Sampled ${report.samples.length} frames from this export.` : 'Frame assessment did not run for this export.'}</p>
+        <p>{report.samples.length ? `Sampled ${report.samples.length} frames from this export, at ${timesText(report.samples.map((sample) => sample.time))}.` : 'Frame assessment did not run for this export.'}</p>
         {report.findings.length > 0 && <ul className="visual-findings" aria-label="Visual findings">
           {report.findings.map((finding, index) => <li key={`${finding.code}-${finding.nodeId ?? ''}-${finding.relatedNodeId ?? ''}`}>
             <button type="button" className="button button-outline compact" onClick={() => {
@@ -114,7 +115,7 @@ export default function VisualChecks({ job, onJump, canRepair, onRepair, repairi
         {(vision.data?.provider || review) && <section className="vision-review" aria-label="Vision review">
           <h3>Vision review</h3>
           {review && <>
-            <p role="status">{visionOutcomes[review.status]} {review.model} reviewed {review.frames.length} frames.</p>
+            <p role="status">{visionOutcomes[review.status]} {review.model} reviewed {review.frames.length} frames, at {timesText(review.frames.map((frame) => frame.time))}.</p>
             {review.objective && <p>Objective reviewed · {review.objective}</p>}
             {review.issues.length > 0 && <ul className="visual-findings" aria-label="Vision findings">
               {review.issues.map((finding, index) => <li key={index}>

@@ -513,6 +513,7 @@ export class WebAudioClipPlayer implements TransportAudio {
   private generation = 0;
   private resolveUrl: ((assetId: string) => string | null) | null;
   private readonly createContext: () => AudioContextLike | null;
+  private readonly now: () => number;
 
   constructor(
     resolveUrl: ((assetId: string) => string | null) | null = null,
@@ -522,9 +523,11 @@ export class WebAudioClipPlayer implements TransportAudio {
         : undefined;
       return Context ? new Context() : null;
     },
+    now: () => number = defaultClock.now,
   ) {
     this.resolveUrl = resolveUrl;
     this.createContext = createContext;
+    this.now = now;
   }
 
   setSource(resolveUrl: ((assetId: string) => string | null) | null): void {
@@ -557,14 +560,15 @@ export class WebAudioClipPlayer implements TransportAudio {
     this.context ??= this.createContext();
     const context = this.context;
     if (!context) return;
-    if (context.state === 'suspended') void context.resume().catch(() => undefined);
+    // The sound card needs a moment to wake up. Its clock stands still until then, so the playhead's clock counts here.
+    const awake = context.state === 'suspended' ? context.resume().catch(() => undefined) : Promise.resolve();
     const generation = this.generation;
-    const startedAt = context.currentTime;
+    const startedAt = this.now();
     for (const clip of audible) {
-      void this.load(context, clip.assetId).then((buffer) => {
+      void Promise.all([this.load(context, clip.assetId), awake]).then(([buffer]) => {
         if (!buffer || generation !== this.generation) return;
         // Buffers can arrive after playback started: schedule from where the transport is now.
-        const now = time + (context.currentTime - startedAt) * rate;
+        const now = time + ((this.now() - startedAt) / 1000) * rate;
         const plan = clipPlayback(clip, now, until);
         if (!plan) return;
         const source = context.createBufferSource();

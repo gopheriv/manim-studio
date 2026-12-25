@@ -87,6 +87,7 @@ describe('editor keyboard shortcuts', () => {
     expect(['A', 'T', 'M', 'S'].map((key) => press(key, { shiftKey: true }))).toEqual(['quick-add', 'tidy', 'mute', 'solo']);
     expect(['a', 't', 'm', 's'].map((key) => press(key, {}))).toEqual([null, null, null, null]);
     expect(press('k', { ctrlKey: true })).toBe('quick-add');
+    expect([press('n', {}), press('N', { shiftKey: true }), press('n', {}, ['textarea']), press('n', { ctrlKey: true })]).toEqual(['next-problem', 'previous-problem', null, null]);
     expect(press('k', { metaKey: true })).toBe('quick-add');
     expect(press('A', { shiftKey: true, altKey: true })).toBeNull();
     expect(press('A', { shiftKey: true }, ['textarea'])).toBeNull();

@@ -4,12 +4,18 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
 from app.bypass import active_scene, bypassed_nodes
 from app.catalog.capabilities import STAGE_HANDLES, all_capabilities
 from app.catalog.release import capability_issues
 from app.compiler import compile_analysis
 from app.ir import migrate_editor_scene
-from app.schemas import NodeGraph, SceneConfig, TimelineEvent
+from app.main import app
+from app.rendering.preflight import chosen_range
+from app.schemas import NodeGraph, RenderRequest, SceneConfig, TimelineEvent
 
 NODES = {"axes": "geometry.axes", "curve": "geometry.function_graph", "t": "reactive.scalar_tracker",
          "point": "reactive.point_on_graph", "circle": "geometry.circle", "show_axes": "animation.create",
@@ -66,6 +72,33 @@ def test_the_compiled_scene_is_the_scene_without_the_muted_blocks():
     plain = migrate_editor_scene(graph, timeline, config)
     assert marked.ir.digest() == plain.ir.digest() != migrate_editor_scene(*scene(), config).ir.digest()
     assert "Circle(" not in compile_analysis(marked).code
+
+
+def test_part_of_a_scene_renders_while_a_muted_branch_is_unfinished():
+    """A muted animation without an object must stop neither the check, the code nor the render of a part."""
+    graph, timeline = scene(circle="mute")
+    data = graph.model_dump(mode="json", by_alias=True)
+    data["nodes"].append({"id": "loose", "componentId": "animation.create", "bypass": "mute"})
+    unfinished = NodeGraph.model_validate(data)
+    timeline = [*timeline, TimelineEvent(id="loose", nodeId="loose", start=0, duration=9)]
+    body = {"graph": data, "timeline": [event.model_dump(mode="json", by_alias=True) for event in timeline], "scene": {}}
+    client = TestClient(app)
+    assert client.post("/api/graphs/validate", json=body).json()["valid"]
+    code = client.post("/api/graphs/compile", json=body).json()["code"]
+    assert code == compile_analysis(migrate_editor_scene(*scene(circle="mute"), SceneConfig())).code
+
+    def part(start, end):
+        return chosen_range(RenderRequest.model_validate({**body, "renderRange": {"start": start, "end": end}}))
+
+    # The four animations that are left take four seconds. The muted ones make the video no longer.
+    assert (part(1, 3).start, part(1, 3).end) == (1, 3)
+    assert part(3, 9).end == 4
+    with pytest.raises(HTTPException):
+        part(5, 9)
+    # The same open input is a problem as soon as the block takes part again.
+    data["nodes"][-1].pop("bypass")
+    issues = client.post("/api/graphs/validate", json=body).json()
+    assert not issues["valid"] and unfinished.nodes[-1].bypass == "mute"
 
 
 def test_every_block_states_its_capabilities():

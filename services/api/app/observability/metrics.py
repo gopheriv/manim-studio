@@ -186,6 +186,20 @@ class MetricsRegistry:
             "manim_studio_renders_active",
             "Number of locally supervised renders currently executing in this process.",
         )
+        self.queue_age = Gauge(
+            "manim_studio_render_queue_oldest_seconds",
+            "How long the oldest queued render has waited, 0 when none is queued.",
+        )
+        self.rate_limiter_backend = Gauge(
+            "manim_studio_rate_limiter_backend",
+            "1 for the backend that counts rate-limited requests now: redis (shared) or local (each process on its own).",
+            ("backend", "access"),
+        )
+        self.rate_limiter_degraded = Gauge(
+            "manim_studio_rate_limiter_degraded_seconds",
+            "How long this process has counted on its own although shared limits in Redis are configured.",
+            ("access",),
+        )
 
     def all_collectors(self) -> tuple[Counter | Gauge | Histogram, ...]:
         return (
@@ -198,6 +212,9 @@ class MetricsRegistry:
             self.ai_tokens,
             self.stage_duration,
             self.active_renders,
+            self.queue_age,
+            self.rate_limiter_backend,
+            self.rate_limiter_degraded,
         )
 
     def render(self) -> str:
@@ -245,7 +262,9 @@ def observe_telemetry_event(event: str, fields: Mapping[str, object]) -> None:
             registry.stage_duration.observe(float(duration_ms) / 1000.0, stage=stage_name, outcome=outcome)
 
 
-def render_prometheus(*, active_renders: int | None = None) -> str:
+def render_prometheus(*, active_renders: int | None = None, queue_age: float | None = None) -> str:
     if active_renders is not None:
         registry.active_renders.set(active_renders)
+    # Without an answer from the database the age is unknown, which must not read as an empty queue.
+    registry.queue_age.set(math.nan if queue_age is None else queue_age)
     return registry.render()

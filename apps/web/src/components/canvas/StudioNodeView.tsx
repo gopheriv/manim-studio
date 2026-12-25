@@ -10,7 +10,7 @@ import { accentClass } from '../../blockVisuals';
 import { blockSize, portTop } from '../../canvasLayout';
 import { canLinkTo, pendingLinkFor } from '../../connectionSuggestions';
 import { isTimelineAnimation } from '../../connectionValidation';
-import { useLive, useLiveText } from '../../live/LiveContext';
+import { useLivePart, useLiveText } from '../../live/LiveContext';
 import { ANIMATE } from '../../live/scene';
 import { activeState } from '../../live/active';
 import { wireFlow } from '../../live/wires';
@@ -24,7 +24,6 @@ export function blockTitle(data: Pick<StudioNodeData, 'componentId' | 'name' | '
 }
 
 function StudioNodeView({ id, data, selected }: NodeProps<StudioNode>) {
-  const live = useLive();
   const component = useStudio((state) => getComponentById(state.components, data.componentId));
   // Joined strings keep these selectors stable between renders.
   const connected = useStudio((state) => state.edges.filter((edge) => edge.target === id).map((edge) => edge.targetHandle ?? '').join('|'));
@@ -36,9 +35,10 @@ function StudioNodeView({ id, data, selected }: NodeProps<StudioNode>) {
   const setBypass = useStudio((state) => state.setBypass);
   const actions = useBlockActions();
   const [near, setNear] = useState(false);
-  const wires = useMemo(() => (live?.edges ?? []).filter((edge) => edge.source === id || edge.target === id).map((edge) => edge.id), [id, live?.edges]);
+  const edges = useLivePart((live) => live?.edges);
+  const wires = useMemo(() => (edges ?? []).filter((edge) => edge.source === id || edge.target === id).map((edge) => edge.id), [edges, id]);
   // Lit while its animation runs, or while a value runs through one of its wires; marked while its object is in the picture.
-  const now = useLiveText((time) => {
+  const now = useLiveText((time, live) => {
     const state = activeState(live?.active.get(id), time);
     if (live?.isHeld ? wires.some((wire) => live.heldWires.has(wire)) : state === 'runs' || wires.some((wire) => wireFlow(live?.spans.get(wire), time))) return 'hot';
     return state === 'shown' ? 'shown' : '';
@@ -62,7 +62,7 @@ function StudioNodeView({ id, data, selected }: NodeProps<StudioNode>) {
   const { width, height } = blockSize(data);
   const problem = issues?.length && !data.proposalChange;
   const animation = isTimelineAnimation(data);
-  const tint = live?.tints.get(id);
+  const tint = useLivePart((live) => live?.tints.get(id));
   return (
     <article className={`studio-node ${accentClass(data.category)}${animation ? ' anim' : ''}${selected ? ' is-selected' : ''}${problem || (missing.length && !left) ? ' has-issues' : ''}${now && !left ? ` ${now}` : ''}${left ? ' is-out' : ''}`}
       onPointerEnter={() => setNear(true)} onPointerLeave={() => setNear(false)}

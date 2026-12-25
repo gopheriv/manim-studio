@@ -50,6 +50,7 @@ def test_a_healthy_stack_raises_nothing():
     ({"renders": {"oldestQueuedSeconds": 0, "stalledRunningSeconds": 0, "failedLastHour": 5, "finishedLastHour": 6}}, "failures", "5 of 6"),
     ({"renders": None, "renders_error": "could not query the database: boom"}, "renders", "unknown"),
     ({"api_errors": 12}, "api-errors", "12 server errors"),
+    ({"limiter_degraded": 420}, "limiter", "without Redis for 7 min"),
     ({"api_errors": None, "api_errors_error": "could not read the API log: no such service"}, "api-errors", "unknown"),
     ({"backup": {"lastSuccessAt": (NOW - timedelta(hours=27)).isoformat(), "lastError": None}}, "backup", "27 h old"),
     ({"backup": {"lastSuccessAt": NOW.isoformat(), "lastError": "restic: repository locked"}}, "backup", "restic: repository locked"),
@@ -132,3 +133,11 @@ def test_server_errors_are_counted_from_the_api_request_log():
         'api-1  | Traceback (most recent call last):',
     ])
     assert monitor.count_server_errors(log) == 2
+
+
+def test_the_limiter_state_is_the_last_one_the_api_reported():
+    lost = 'api-1  | INFO: {"event":"rate_limiter","backend":"local","degraded_seconds":%d}'
+    found = 'api-1  | INFO: {"event":"rate_limiter","backend":"redis","degraded_seconds":0,"recovered_after_seconds":330}'
+    assert monitor.limiter_degraded_seconds("") == 0
+    assert monitor.limiter_degraded_seconds("\n".join([lost % 0, lost % 315, '{"event":"rate_limiter","backend'])) == 315
+    assert monitor.limiter_degraded_seconds("\n".join([lost % 330, found])) == 0
