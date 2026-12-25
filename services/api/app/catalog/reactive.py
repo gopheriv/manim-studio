@@ -5,7 +5,7 @@ from typing import Any
 from .builders import _node, _p, _port
 
 
-def _tracker(handle: str = "tracker", label: str = "Scalar Tracker", *, required: bool = True) -> dict[str, Any]:
+def _tracker(handle: str = "tracker", label: str = "Number Tracker", *, required: bool = True) -> dict[str, Any]:
     return _port(handle, label, "tracker", required=required)
 
 

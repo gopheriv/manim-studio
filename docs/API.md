@@ -13,7 +13,7 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 | GET | `/api/components` | List blocks; optional `?category=` filter. Each block includes its editor `presentation` (icon, node-card summary, parameter labels, help, units, groups and widgets; see [NODE_SCHEMA.md](NODE_SCHEMA.md#presentation)) |
 | GET | `/api/components/{component_id}` | Read one stable registry definition |
 | GET | `/api/library/components` | List saved reusable graph components and searchable metadata |
-| POST | `/api/library/components` | Validate and explicitly save a named graph fragment with tags and timeline |
+| POST | `/api/library/components` | Validate and explicitly save a named graph fragment with tags and timeline. With `macro` it is a reusable block ([NODE_SCHEMA.md](NODE_SCHEMA.md#reusable-blocks)) |
 | GET | `/api/library/components/{id}` | Read a saved graph component including graph and timeline |
 | DELETE | `/api/library/components/{id}` | Delete a saved graph component and remove it from the live lexical index |
 | POST | `/api/ai/search-components` | Hybrid semantic/BM25 retrieval (or BM25 fallback) of existing registry components with evidence |
@@ -28,6 +28,9 @@ Any `/api/*` route can return 413 when a non-upload body exceeds `MANIM_STUDIO_M
 | GET | `/api/ai/model` | Check the preferred OpenAI model against `GET /models`; returns the model calls will use, whether it was verified, the fallback reason and the reasoning effort |
 | POST | `/api/ai/pipeline-runs` | Start an AI animation pipeline run (202) from `graph`, `timeline`, `scene`, `prompt`, `projectId`, `sceneId` and an optional client `runId` (UUID). Repeating a start with the same `runId` returns the same run; more than `MANIM_STUDIO_PIPELINE_MAX_ACTIVE` active runs (default 4) returns 429. Poll, stop and reject it through `/api/ai/proposal-runs/{id}` ([ADR-016](adr/016-ai-animation-pipeline.md)) |
 | POST | `/api/graphs/evaluate` | Evaluate supported approximate geometry and object frame placement at a requested time, or report native fallback requirements |
+| POST | `/api/graphs/evaluate-batch` | The same for up to a fixed number of times in one request |
+| POST | `/api/graphs/evaluate-digest` | Frames of a scene that was evaluated before, by its `digest` and `times`. HTTP 404 means: send the scene again. Scrubbing sends about 90 bytes this way |
+| GET | `/api/renderer` | The renderer in use and what it can really do. OpenGL and NVENC are tried, not guessed. `?refresh=true` tries them again |
 | POST | `/api/graphs/preview-frame` | Retrieve an accurate PNG frame using a dependency-checked native preview cache |
 | GET / POST | `/api/projects` | List or create project documents |
 | GET / PUT / DELETE | `/api/projects/{id}` | Read, update, or delete a project |
@@ -69,6 +72,21 @@ An interrupted render can restart once from its saved scene after the previous n
 
 Render creation, polling, cancellation, and history responses expose `stage`. It is `queued` before work begins and moves through `preparing`, `running`, `encoding`, and `verifying` during an attempt. The API uses `completed`, `failed`, or `cancelled` for terminal stages. The `status` field stays `running` during all four active stages and returns `succeeded` on completion. `attempt` is a one-based count and is null for jobs without a recorded attempt. A requeued job retains its last attempt number until the worker starts the next one. Brief stages can pass between polls. The MP4 and manifest are available after successful verification and publication.
 
+A render request also accepts these optional fields:
+
+| Field | Meaning |
+|---|---|
+| `rendererBackend` | `cairo`, `opengl` or `auto`. `auto` draws 3D scenes on a graphics card that passed the test and everything else with Cairo. `opengl` is never replaced by Cairo: if the renderer or a block cannot use it, the answer is HTTP 422 with `render.opengl_unavailable` or `render.opengl_unsupported` |
+| `formulas` | `latex` or `builtin`. The built-in typesetter needs no LaTeX and uses a math font of the computer, so its letters look different. Without LaTeX, `latex` is refused with `render.tex_missing` and the blocks that need it |
+| `renderRange` | `{ start, end }` in seconds, to render only that part ([ADR-009](adr/009-render-cache-and-manifests.md#rendering-a-part-of-a-scene)) |
+| `forceRerender` | `true` draws again even if nothing changed |
+
+`defaultBackend` and `defaultFormulas` of `PUT /api/renderer/config` apply when a request leaves the first two out. Until `defaultFormulas` is chosen, a renderer without LaTeX uses `builtin` and every other renderer `latex`. A renderer without FFmpeg answers HTTP 422 with `render.ffmpeg_missing`. The job answers with the `rendererBackend`, `formulas` and `renderRange` that were used.
+
+While a job runs, polling and the event stream carry `progress`: `percent`, `completedAnimations`, `totalAnimations`, `currentLabel`, `currentNodeId`, `etaSeconds`, `framesPerSecond` and `cacheReusedAnimations`. `reused` is `composition` or `visual` when a finished video was used ([ADR-009](adr/009-render-cache-and-manifests.md#reuse-between-renders)). Failed jobs list `diagnostics` with a code such as `render.tex_syntax`, `render.not_finite` or `render.stalled`, the `nodeId` and a `resolution`.
+
+`POST /api/graphs/validate` and both compile routes return `requirements`: `needs3d`, `needsMovingCamera`, `needsTex`, `texNodeIds`, `unsupportedOpenglNodeIds` and, after compiling, a `complexity` estimate.
+
 Compilation returns `sourceMap`, `mathFindings`, `irDigest`, `compilerVersion`, and the effective `renderProfile` alongside generated Python. Native preview requests accept `graph`, `timeline`, `scene`, and `time`. Their PNG response includes timing headers. Source-mapped runtime failures return structured issues with HTTP 503.
 
 New completed render jobs expose `manifestUrl` alongside `artifactUrl`. The `m2m.artifact.v1` manifest includes the render identity, project/scene/revision, timestamps, artifact location, output SHA-256, metadata, and full-decode verification. Historical jobs without a manifest return HTTP 409 from the manifest route. Their existing MP4 download remains available.
@@ -95,7 +113,7 @@ Saved graph components store a versioned graph fragment, its scheduled events, a
 
 Scene configuration blocks form a single typed `scene` port chain rooted at `scene.create`. Camera frame dimensions, background color, output pixel resolution, and frame rate override the corresponding `scene` request fields during compilation. Pixel width and height must be configured together; when present, Manim's command line quality is retained as a fallback while the explicit dimensions are applied by the generated scene.
 
-Control blocks are statically checked before compilation. Sequence inputs are ordered by connection creation order and require their scheduled events to follow that order without overlap. Parallel inputs require a shared start time and compile together as an `AnimationGroup`. Delay is a timeline Wait event. Repeat wraps a scheduled `Indicate`, `Wiggle`, `Flash`, or `Circumscribe` event and divides its total duration evenly among fresh animation instances; unsupported repeat sources are rejected. The existing `geometry.group` block groups Mobjects.
+Control blocks are statically checked before compilation. Sequence inputs are ordered by connection creation order and require their scheduled events to follow that order without overlap. Parallel inputs require a shared start time and compile together as an `AnimationGroup`. Delay is a timeline Wait event. Repeat wraps a scheduled Pulse, Wiggle, Flash, or Outline Briefly event and divides its total duration evenly among fresh animation instances; unsupported repeat sources are rejected. The existing `geometry.group` block groups Mobjects.
 
 The browser's portable project export uses a `manim-studio-project` version 1 envelope around the regular versioned project document and embeds attached asset bytes as base64. Importing an envelope creates a new project and uploads each asset through the normal asset endpoint, so storage locations are regenerated for the new project. Older plain project JSON files remain importable; if they contain asset metadata without embedded bytes, users must upload those files again.
 

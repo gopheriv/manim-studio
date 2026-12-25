@@ -27,13 +27,15 @@ logger = logging.getLogger(__name__)
 
 
 def recover_work(stop: threading.Event) -> None:
+    wakeup = api_support.render_manager.recovery_wakeup
     while not stop.is_set():
+        observed = wakeup.checkpoint()
         try:
             pipeline.recover_interrupted_runs()
             api_support.render_manager.recover_queued(stop)
         except Exception:
             logger.exception("Could not recover interrupted work")
-        stop.wait(1)
+        wakeup.wait(observed, stop)
 
 
 @asynccontextmanager
@@ -45,7 +47,7 @@ async def lifespan(_app: FastAPI):
     if renderer_role():
         check_renderer_configuration()
     startup_services()
-    stop = threading.Event()
+    stop = api_support.render_manager.recovery_wakeup.stop_token()
     recovery = asyncio.create_task(asyncio.to_thread(recover_work, stop))
     try:
         yield
@@ -75,7 +77,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "X-Next-Cursor"],
     )
     application.add_middleware(RequestTelemetry)
 

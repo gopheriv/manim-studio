@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from celery import Celery
 
-from .config import get_settings
+from .config import get_settings, render_ceiling_seconds
 
 _settings = get_settings()
-_render_timeout = _settings.render.timeout_seconds
+_render_timeout = render_ceiling_seconds("worker", _settings.render.timeout_seconds)
 
 celery_app = Celery("manim_studio", broker=_settings.render.redis_url)
 celery_app.conf.update(

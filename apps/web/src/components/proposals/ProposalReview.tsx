@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { lazyPanel } from '../../lazyPanel';
 import { api } from '../../api';
 import { renderStageLabel } from '../../sceneOutputs';
 import type {
@@ -14,7 +15,7 @@ import { visualRepairResult } from '../../visualRepair';
 import { queryKeys } from '../../workspace/queries';
 import MathReport from '../code/MathReport';
 
-const ProposalGraph = lazy(() => import('./ProposalGraph'));
+const ProposalGraph = lazyPanel(() => import('./ProposalGraph'));
 
 function describe(change: GraphPatchOperation): string {
   switch (change.op) {

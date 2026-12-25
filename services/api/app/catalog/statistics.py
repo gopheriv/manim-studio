@@ -95,7 +95,7 @@ STATISTICS_COMPONENTS = [
           _DISTRIBUTION, ["quartiles", "percentiles", "q1 q2 q3", "median", "box and whisker", "outliers"], "Summary Markers", NUMBER_LINE_INPUT),
     _stat("iqr_bracket", "Interquartile Range Bracket", "Span Q1 to Q3 with a labeled brace and show their numerical difference.",
           _DISTRIBUTION, ["interquartile range", "iqr", "middle half", "spread"], "Summary Markers", NUMBER_LINE_INPUT),
-    _stat("box_plot", "Tukey Box Plot", "Draw the quartile box, median, whiskers to observations within 1.5 IQR, and outliers.",
+    _stat("box_plot", "Box Plot", "Draw the quartile box, median, whiskers to observations within 1.5 IQR, and outliers.",
           _DISTRIBUTION, ["box plot", "box whisker", "tukey", "outliers", "spread"], "Summary Markers", NUMBER_LINE_INPUT),
 ]
 

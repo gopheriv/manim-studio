@@ -15,7 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..account_context import account_id
 from ..schemas import (
     RenderJobResponse,
+    RenderProgress,
+    RenderRange,
     RenderRequest,
+    RenderReuse,
     RenderStage,
     ValidationIssue,
 )
@@ -88,6 +91,13 @@ class RenderJob(BaseModel):
     budget_deadline: datetime | None = None
     has_audio: bool = False
     has_subtitles: bool = False
+    progress: RenderProgress | None = None
+    reused: RenderReuse | None = None
+    renderer_backend: Literal["cairo", "opengl"] | None = None
+    formulas: Literal["latex", "builtin"] | None = None  # Only set for a render without LaTeX.
+    render_range: RenderRange | None = None  # Only set for a render of a part of the scene.
+    limit_seconds: int | None = None
+    renderer_name: str | None = None
 
 
 class _WakeEvent(threading.Event):
@@ -117,6 +127,13 @@ class _ActiveJob:
         return self._wake.wait(timeout)
 
 
+def unset_options(request: RenderRequest) -> set[str]:
+    """Options added after the first release. At their default they are left out, so retry keys stay valid across an
+    update and an older remote renderer, which refuses unknown fields, still accepts the request."""
+    defaults = {"approved_run_id": None, "force_rerender": False, "formulas": None, "render_range": None}
+    return {name for name, value in defaults.items() if getattr(request, name) == value}
+
+
 @dataclass(frozen=True)
 class RenderSubmission:
     key_hash: str
@@ -127,7 +144,7 @@ class RenderSubmission:
         payload = request.model_dump(
             mode="json",
             by_alias=True,
-            exclude={"approved_run_id"} if request.approved_run_id is None else set(),
+            exclude=unset_options(request),
         )
         payload["projectId"] = project_id
         for event, snapshot in zip(request.timeline, payload["timeline"], strict=True):
@@ -164,4 +181,11 @@ def job_response(job: RenderJob) -> RenderJobResponse:
         budgetDeadline=job.budget_deadline,
         hasAudio=job.has_audio if job.status == "succeeded" else False,
         subtitlesUrl=f"/api/renders/{job.id}/subtitles.vtt" if job.status == "succeeded" and job.has_subtitles else None,
+        progress=job.progress if job.status != "queued" else None,
+        reused=job.reused if job.status == "succeeded" else None,
+        rendererBackend=job.renderer_backend,
+        formulas=job.formulas,
+        renderRange=job.render_range,
+        limitSeconds=job.limit_seconds,
+        rendererName=job.renderer_name,
     )

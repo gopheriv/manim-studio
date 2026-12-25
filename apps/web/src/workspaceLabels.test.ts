@@ -3,9 +3,9 @@ import { projectSavedMessage, workspaceLabel } from './workspaceLabels';
 
 describe('workspace labels', () => {
   it('names a local workspace and a signed-in hosted account', () => {
-    expect(workspaceLabel({ hosted: false, username: null })).toBe('LOCAL WORKSPACE');
-    expect(workspaceLabel({ hosted: true, username: 'ada' })).toBe('HOSTED WORKSPACE · ada');
-    expect(workspaceLabel({ hosted: true, username: null })).toBe('HOSTED WORKSPACE');
+    expect(workspaceLabel({ hosted: false, username: null })).toBe('Local workspace');
+    expect(workspaceLabel({ hosted: true, username: 'ada' })).toBe('Hosted workspace · ada');
+    expect(workspaceLabel({ hosted: true, username: null })).toBe('Hosted workspace');
   });
 
   it('says where a saved project lives', () => {

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import threading
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,6 +23,8 @@ _DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 _POSITIVE_INT_STARTUP_VARS: tuple[str, ...] = (
     "MANIM_STUDIO_RENDER_WORKERS",
     "MANIM_STUDIO_RENDER_TIMEOUT_SECONDS",
+    "MANIM_STUDIO_RENDER_MAX_SECONDS",
+    "MANIM_STUDIO_RENDER_STALL_SECONDS",
     "MANIM_STUDIO_PIPELINE_WORKERS",
     "MANIM_STUDIO_PIPELINE_TIMEOUT_SECONDS",
     "MANIM_STUDIO_MAX_ASSET_BYTES",
@@ -55,6 +56,8 @@ _TRACKED_ENV_KEYS: tuple[str, ...] = (
     "MANIM_STUDIO_RENDER_QUEUE",
     "MANIM_STUDIO_RENDER_WORKERS",
     "MANIM_STUDIO_RENDER_TIMEOUT_SECONDS",
+    "MANIM_STUDIO_RENDER_MAX_SECONDS",
+    "MANIM_STUDIO_RENDER_STALL_SECONDS",
     "MANIM_STUDIO_CANDIDATE_RENDER_SECONDS",
     "MANIM_STUDIO_RENDER_SANDBOX",
     "MANIM_STUDIO_SANDBOX_SOCKET",
@@ -483,15 +486,13 @@ def parse_positive_int_env(name: str, default: int) -> int:
     return _env_int(name, default, minimum=1)
 
 
-def parse_positive_decimal_env(name: str) -> Decimal:
-    raw = os.environ.get(name, "").strip()
-    try:
-        value = Decimal(raw)
-        if not value.is_finite() or value <= 0:
-            raise ValueError
-    except (InvalidOperation, ValueError) as error:
-        raise ValueError(f"{name} must be a positive decimal number.") from error
-    return value
+def render_ceiling_seconds(queue_mode: str, timeout_seconds: int) -> int:
+    """The longest a render may take while it keeps producing frames. On one's own computer that is 15 minutes; on a
+    shared queue it stays at the configured limit, which the worker and the account leases are built around."""
+    settings = get_settings()
+    hosted = queue_mode in {"celery", "worker"} or settings.hosted.access_mode == "hosted" or bool(settings.render.sandbox_mode)
+    default = timeout_seconds if hosted else max(900, timeout_seconds)
+    return max(timeout_seconds, parse_positive_int_env("MANIM_STUDIO_RENDER_MAX_SECONDS", default))
 
 
 def validate_startup_config() -> StudioSettings:

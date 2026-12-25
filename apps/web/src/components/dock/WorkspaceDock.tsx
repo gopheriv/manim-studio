@@ -1,50 +1,34 @@
-import { lazy, Suspense, type FormEvent } from 'react';
-import {
-  ArrowDownToLine,
-  Clock3,
-  Code2,
-  FilePlus2,
-  History as HistoryIcon,
-  Sparkles,
-  Terminal,
-  Trash2,
-  Volume2,
-} from 'lucide-react';
-import { browserWorkspace } from '../../api';
+import { useCallback, useState } from 'react';
+import { Magnet, Rows3, Trash2 } from 'lucide-react';
 import type { StudioTransportControls } from '../../hooks/useStudioTransport';
-import { sameSceneRevision, type SceneRevisionIdentity } from '../../sceneRevision';
+import type { Voice } from '../../live/useVoice';
 import type {
   AccountStorage,
   AudioClip,
-  ComponentDefinition,
-  GraphProposalReview,
+  Chapter,
   HealthStatus,
   MathFinding,
-  PipelineRun,
   ProjectAsset,
   ProjectDocument,
-  ProjectGraph,
   RenderJob,
-  SearchResult,
   SourceMapEntry,
   StoredRender,
   StudioEdge,
   StudioNode,
   TimelineEvent,
+  TimeRange,
   ValidationIssue,
 } from '../../types';
-import { DOCK_TABS, type BusyAction, type DockTab, type WorkspaceMessage } from '../../workspace/types';
+import { DOCK_TABS, type DockTab, type WorkspaceMessage } from '../../workspace/types';
 import { ErrorBoundary } from '../ErrorBoundary';
-import { TimelineEditor } from '../timeline/TimelineEditor';
+import { TimelineEditor, TimelineTools } from '../timeline/TimelineEditor';
 import { AssetsPanel } from './AssetsPanel';
 import { AudioPanel } from './AudioPanel';
 import { CodePanel } from './CodePanel';
 import { RenderHistoryPanel, SceneRevisionHistory, StoragePanel, storedRenderLabel } from './HistoryPanels';
 import { LogsPanel } from './LogsPanel';
-import { SearchPanel } from './SearchPanel';
 
-const PipelineRunPanel = lazy(() => import('../pipeline/PipelineRunPanel'));
-const ProposalReview = lazy(() => import('../proposals/ProposalReview'));
+const TAB_LABELS: Partial<Record<DockTab, string>> = { Code: 'Python', Logs: 'Log' };
 
 export type WorkspaceDockProps = {
   dockTab: DockTab;
@@ -53,13 +37,18 @@ export type WorkspaceDockProps = {
   nodes: StudioNode[];
   edges: StudioEdge[];
   timeline: TimelineEvent[];
+  chapters: Chapter[];
   audioTracks: AudioClip[];
+  voice: Voice;
+  tracks: boolean;
+  magnet: boolean;
+  onTracksChange: (tracks: boolean) => void;
+  onMagnetChange: (magnet: boolean) => void;
+  onSnapped: (text: string) => void;
   projectName: string;
   selectedNodeId: string | null;
-  playheadTime: number;
-  transport?: StudioTransportControls;
-  onPlayheadChange: (time: number) => void;
-  onTimelineChange: (timeline: TimelineEvent[]) => void;
+  transport: StudioTransportControls;
+  onTimelineChange: (timeline: TimelineEvent[], mergeKey?: string) => void;
   onAddAudioClip: (clip: AudioClip) => void;
   onUpdateAudioClip: (clipId: string, patch: Partial<AudioClip>) => void;
   onRemoveAudioClip: (clipId: string) => void;
@@ -70,10 +59,6 @@ export type WorkspaceDockProps = {
   focusedIssue: ValidationIssue | undefined;
   currentProject: ProjectDocument | null;
   currentSceneId: string;
-  currentGraph: ProjectGraph;
-  currentIdentity: SceneRevisionIdentity;
-  dirty: boolean;
-  components: ComponentDefinition[];
   health: HealthStatus | undefined;
   compiledCode: string;
   compiledStale: boolean;
@@ -81,31 +66,17 @@ export type WorkspaceDockProps = {
   sourceMap: SourceMapEntry[] | undefined;
   mathFindings: MathFinding[] | undefined;
   renderStale: boolean;
+  renderBlocked: boolean;
+  onRenderPart: (part: TimeRange) => void;
   job: RenderJob | null;
-  renderActive: boolean;
-  busy: BusyAction;
   logs: string;
   storage: AccountStorage | undefined;
   storageLoading: boolean;
   storageError: boolean;
-  renderHistory: RenderJob[];
-  renderHistoryLoading: boolean;
-  renderHistoryError: boolean;
   deletingRenderId: string | null;
   assets: ProjectAsset[];
   assetUploading: boolean;
-  pipelineRun: PipelineRun | null;
-  hasApprovedPipeline: boolean;
-  proposal: { review: GraphProposalReview; identity: SceneRevisionIdentity } | null;
-  proposalDecision: 'apply' | 'reject' | null;
-  canCancelDirectProposal: boolean;
-  assistantQuery: string;
-  onAssistantQueryChange: (query: string) => void;
-  assistantResults: SearchResult[];
-  assistantLoading: boolean;
-  assistantGenerating: boolean;
   assistantRepairing: boolean;
-  assistantReindexing: boolean;
   onRefreshHistory: () => void;
   onSelectHistoricalJob: (job: RenderJob) => void;
   onShowHistoricalLogs: (job: RenderJob) => void;
@@ -118,31 +89,7 @@ export type WorkspaceDockProps = {
   onFocusIssue: (issue: ValidationIssue) => void;
   onFocusMathField: (nodeId: string, parameter: string) => void;
   onCancelRender: () => void;
-  onCancelPipeline: () => void;
-  onRenderApprovedFinal: () => void;
-  onApplyProposal: (commit: boolean, candidateJobId?: string) => void;
-  onRejectProposal: () => void;
-  onRepairProposalCandidate: (index: number) => void;
-  onCancelDirectProposal: () => void;
-  onSearchSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  onSuggestAnimations: () => void;
-  onGenerateGraph: () => void;
-  onCreateAnimation: () => void;
-  onReindexKnowledge: (includeUpstream?: boolean) => void;
-  onAddComponent: (id: string) => void;
 };
-
-function tabIcon(tab: DockTab) {
-  switch (tab) {
-    case 'Timeline': return <Clock3 size={14} />;
-    case 'Audio': return <Volume2 size={14} />;
-    case 'History': return <HistoryIcon size={14} />;
-    case 'Assets': return <FilePlus2 size={14} />;
-    case 'Code': return <Code2 size={14} />;
-    case 'AI Search': return <Sparkles size={14} />;
-    case 'Logs': return <Terminal size={14} />;
-  }
-}
 
 export function WorkspaceDock({
   dockTab,
@@ -151,12 +98,17 @@ export function WorkspaceDock({
   nodes,
   edges,
   timeline,
+  chapters,
   audioTracks,
+  voice,
+  tracks,
+  magnet,
+  onTracksChange,
+  onMagnetChange,
+  onSnapped,
   projectName,
   selectedNodeId,
-  playheadTime,
   transport,
-  onPlayheadChange,
   onTimelineChange,
   onAddAudioClip,
   onUpdateAudioClip,
@@ -168,10 +120,6 @@ export function WorkspaceDock({
   focusedIssue,
   currentProject,
   currentSceneId,
-  currentGraph,
-  currentIdentity,
-  dirty,
-  components,
   health,
   compiledCode,
   compiledStale,
@@ -179,31 +127,17 @@ export function WorkspaceDock({
   sourceMap,
   mathFindings,
   renderStale,
+  renderBlocked,
+  onRenderPart,
   job,
-  renderActive,
-  busy,
   logs,
   storage,
   storageLoading,
   storageError,
-  renderHistory,
-  renderHistoryLoading,
-  renderHistoryError,
   deletingRenderId,
   assets,
   assetUploading,
-  pipelineRun,
-  hasApprovedPipeline,
-  proposal,
-  proposalDecision,
-  canCancelDirectProposal,
-  assistantQuery,
-  onAssistantQueryChange,
-  assistantResults,
-  assistantLoading,
-  assistantGenerating,
   assistantRepairing,
-  assistantReindexing,
   onRefreshHistory,
   onSelectHistoricalJob,
   onShowHistoricalLogs,
@@ -216,96 +150,67 @@ export function WorkspaceDock({
   onFocusIssue,
   onFocusMathField,
   onCancelRender,
-  onCancelPipeline,
-  onRenderApprovedFinal,
-  onApplyProposal,
-  onRejectProposal,
-  onRepairProposalCandidate,
-  onCancelDirectProposal,
-  onSearchSubmit,
-  onSuggestAnimations,
-  onGenerateGraph,
-  onCreateAnimation,
-  onReindexKnowledge,
-  onAddComponent,
 }: WorkspaceDockProps) {
-  const modelLabel = health?.llmModel
-    ? `${health.llmModel}${health.reasoningEffort ? ` · ${health.reasoningEffort} reasoning` : ''}${health.llmModelVerified === false ? ' · unverified' : ''}`
-    : null;
+  const [zoom, setZoom] = useState(1);
+  const openAudio = useCallback(() => onDockTabChange('Audio'), [onDockTabChange]);
+  const label = (tab: DockTab) => TAB_LABELS[tab] ?? tab;
 
   return (
-    <section className="dock-panel panel" inert={openingExample} aria-busy={openingExample}>
-      <div className="dock-tabs">
+    <section className="dock" aria-label={label(dockTab)} inert={openingExample} aria-busy={openingExample}>
+      <div className="head">
         <div className="dock-tab-list">
           {DOCK_TABS.map((tab) => (
             <button
               key={tab}
-              className={`dock-tab ${dockTab === tab ? 'active' : ''}`}
+              type="button"
+              className={`tab dock-tab${dockTab === tab ? ' on' : ''}`}
+              aria-pressed={dockTab === tab}
               onClick={() => onDockTabChange(tab)}
-            >
-              {tabIcon(tab)}
-              {tab}
-              {tab === 'Audio' && audioTracks.length > 0 && <span className="tab-state-dot" />}
-              {tab === 'Code' && compiledCode && <span className="tab-state-dot" />}
-            </button>
+            >{label(tab)}</button>
           ))}
         </div>
 
         <div className="dock-actions">
-          {dockTab === 'Timeline' && (
-            <button className="icon-button" onClick={() => onTimelineChange([])} title="Clear timeline">
-              <Trash2 size={14} />
-            </button>
-          )}
-          {dockTab === 'Audio' && (
-            <span className="retrieval-badge">
-              {audioTracks.length} AUDIO TRACK{audioTracks.length === 1 ? '' : 'S'}
-            </span>
-          )}
-          {dockTab === 'History' && (
-            <button className="text-button" onClick={onRefreshHistory}>
-              <HistoryIcon size={13} /> Refresh history
-            </button>
-          )}
-          {dockTab === 'Assets' && <span className="retrieval-badge">PROJECT MEDIA</span>}
-          {dockTab === 'Code' && (
-            <>
-              {compiledCode && (
-                <>
-                  {compiledStale && <span className="stale-output-label">STALE CODE</span>}
-                  <button className="text-button" onClick={onExportCode}>
-                    <ArrowDownToLine size={13} /> Export Python
-                  </button>
-                </>
-              )}
-              <button className="text-button" onClick={onCompile}>
-                <Code2 size={13} /> Refresh code
-              </button>
-            </>
-          )}
-          {dockTab === 'AI Search' && <span className="retrieval-badge">REGISTRY RETRIEVAL</span>}
+          {dockTab === 'Timeline' && <>
+            <TimelineTools transport={transport} zoom={zoom} renderBlocked={renderBlocked} onRenderPart={onRenderPart} onZoom={setZoom} />
+            <button type="button" className="icon mini" onClick={() => onTimelineChange([])} disabled={!timeline.length} aria-label="Clear timeline" title="Clear timeline"><Trash2 size={14} /></button>
+            <button type="button" className={`btn slim${magnet ? ' on' : ''}`} title="Snap to words" aria-pressed={magnet} onClick={() => onMagnetChange(!magnet)}><Magnet size={14} aria-hidden="true" /><span className="slim-label">Snap to words</span></button>
+            <button type="button" className="btn slim" title={tracks ? 'Hide tracks' : 'Show tracks'} onClick={() => onTracksChange(!tracks)}>
+              <Rows3 size={14} className="slim-only" aria-hidden="true" /><span className="slim-label">{tracks ? 'Hide tracks' : 'Show tracks'}</span></button>
+          </>}
+          {dockTab === 'Audio' && <span className="dim">{audioTracks.length} audio track{audioTracks.length === 1 ? '' : 's'}</span>}
+          {dockTab === 'History' && <button type="button" className="btn slim" onClick={onRefreshHistory}>Refresh history</button>}
+          {dockTab === 'Code' && <>
+            {compiledCode && compiledStale && <span className="stale-output-label">STALE CODE</span>}
+            {compiledCode && <button type="button" className="btn slim" onClick={onExportCode}>Export Python</button>}
+            <button type="button" className="btn slim" onClick={onCompile}>Refresh code</button>
+          </>}
           {dockTab === 'Logs' && job && <span className={`job-chip job-${job.status}`}>{job.status}</span>}
         </div>
       </div>
 
       <div className="dock-content">
-        <ErrorBoundary key={dockTab} inline fallbackTitle={`${dockTab} panel error`}>
+        <ErrorBoundary key={dockTab} inline fallbackTitle={`${label(dockTab)} panel error`}>
           {dockTab === 'Timeline' && (
             <TimelineEditor
               nodes={nodes}
               edges={edges}
               events={timeline}
+              chapters={chapters}
               audioTracks={audioTracks}
+              voice={voice}
+              zoom={zoom}
+              tracks={tracks}
+              magnet={magnet}
+              onSnapped={onSnapped}
               issue={focusedIssue?.code.startsWith('timeline.') ? focusedIssue : undefined}
               selectedNodeId={selectedNodeId}
-              playheadTime={playheadTime}
               transport={transport}
-              onPlayheadChange={onPlayheadChange}
               onChange={onTimelineChange}
               onUpdateAudioClip={onUpdateAudioClip}
               onSelect={onSelectNode}
               onDelete={onDeleteTimelineEvent}
-              onOpenAudio={() => onDockTabChange('Audio')}
+              onOpenAudio={openAudio}
             />
           )}
 
@@ -315,7 +220,7 @@ export function WorkspaceDock({
               projectName={projectName}
               assets={assets}
               audioTracks={audioTracks}
-              playheadTime={playheadTime}
+              transport={transport.clock}
               onAddClip={onAddAudioClip}
               onUpdateClip={onUpdateAudioClip}
               onRemoveClip={onRemoveAudioClip}
@@ -346,9 +251,6 @@ export function WorkspaceDock({
               )}
               <RenderHistoryPanel
                 projectId={currentProject?.id ?? null}
-                jobs={renderHistory}
-                loading={renderHistoryLoading}
-                failed={renderHistoryError}
                 selectedJobId={job?.id ?? null}
                 deletingJobId={deletingRenderId}
                 onSelect={onSelectHistoricalJob}
@@ -385,68 +287,6 @@ export function WorkspaceDock({
               onIssue={compiledStale ? undefined : onFocusIssue}
               onMathField={onFocusMathField}
             />
-          )}
-
-          {dockTab === 'AI Search' && (
-            <>
-              {pipelineRun && (
-                <Suspense fallback={<div className="pipeline-run" role="status">Loading AI animation pipeline…</div>}>
-                  <PipelineRunPanel
-                    run={pipelineRun}
-                    onCancel={onCancelPipeline}
-                    onFocusNode={(nodeId, text) => onFocusIssue({ code: 'pipeline.focus', message: text, nodeId })}
-                    onRenderFinal={hasApprovedPipeline ? onRenderApprovedFinal : undefined}
-                    canRenderFinal={busy !== 'render' && !renderActive}
-                  />
-                </Suspense>
-              )}
-
-              {proposal && (
-                <Suspense fallback={<div className="proposal-review" role="status">Loading proposal review…</div>}>
-                  <ProposalReview
-                    key={proposal.review.runId ?? proposal.review.ir_digest}
-                    proposal={proposal.review}
-                    baseGraph={currentGraph}
-                    baseTimeline={timeline}
-                    components={components}
-                    stale={!sameSceneRevision(proposal.identity, currentIdentity)}
-                    applying={proposalDecision === 'apply'}
-                    rejecting={proposalDecision === 'reject'}
-                    repairing={assistantRepairing}
-                    onApply={(candidateJobId) => onApplyProposal(false, candidateJobId)}
-                    onCommit={currentProject && !dirty ? (candidateJobId) => onApplyProposal(true, candidateJobId) : undefined}
-                    onReject={onRejectProposal}
-                    onRepair={onRepairProposalCandidate}
-                  />
-                </Suspense>
-              )}
-
-              {canCancelDirectProposal && (
-                <button className="button button-quiet compact" onClick={onCancelDirectProposal}>
-                  Cancel proposal
-                </button>
-              )}
-
-              <SearchPanel
-                query={assistantQuery}
-                setQuery={onAssistantQueryChange}
-                results={assistantResults}
-                loading={assistantLoading}
-                generating={assistantGenerating || assistantRepairing || Boolean(proposalDecision)}
-                reindexing={assistantReindexing}
-                generationEnabled={Boolean(health?.llmConfigured)}
-                semanticConfigured={Boolean(health?.semanticRetrievalConfigured)}
-                canManageIndex={!browserWorkspace().hosted}
-                onSubmit={onSearchSubmit}
-                onSuggest={onSuggestAnimations}
-                onGenerate={onGenerateGraph}
-                onCreate={onCreateAnimation}
-                modelLabel={modelLabel}
-                onReindex={() => onReindexKnowledge(false)}
-                onRefreshDocs={() => onReindexKnowledge(true)}
-                onAdd={onAddComponent}
-              />
-            </>
           )}
 
           {dockTab === 'Logs' && (

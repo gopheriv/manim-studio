@@ -303,7 +303,9 @@ def _animation_expression(animation: AnimationIR, by_id: dict[str, Any]) -> str 
     if kind == "move_to":
         return f"{obj}.animate.move_to(np.array([{_num(p['x'])}, {_num(p['y'])}, 0.0])).build().set_run_time({_num(animation.duration)}).set_rate_func({EASING_RATE_FUNCTIONS[animation.easing]})"
     if kind == "indicate":
-        return f"Indicate({obj}, {run_time}, {rate_func})"
+        # An easing ends at 1, which would leave the object enlarged and yellow: ease there and back instead.
+        # The preview (scene_evaluator) uses the same curve.
+        return f"Indicate({obj}, {run_time}, rate_func=lambda t: np.sin(PI * {EASING_RATE_FUNCTIONS[animation.easing]}(t)))"
     if kind == "wiggle":
         return f"Wiggle({obj}, {run_time}, {rate_func})"
     if kind == "flash":

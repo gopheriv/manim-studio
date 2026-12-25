@@ -32,8 +32,8 @@
           "color": "#58a6ff"
         },
         "position": {
-          "x": 330,
-          "y": 100
+          "x": 286,
+          "y": 162
         }
       },
       {
@@ -44,7 +44,7 @@
         },
         "position": {
           "x": 80,
-          "y": 300
+          "y": 444
         }
       },
       {
@@ -56,8 +56,8 @@
           "color": "#91d4bd"
         },
         "position": {
-          "x": 330,
-          "y": 280
+          "x": 286,
+          "y": 272
         }
       },
       {
@@ -69,8 +69,8 @@
           "color": "#ffb454"
         },
         "position": {
-          "x": 330,
-          "y": 430
+          "x": 286,
+          "y": 334
         }
       },
       {
@@ -78,8 +78,8 @@
         "componentId": "animation.create",
         "parameters": {},
         "position": {
-          "x": 620,
-          "y": 80
+          "x": 492,
+          "y": 100
         }
       },
       {
@@ -87,8 +87,8 @@
         "componentId": "animation.create",
         "parameters": {},
         "position": {
-          "x": 620,
-          "y": 180
+          "x": 492,
+          "y": 162
         }
       },
       {
@@ -96,8 +96,8 @@
         "componentId": "animation.create",
         "parameters": {},
         "position": {
-          "x": 620,
-          "y": 280
+          "x": 492,
+          "y": 272
         }
       },
       {
@@ -105,8 +105,8 @@
         "componentId": "animation.create",
         "parameters": {},
         "position": {
-          "x": 620,
-          "y": 380
+          "x": 492,
+          "y": 334
         }
       },
       {
@@ -116,8 +116,8 @@
           "target_value": 2
         },
         "position": {
-          "x": 620,
-          "y": 500
+          "x": 492,
+          "y": 444
         }
       }
     ],
@@ -229,6 +229,39 @@
       "start": 2.2,
       "duration": 3,
       "easing": "linear"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "chapter-curve",
+      "name": "The curve",
+      "color": "#7ea6cf",
+      "nodeIds": [
+        "axes",
+        "curve",
+        "show_axes",
+        "show_curve"
+      ]
+    },
+    {
+      "id": "chapter-secant",
+      "name": "The secant",
+      "color": "#c9a06a",
+      "nodeIds": [
+        "point",
+        "secant",
+        "show_point",
+        "show_secant"
+      ]
+    },
+    {
+      "id": "chapter-sweep",
+      "name": "The sweep",
+      "color": "#7fb8a4",
+      "nodeIds": [
+        "tracker",
+        "animate_tracker"
+      ]
     }
   ],
   "scene": {

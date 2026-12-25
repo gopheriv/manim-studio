@@ -7,9 +7,11 @@ from collections.abc import Callable
 from uuid import UUID
 
 from .. import api_support
+from ..account_context import account_id
 from ..api_support import asset_location_is_owned
 from ..config import get_settings
 from ..errors import ValidationFailedError
+from ..rendering.reuse import forget_project
 from ..schemas import ProjectDocument
 
 _MIME_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
@@ -55,5 +57,6 @@ def remove_project_files(project_id: str) -> Callable[[ProjectDocument], None]:
         for asset in project.assets:
             if asset_location_is_owned(asset.location, project_id, asset.id):
                 api_support.render_manager.artifact_store.delete(asset.location)
+        forget_project(account_id.get(), project_id)
 
     return remove_assets

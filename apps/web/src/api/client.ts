@@ -51,7 +51,7 @@ export function fetchApi(path: string, init?: RequestInit) {
 export async function parseApiError(response: Response): Promise<ApiError> {
   const body = await response.json().catch(() => null) as { detail?: unknown } | null;
   const detail = Array.isArray(body?.detail)
-    ? body.detail.map((entry) => (entry as { message?: string; msg?: string }).message ?? (entry as { msg?: string }).msg ?? String(entry)).join('\n')
+    ? [...new Set(body.detail.map((entry) => (entry as { message?: string; msg?: string }).message ?? (entry as { msg?: string }).msg ?? String(entry)))].join('\n')
     : typeof body?.detail === 'string' && body.detail
       ? body.detail
       : `${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;

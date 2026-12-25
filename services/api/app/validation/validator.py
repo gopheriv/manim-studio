@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..bindings import check_bindings
+from ..placement import can_be_placed
 from ..schemas import MathFinding, NodeGraph, TimelineEvent, ValidationIssue
 from ..temporal import TemporalAnalysis, analyze_timeline
 from ..verification.math import verify_scene_math
@@ -65,7 +67,13 @@ def validate_graph(graph: NodeGraph, timeline: list[TimelineEvent]) -> Validatio
     incoming, adjacency = validate_edges(graph, by_id, definitions, issue)
     validate_port_wiring(graph, definitions, normalized, invalid_parameters, incoming, issue)
     validate_scene_chain(graph, definitions, issue)
+    check_bindings(graph, definitions, incoming, adjacency, issue)
     validate_acyclic(adjacency, issue)
+    for node in graph.nodes:
+        if node.placement is not None and node.id in definitions and not can_be_placed(
+                definitions[node.id], [handle for owner, handle in incoming if owner == node.id]):
+            issue("placement.not_free", f"{definitions[node.id]['name']} gets its place from another block or the 3D scene, "
+                  "so it cannot be placed by itself.", node_id=node.id)
     child_group = validate_animation_groups(definitions, incoming, issue)
     validate_timeline_and_controls(graph, timeline, by_id, definitions, child_group, issue)
 

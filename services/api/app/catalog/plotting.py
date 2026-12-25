@@ -173,10 +173,10 @@ PLOTTING_PRESENTATION: dict[str, dict] = {
         "x_max": {"label": "Real maximum", "help": "Largest real part shown."},
         "y_min": {"label": "Imaginary minimum", "help": "Smallest imaginary part shown."},
         "y_max": {"label": "Imaginary maximum", "help": "Largest imaginary part shown."}}},
-    "plot.contour_lines": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
-    "plot.level_curves": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
+    "plot.contour_lines": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs."}}},
+    "plot.level_curves": {"parameters": {"expression": {"help": "Function of x and y whose level sets are drawn. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs."}}},
     "plot.derivative_graph": {"parameters": {
-        "expression": {"help": "Function of x whose derivative is plotted. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."},
+        "expression": {"help": "Function of x whose derivative is plotted. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs."},
         "delta": {"help": "Step used to estimate the derivative; smaller is more accurate."}}},
     "plot.derivative_tangent_pair": {"parameters": {"delta": {"help": "Step used to estimate the derivative; smaller is more accurate."}}},
     "plot.tangent_at_x": {"parameters": {"at_x": {"help": "x-value of the point of tangency, in the graph's units."}}},

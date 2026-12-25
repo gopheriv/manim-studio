@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..bindings import source_ids
 from ..catalog.animation import ANIMATION_GROUP_KINDS
 from ..catalog.emit import FOLLOWING_KINDS
 from ..ir import AnimationSceneIR
@@ -86,6 +87,10 @@ def _topological_nodes(ir: AnimationSceneIR) -> list[str]:
     for edge in ir.connections:
         incoming[edge.target.node_id] += 1
         outgoing[edge.source.node_id].append(edge.target.node_id)
+    for node in ir.nodes:
+        for source in sorted(source_ids(node.bindings or {})):
+            incoming[node.id] += 1
+            outgoing[source].append(node.id)
     ready = sorted(node_id for node_id, count in incoming.items() if count == 0)
     ordered: list[str] = []
     while ready:
@@ -169,6 +174,8 @@ def _lower_scene(ir: AnimationSceneIR, parameters: dict[str, dict[str, Any]]) ->
                     kind=kind,
                     parameters=parameters[node_id],
                     inputs=incoming.get(node_id, {}),
+                    placement=node.placement,
+                    bindings=dict(node.bindings or {}),
                 )
             )
     animations = tuple(sorted((animation_nodes[key] for key in scheduled), key=lambda event: (event.start, event.node_id)))

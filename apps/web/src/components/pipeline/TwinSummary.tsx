@@ -3,7 +3,7 @@ import type { TwinReport } from '../../types';
 
 export default function TwinSummary({ report, onFocusNode, onDismiss }: {
   report: TwinReport;
-  onFocusNode: (nodeId: string, message: string) => void;
+  onFocusNode: (nodeId: string, message: string, code: string) => void;
   onDismiss: () => void;
 }) {
   const errors = report.findings.filter((finding) => finding.severity === 'error').length;
@@ -15,7 +15,7 @@ export default function TwinSummary({ report, onFocusNode, onDismiss }: {
     </header>
     {report.findings.length > 0 && <ul>{report.findings.slice(0, 6).map((finding, index) => <li key={`${finding.code}-${index}`}>
       {finding.nodeId
-        ? <button type="button" className="text-button" onClick={() => onFocusNode(finding.nodeId!, finding.message)}>
+        ? <button type="button" className="text-button" onClick={() => onFocusNode(finding.nodeId!, finding.message, finding.code)}>
             {finding.severity === 'error' ? '●' : '○'} {finding.message}</button>
         : <span>○ {finding.message}</span>}
     </li>)}</ul>}

@@ -1,26 +1,25 @@
 import { expect, test } from '@playwright/test';
-import { renderAndReadFrame } from './catalog-helpers';
+import { choose, menuButton, openExample, renderAndReadFrame } from './catalog-helpers';
 
 test('checks the plotted expression, persists the claim, and blocks a false derivative before rendering', async ({ page }) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Algebra · Verify a cubic derivative' });
-  const code = page.getByRole('button', { name: 'Code', exact: true });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Algebra · Verify a cubic derivative');
+  const code = page.getByRole('button', { name: 'Python', exact: true });
   await code.click();
   const refresh = page.getByRole('button', { name: 'Refresh code' });
   await refresh.click();
   const report = page.getByRole('region', { name: 'Mathematical verification' });
   await expect(report.getByText('verified', { exact: true })).toBeVisible();
   await report.getByRole('button', { name: 'Inspect input' }).click();
-  await expect(page.getByLabel('Expression', { exact: true })).toHaveValue('x**3');
+  await expect(page.getByLabel('Expression', { exact: true })).toHaveValue('x^3');
   await expect(page.getByLabel('Expression', { exact: true })).toBeFocused();
 
   await report.getByRole('button', { name: 'derivative', exact: true }).click();
-  await expect(page.getByLabel('Expected', { exact: true })).toHaveValue('3*x**2');
+  await expect(page.getByLabel('Expected', { exact: true })).toHaveValue('3*x^2');
   await expect(page.getByLabel('Expected', { exact: true })).toBeFocused();
   await page.getByLabel('Expected', { exact: true }).fill('2*x');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.locator('.react-flow__node[data-id="derivative"]')).toBeVisible();
@@ -39,10 +38,9 @@ test('checks the plotted expression, persists the claim, and blocks a false deri
 
 test('checks a connected matrix inverse with exact fractional entries', async ({ page }) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Linear Algebra · Verify a matrix inverse' });
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Linear Algebra · Verify a matrix inverse');
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   await page.getByRole('button', { name: 'Refresh code' }).click();
   const report = page.getByRole('region', { name: 'Mathematical verification' });
   await expect(report.getByText('verified', { exact: true })).toBeVisible();
@@ -59,10 +57,9 @@ test('checks a connected matrix inverse with exact fractional entries', async ({
 
 test('checks a projectile position at physical time before rendering the scene', async ({ page }, testInfo) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Physics · Verify a projectile position' });
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Physics · Verify a projectile position');
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   const refresh = page.getByRole('button', { name: 'Refresh code' });
   await refresh.click();
   const report = page.getByRole('region', { name: 'Mathematical verification' });
@@ -106,10 +103,9 @@ test('checks a projectile position at physical time before rendering the scene',
 
 test('checks a drawn tangent against the actual function and axes before exporting', async ({ page }, testInfo) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Calculus · Verify a tangent line' });
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Calculus · Verify a tangent line');
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   const refresh = page.getByRole('button', { name: 'Refresh code' });
   await refresh.click();
   const report = page.getByRole('region', { name: 'Mathematical verification' });

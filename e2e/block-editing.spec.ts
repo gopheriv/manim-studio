@@ -1,13 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { connect, node } from './catalog-helpers';
+import { addBlock, blockItem, browseBlocks, choose, connect, fitGraph, node } from './catalog-helpers';
 
 test.use({ viewport: { width: 1600, height: 1000 } });
-
-async function addBlock(page: Page, category: string, searchText: string, name: RegExp) {
-  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: category, exact: true }).click();
-  await page.getByPlaceholder('Find a block or lesson…').fill(searchText);
-  await page.getByRole('button', { name }).first().click();
-}
 
 const spin = (page: Page, name: string) => page.getByRole('spinbutton', { name, exact: true });
 
@@ -25,7 +19,7 @@ test('edits points, lists and tables with typed controls instead of JSON', async
   await page.goto('/');
 
   // Points: a polygon's vertices are rows of x and y.
-  await addBlock(page, 'Geometry', 'polygon', /^Polygon Draw a polygon/);
+  await addBlock(page, 'polygon', 'Polygon', { in: ['Geometry'] });
   await node(page, 'Polygon').click();
   const vertices = page.getByRole('group', { name: 'Vertices' });
   await expect(vertices.getByText('3 of 3–20 points')).toBeVisible();
@@ -62,7 +56,7 @@ test('edits points, lists and tables with typed controls instead of JSON', async
   await expect(spin(page, 'Vertices 4 y')).toHaveValue('2');
 
   // Lists: paste a column of samples from a spreadsheet.
-  await addBlock(page, 'Statistics & Data', 'histogram', /^Histogram Bin numeric samples/);
+  await addBlock(page, 'histogram', 'Histogram', { in: ['Statistics & Data'] });
   await node(page, 'Histogram').click();
   const samples = page.getByRole('group', { name: 'Samples' });
   await paste(spin(page, 'Samples 1'), '0.5\n1.5\n1.5\n2.5\n3.5');
@@ -73,7 +67,7 @@ test('edits points, lists and tables with typed controls instead of JSON', async
   await expect(spin(page, 'Samples 5')).toHaveValue('3.5');
 
   // Tables: resize a matrix and paste rows.
-  await addBlock(page, 'Algebra', 'matrix', /^Matrix Display a numeric/);
+  await addBlock(page, 'matrix', 'Matrix', { in: ['Algebra'] });
   await node(page, 'Matrix').click();
   const entries = page.getByRole('group', { name: 'Entries' });
   await expect(entries.getByText('2 × 2')).toBeVisible();
@@ -89,7 +83,7 @@ test('edits points, lists and tables with typed controls instead of JSON', async
   await expect(spin(page, 'Entries row 2 column 2')).toHaveValue('1');
 
   // The values survive a save and reload.
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
   await node(page, 'Polygon').click();
@@ -102,7 +96,7 @@ test('shows units, help, conditions and reset, and undoes typing in one step', a
   await page.goto('/');
 
   // Angles say their unit and show the other one beside the field.
-  await addBlock(page, 'Geometry', 'arc', /^Arc Draw a circular arc/);
+  await addBlock(page, 'arc', 'Arc', { in: ['Geometry'] });
   await node(page, 'Arc').click();
   const sweep = page.locator('[data-parameter="angle"]');
   await expect(sweep.getByText('rad', { exact: true })).toBeVisible();
@@ -123,17 +117,16 @@ test('shows units, help, conditions and reset, and undoes typing in one step', a
   await expect(radius).toHaveValue('1.5');
   await expect(page.getByRole('button', { name: 'Reset Radius to default' })).toHaveCount(0);
 
-  // Help is on by default and can be hidden; the choice is remembered.
+  // Help is off by default and can be shown; the choice is remembered.
   const help = page.getByText('Distance from the center to the edge. Range: 0.05 to 8.');
-  await expect(help).toHaveClass('parameter-help');
-  await page.getByLabel('Show help').uncheck();
   // Hidden help stays in the page for screen readers, so check how it is shown rather than whether it exists.
   await expect(help).toHaveClass('visually-hidden');
-  await page.reload();
-  await addBlock(page, 'Control', 'verify expression', /^Verify Expression/);
-  await node(page, 'Verify Expression').click();
-  await expect(page.getByLabel('Show help')).not.toBeChecked();
   await page.getByLabel('Show help').check();
+  await expect(help).toHaveClass('parameter-help');
+  await page.reload();
+  await addBlock(page, 'verify expression', 'Verify Expression', { in: ['Control'] });
+  await node(page, 'Verify Expression').click();
+  await expect(page.getByLabel('Show help')).toBeChecked();
 
   // Parameters that only apply to a limit appear when the check is a limit.
   await expect(spin(page, 'Limit point')).toHaveCount(0);
@@ -149,31 +142,34 @@ test('shows units, help, conditions and reset, and undoes typing in one step', a
 test('node cards and the library tell blocks apart and flag what is missing', async ({ page }) => {
   await page.goto('/');
 
-  // Library: each block has its own icon, in its category's colour.
-  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: 'Geometry', exact: true }).click();
-  const circle = page.getByRole('button', { name: /^Circle Draw a circle/ });
-  const square = page.getByRole('button', { name: /^Square Draw a square/ });
-  await expect(circle.locator('svg.lucide-circle')).toBeVisible();
-  await expect(square.locator('svg.lucide-square')).toBeVisible();
-  await expect(circle.locator('.library-item-icon')).toHaveClass(/accent-geometry/);
+  // Blocks are listed under their category, which shows its colour.
+  const geometry = await browseBlocks(page, 'Geometry');
+  await expect(geometry.locator(blockItem(page, 'Circle'))).toBeVisible();
+  await expect(geometry.locator(blockItem(page, 'Square'))).toBeVisible();
+  await expect(page.locator('.tree').getByRole('button', { name: /^Geometry/ }).locator('.accent-geometry')).toBeVisible();
 
-  // Node card: chosen summary values, formatted; a category with "&" in its name still gets its colour.
-  await addBlock(page, 'Statistics & Data', 'cumulative frequency', /^Grouped Cumulative Frequency/);
+  // Node card: a category with "&" in its name still gets its colour.
+  await addBlock(page, 'cumulative frequency', 'Grouped Cumulative Frequency', { in: ['Statistics & Data'] });
   const card = node(page, 'Grouped Cumulative Frequency');
-  await expect(card.locator('.node-icon')).toHaveClass(/accent-statistics/);
-  await expect(card.locator('.node-param').filter({ hasText: 'Samples' })).toContainText('7 values');
-  await expect(card.locator('.node-param').filter({ hasText: 'Bins' })).toContainText('4');
+  await expect(card.locator('.studio-node')).toHaveClass(/accent-statistics/);
 
-  // A required input that is not connected is marked on the card.
-  await expect(card.locator('.port-label.is-missing')).toHaveCount(1);
+  // A required input that is not connected is named on the card and marked at its port.
+  await expect(card.locator('.is-missing')).toHaveText(/ missing$/);
   await expect(card.locator('.react-flow__handle.port-missing')).toHaveCount(1);
 
   // Problems from the last compile are counted on the block, and cleared when the scene changes.
-  await page.getByRole('button', { name: 'Compile' }).click();
+  await choose(page, 'File', 'Compile Python');
   await expect(card.getByRole('img', { name: /^\d+ problems?$/ })).toBeVisible();
   await card.click();
   await spin(page, 'Bins').fill('5');
   await expect(card.getByRole('img', { name: /^\d+ problems?$/ })).toHaveCount(0);
+
+  // Once it is connected, the card shows its chosen values instead.
+  await addBlock(page, 'axes', 'Axes', { in: ['Geometry'] });
+  await fitGraph(page);
+  await connect(page, node(page, 'Axes').locator('.react-flow__handle.source').first(), card.locator('.react-flow__handle.port-missing'));
+  await expect(card.locator('.is-missing')).toHaveCount(0);
+  await expect(card.locator('.node-param').filter({ hasText: 'Samples' })).toContainText('7 values');
   await expect(card.locator('.node-param').filter({ hasText: 'Bins' })).toContainText('5');
 });
 
@@ -198,12 +194,12 @@ async function emptyCanvasPoint(page: Page) {
 
 test('wires blocks faster: Show with, compatible ports and drop to add', async ({ page }) => {
   await page.goto('/');
-  await addBlock(page, 'Geometry', 'star', /^Star Draw a star/);
-  await addBlock(page, 'Animation', 'indicate', /^Indicate /);
-  await addBlock(page, 'Control', 'sequence', /^Sequence /);
-  await page.locator('.react-flow__controls-fitview').click();
+  await addBlock(page, 'star', 'Star', { in: ['Geometry'] });
+  await addBlock(page, 'indicate', 'Pulse', { in: ['Animation'] });
+  await addBlock(page, 'sequence', 'Sequence', { in: ['Control'] });
+  await fitGraph(page);
   const star = node(page, 'Star');
-  const indicate = node(page, 'Indicate');
+  const indicate = node(page, 'Pulse');
   const creates = node(page, 'Create');
   const createCount = await creates.count();
   const fadeCount = await node(page, 'Fade In').count();
@@ -213,7 +209,7 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   // Show with: one click adds the animation, wires it and schedules it; one undo removes all three.
   await star.click();
   const showWith = page.getByRole('group', { name: 'Show this block' });
-  await expect(showWith).toContainText('Not in the video yet');
+  await expect(showWith).toContainText('Not on the timeline');
   await showWith.getByRole('button', { name: 'Create', exact: true }).click();
   await expect(creates).toHaveCount(createCount + 1);
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount + 1);
@@ -236,7 +232,7 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
   await expect(page.locator('.react-flow__edge')).toHaveCount(edgeCount);
 
   // While a wire is dragged, ports that can take it are highlighted and the others are dimmed.
-  await page.locator('.react-flow__controls-fitview').click();
+  await fitGraph(page);
   const from = await output.boundingBox();
   if (!from) throw new Error('The Star output must be visible');
   const drop = await emptyCanvasPoint(page);
@@ -261,7 +257,7 @@ test('wires blocks faster: Show with, compatible ports and drop to add', async (
 
   // Escape closes the menu without adding anything.
   await star.click();
-  await page.locator('.react-flow__controls-fitview').click();
+  await fitGraph(page);
   const again = await output.boundingBox();
   const second = await emptyCanvasPoint(page);
   if (!again) throw new Error('The Star output must be visible');

@@ -26,6 +26,7 @@ from ..models import (
     RenderJobRecord,
     SavedComponentRecord,
 )
+from ..rendering.reuse import CACHE_FOLDERS
 from ..services.assets import remove_project_files
 from ..storage import data_root, delete_project
 
@@ -168,14 +169,15 @@ def delete_account(owner: str) -> bool:
             session.execute(delete(model).where(model.owner_id == owner))
         # Sessions, reset links, usage and render leases cascade with the account.
         session.execute(delete(AccountRecord).where(AccountRecord.id == owner))
-    _remove_preview_cache(owner)
+    _remove_render_caches(owner)
     knowledge_index.reload()
     return True
 
 
-def _remove_preview_cache(owner: str) -> None:
-    """Cached preview renders of the account's scenes live under previews/<account id>; remove them too."""
-    root = (data_root() / "previews").resolve()
-    cache = root / owner
-    if cache.is_dir() and not cache.is_symlink() and cache.resolve().parent == root:
-        shutil.rmtree(cache, ignore_errors=True)
+def _remove_render_caches(owner: str) -> None:
+    """Cached renders of the account's scenes live under <cache>/<account id>; remove them too."""
+    for name in CACHE_FOLDERS:
+        root = (data_root() / name).resolve()
+        cache = root / owner
+        if cache.is_dir() and not cache.is_symlink() and cache.resolve().parent == root:
+            shutil.rmtree(cache, ignore_errors=True)

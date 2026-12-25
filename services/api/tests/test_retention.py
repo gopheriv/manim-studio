@@ -106,6 +106,8 @@ def test_sweep_keeps_downloadable_work_and_removes_what_is_stale(stack):
     aged(upload_left)
     deleted_account_preview = root / "previews" / str(uuid4())
     deleted_account_preview.mkdir(parents=True)
+    deleted_account_video = root / "visuals" / str(uuid4())
+    deleted_account_video.mkdir(parents=True)
     own_preview = root / "previews" / alice
     own_preview.mkdir()
 
@@ -122,7 +124,7 @@ def test_sweep_keeps_downloadable_work_and_removes_what_is_stale(stack):
     assert not (root / "projects" / project_id / "assets" / lost_asset).exists()
     assert not gone_project_asset.parent.parent.exists()  # Empty folders of a deleted project go too.
     assert not export.exists() and not upload_left.exists()
-    assert not deleted_account_preview.exists() and own_preview.exists()
+    assert not deleted_account_preview.exists() and not deleted_account_video.exists() and own_preview.exists()
     assert (counts["expiredSessions"], counts["oldLinks"], counts["finishedAiRuns"]) == (1, 1, 1)
     with session_scope() as session:
         assert session.get(RenderJobRecord, old_failed[0]) is None and session.get(RenderJobRecord, old_mp4[0]) is not None

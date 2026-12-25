@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, browserWorkspace } from '../api';
+import { api, browserAccountId, browserWorkspace } from '../api';
 import {
   activeDraftKey as getActiveDraftKey,
   deleteWorkspaceDraft,
-  listWorkspaceDrafts,
+  invalidateWorkspaceDraftIndex,
+  listWorkspaceDraftSummaries,
   newDraftKey,
   projectDraftKey,
   readWorkspaceDraft,
   setActiveDraftKey,
   writeWorkspaceDraft,
   type WorkspaceDraft,
+  type WorkspaceDraftSummary,
 } from '../drafts';
+import { macroGraph } from '../macros';
 import { toProjectDocument, useStudio } from '../store';
 import type { ProjectAsset, ProjectDocument, SavedGraphComponentSummary } from '../types';
 import { projectSavedMessage } from '../workspaceLabels';
 import { pruneDeletedAssetClips } from '../workspace/audioClips';
 import {
-  makeStarterGraph,
+  makeEmptyProject,
   portableAssetFile,
   projectFromApi,
   sceneIdForDraft,
@@ -74,6 +77,7 @@ export function useWorkspaceLifecycle({
   const edges = useStudio((state) => state.edges);
   const timeline = useStudio((state) => state.timeline);
   const audioTracks = useStudio((state) => state.audioTracks);
+  const chapters = useStudio((state) => state.chapters);
   const scene = useStudio((state) => state.scene);
   const currentProject = useStudio((state) => state.project);
   const dirty = useStudio((state) => state.dirty);
@@ -111,15 +115,39 @@ export function useWorkspaceLifecycle({
     setLatestDraftProjectState(project);
   }, []);
 
-  const [recoverableDrafts, setRecoverableDrafts] = useState<WorkspaceDraft[]>([]);
+  const [recoverableDrafts, setRecoverableDrafts] = useState<WorkspaceDraftSummary[]>([]);
   const [pendingImportAssets, setPendingImportAssets] = useState<PendingProjectAsset[]>([]);
   const [assetUploading, setAssetUploading] = useState(false);
   const [openingExample, setOpeningExample] = useState(false);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [booted, setBooted] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const retryBoot = () => { setBootError(null); setBootAttempt((value) => value + 1); };
+  const navigation = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => navigation.current?.abort(), []);
 
-  const refreshDraftsCache = useCallback(() => setRecoverableDrafts(listWorkspaceDrafts()), []);
+  const startNavigation = useCallback(() => {
+    navigation.current?.abort();
+    const controller = new AbortController();
+    navigation.current = controller;
+    const account = browserAccountId();
+    const current = () => !controller.signal.aborted && account === browserAccountId();
+    const assertCurrent = () => {
+      if (!current()) throw new DOMException('Project selection changed.', 'AbortError');
+    };
+    return { controller, current, assertCurrent, readProject: (id: string) => api.project(id, controller.signal) };
+  }, []);
+
+  const refreshDraftsCache = useCallback(() => setRecoverableDrafts(listWorkspaceDraftSummaries()), []);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (invalidateWorkspaceDraftIndex(event)) refreshDraftsCache();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [refreshDraftsCache]);
 
   const persistCurrentDraft = useCallback(() => {
     const key = activeDraftKeyRef.current;
@@ -187,28 +215,34 @@ export function useWorkspaceLifecycle({
   // Boot the workspace once components and projects have loaded.
   useEffect(() => {
     if (booted || !componentsQuery.data || !projectsQuery.data) return;
-    const selectedDraftKey = getActiveDraftKey();
-    const selectedDraft = selectedDraftKey ? readWorkspaceDraft(selectedDraftKey) : null;
-    const result = bootWorkspaceWithRecovery({
-      components: componentsQuery.data,
-      projects: projectsQuery.data,
-      selectedDraftKey,
-      selectedDraft,
-      restoreDraft,
-      loadProject,
-      setProjectState: (patch) => useStudio.setState(patch),
-      deleteDraft: deleteWorkspaceDraft,
-      setActiveDraft: setActiveDraftKey,
-      newId: () => crypto.randomUUID(),
+    const request = startNavigation();
+    const components = componentsQuery.data;
+    const projects = projectsQuery.data;
+    // Defer side effects past StrictMode's initial effect replay.
+    void Promise.resolve().then(async () => {
+      if (!request.current()) return;
+      const selectedDraftKey = getActiveDraftKey();
+      const result = await bootWorkspaceWithRecovery({
+        ...request, components, projects, selectedDraftKey,
+        selectedDraft: selectedDraftKey ? readWorkspaceDraft(selectedDraftKey) : null,
+        restoreDraft, loadProject,
+        setProjectState: (patch) => useStudio.setState(patch),
+        deleteDraft: deleteWorkspaceDraft, setActiveDraft: setActiveDraftKey, newId: () => crypto.randomUUID(),
+      });
+      if (!request.current()) return;
+      setActiveDraftTracking(result.activeDraftKey);
+      setLatestDraftProject(result.latestProject);
+      setProjectName(result.projectName);
+      if (result.message) setMessage(result.message);
+      refreshDraftsCache();
+      setBootError(null);
+      setBooted(true);
+    }).catch((error: unknown) => {
+      if (request.current()) setBootError(error instanceof Error ? error.message : 'Could not read the saved project.');
     });
-    setActiveDraftTracking(result.activeDraftKey);
-    setLatestDraftProject(result.latestProject);
-    setProjectName(result.projectName);
-    if (result.message) setMessage(result.message);
-    refreshDraftsCache();
-    setBooted(true);
+    return () => request.controller.abort();
   }, [
-    booted,
+    booted, bootAttempt, startNavigation,
     componentsQuery.data,
     loadProject,
     projectsQuery.data,
@@ -225,7 +259,7 @@ export function useWorkspaceLifecycle({
     if (!booted) return;
     const timeout = window.setTimeout(persistCurrentDraft, 250);
     return () => window.clearTimeout(timeout);
-  }, [booted, nodes, edges, timeline, audioTracks, scene, currentProject, dirty, projectName, persistCurrentDraft]);
+  }, [booted, nodes, edges, timeline, audioTracks, chapters, scene, currentProject, dirty, projectName, persistCurrentDraft]);
 
   useEffect(() => {
     const flushDraft = () => persistCurrentDraft();
@@ -236,6 +270,7 @@ export function useWorkspaceLifecycle({
   const currentSceneId = activeSceneId || sceneIdForDraft(latestDraftProject, activeDraftKey);
 
   const save = useCallback(async (): Promise<boolean> => {
+    navigation.current?.abort();
     setBusy('save');
     setMessage(null);
     let projectPersisted = false;
@@ -333,12 +368,26 @@ export function useWorkspaceLifecycle({
     }
   }, [queryClient, setMessage]);
 
+  const saveMacro = useCallback(async (chapterId: string) => {
+    const state = useStudio.getState();
+    const chapter = state.chapters.find((item) => item.id === chapterId);
+    if (!chapter?.macro) return;
+    try {
+      const document = toProjectDocument(state, projectNameRef.current);
+      const saved = await api.createSavedComponent({ name: chapter.name, description: `Reusable block made of ${chapter.nodeIds.length} blocks.`, tags: [], ...macroGraph(chapter, document.graph, document.timeline) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.savedComponents });
+      setMessage({ kind: 'success', text: `Saved ${saved.name}. Add it again from Blocks, under Your blocks.` });
+    } catch (error) {
+      setMessage({ kind: 'error', text: `${chapter.name} is in the scene but was not saved for reuse: ${error instanceof Error ? error.message : 'the server refused it.'}` });
+    }
+  }, [queryClient, setMessage]);
+
   const insertTemplate = useCallback(async (summary: SavedGraphComponentSummary) => {
     try {
       const template = await api.savedComponent(summary.id);
-      const nodeId = useStudio.getState().insertGraphTemplate(template.graph, template.timeline);
+      const nodeId = useStudio.getState().insertGraphTemplate(template.graph, template.timeline, template.macro ? { name: template.name, definition: { ...template.macro, sourceId: template.id } } : undefined);
       if (!nodeId) throw new Error('This saved graph has no nodes to insert.');
-      setSelectedNodeId(nodeId);
+      if (!template.macro) setSelectedNodeId(nodeId);
       setMessage({ kind: 'success', text: `Inserted “${template.name}” into the current scene.` });
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not insert this saved graph.' });
@@ -357,6 +406,7 @@ export function useWorkspaceLifecycle({
   }, [queryClient, setMessage]);
 
   const createScene = useCallback(async () => {
+    navigation.current?.abort();
     setBusy('save');
     setMessage(null);
     try {
@@ -496,6 +546,7 @@ export function useWorkspaceLifecycle({
   }, [busy, persistCurrentDraft, save, selectScene, setMessage]);
 
   const switchScene = useCallback((sceneId: string) => {
+    navigation.current?.abort();
     persistCurrentDraft();
     selectScene(sceneId);
     setBusy(null);
@@ -503,14 +554,14 @@ export function useWorkspaceLifecycle({
   }, [persistCurrentDraft, selectScene, setBusy, setMessage]);
 
   const newProject = useCallback(() => {
+    navigation.current?.abort();
     persistCurrentDraft();
-    const state = useStudio.getState();
-    const sample = makeStarterGraph(state.components);
+    const empty = makeEmptyProject();
     const draftKey = newDraftKey(crypto.randomUUID());
     setActiveDraftTracking(draftKey);
-    setLatestDraftProject(sample);
+    setLatestDraftProject(empty);
     setActiveDraftKey(draftKey);
-    loadProject(sample);
+    loadProject(empty);
     useStudio.setState({ project: null, dirty: false });
     setPendingImportAssets([]);
     setProjectName('Untitled Scene');
@@ -524,17 +575,18 @@ export function useWorkspaceLifecycle({
     if (!window.confirm(`Delete “${project.name}” from your library? Its scenes and uploaded assets are removed. Its rendered MP4s stay under Storage in the History tab until you delete them. This cannot be undone.`)) {
       return;
     }
+    navigation.current?.abort();
     setBusy('save');
     setMessage(null);
     try {
       await api.deleteProject(project.id);
       deleteWorkspaceDraft(projectDraftKey(project.id));
-      const starter = makeStarterGraph(useStudio.getState().components);
+      const empty = makeEmptyProject();
       const draftKey = newDraftKey(crypto.randomUUID());
       setActiveDraftTracking(draftKey);
-      setLatestDraftProject(starter);
+      setLatestDraftProject(empty);
       setActiveDraftKey(draftKey);
-      loadProject(starter);
+      loadProject(empty);
       useStudio.setState({ project: null, dirty: false });
       setPendingImportAssets([]);
       setProjectName('Untitled Scene');
@@ -559,9 +611,23 @@ export function useWorkspaceLifecycle({
     setProjectName,
   ]);
 
-  const openProject = useCallback((id: string) => {
+  const openProject = useCallback(async (id: string) => {
+    if (!id || busy) return;
+    const request = startNavigation();
     persistCurrentDraft();
-    const result = openProjectWithRecovery(id, {
+    const original = useStudio.getState();
+    const name = projectNameRef.current;
+    const result = await openProjectWithRecovery(id, {
+      readProject: request.readProject,
+      assertCurrent: () => {
+        request.assertCurrent();
+        const state = useStudio.getState();
+        if (name !== projectNameRef.current || state.project?.id !== original.project?.id ||
+            state.nodes !== original.nodes || state.edges !== original.edges || state.timeline !== original.timeline ||
+            state.audioTracks !== original.audioTracks || state.chapters !== original.chapters || state.scene !== original.scene) {
+          throw new Error('The current project changed while loading. Your changes have been kept');
+        }
+      },
       projects: projectsQuery.data,
       readDraft: readWorkspaceDraft,
       restoreDraft,
@@ -570,7 +636,7 @@ export function useWorkspaceLifecycle({
       deleteDraft: deleteWorkspaceDraft,
       setActiveDraft: setActiveDraftKey,
     });
-    if (!result) return;
+    if (!request.current() || !result) return;
     refreshDraftsCache();
     if (result.loaded) {
       if (result.activeDraftKey !== undefined) setActiveDraftTracking(result.activeDraftKey);
@@ -581,7 +647,7 @@ export function useWorkspaceLifecycle({
     setBusy(null);
     setMessage(result.message);
   }, [
-    loadProject,
+    busy, startNavigation, loadProject,
     persistCurrentDraft,
     projectsQuery.data,
     refreshDraftsCache,
@@ -597,6 +663,7 @@ export function useWorkspaceLifecycle({
     if (!exampleId || openingExample) return;
     const example = examplesQuery.data?.find((item) => item.id === exampleId);
     if (!example) return;
+    navigation.current?.abort();
     setOpeningExample(true);
     setMessage(null);
     let created: ProjectDocument | null = null;
@@ -610,6 +677,7 @@ export function useWorkspaceLifecycle({
         graph: structuredClone(example.graph),
         timeline: structuredClone(example.timeline),
         audioTracks: structuredClone(example.audioTracks ?? []),
+        chapters: structuredClone(example.chapters ?? []),
         scenes: [],
         activeSceneId: null,
         assets: [],
@@ -680,6 +748,7 @@ export function useWorkspaceLifecycle({
   const importProject = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    navigation.current?.abort();
     try {
       const { imported, stagedAssets, hadUnembeddedAssets } = await prepareImportedProject(file);
       persistCurrentDraft();
@@ -707,7 +776,7 @@ export function useWorkspaceLifecycle({
   }, [loadProject, persistCurrentDraft, setActiveDraftTracking, setLatestDraftProject, setMessage, setProjectName]);
 
   return {
-    booted,
+    booted, bootError, retryBoot,
     openingExample,
     projectName,
     projectNameRef,
@@ -731,6 +800,7 @@ export function useWorkspaceLifecycle({
     save,
     saveTemplate,
     insertTemplate,
+    saveMacro,
     removeTemplate,
     createScene,
     registerProjectAsset,

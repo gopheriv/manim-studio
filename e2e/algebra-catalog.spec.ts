@@ -1,24 +1,14 @@
 import { test, expect } from '@playwright/test';
-import { connect, edges, node, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
+import { addBlock, choose, connect, edges, fitGraph, menuButton, node, openExample, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
 
 test('connects a typed vector, saves a new projection direction, and exports the resulting arrow', async ({ page }, testInfo) => {
   await page.goto('/');
-  const example = page.getByLabel('Load example');
-  await expect(example).toBeEnabled();
-  await example.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   await expect(node(page, 'Circle')).toBeVisible();
-  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: 'Algebra', exact: true }).click();
-  const subcategories = page.getByRole('tablist', { name: 'Component subcategories' });
-  await subcategories.getByRole('tab', { name: 'Vector Diagrams' }).click();
-  const search = page.getByPlaceholder('Find a block or lesson…');
-  await search.fill('perpendicular component');
-  const projectionItem = page.getByRole('button', { name: /^Project a Vector Resolve a vector/ });
-  await expect(projectionItem).toContainText('Direction Vector');
-  await projectionItem.click();
-  await subcategories.getByRole('tab', { name: 'Values', exact: true }).click();
-  await search.fill('ordered pair');
-  await page.getByRole('button', { name: /^Vector Coordinates Share an ordered pair/ }).click();
-  await page.locator('.react-flow__controls-fitview').click();
+  await addBlock(page, 'perpendicular component', 'Project a Vector', { in: ['Algebra', 'Vector Diagrams'], needs: 'Direction Vector' });
+  await addBlock(page, 'ordered pair', 'Vector Coordinates', { in: ['Algebra', 'Values'] });
+  await fitGraph(page);
   const input = node(page, 'Project a Vector').locator('.react-flow__handle.target[data-handleid="direction"]');
   const previous = await edges(page).count();
   await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), input);
@@ -26,7 +16,7 @@ test('connects a typed vector, saves a new projection direction, and exports the
   await connect(page, node(page, 'Vector Coordinates').locator('.react-flow__handle.source').first(), input);
   await expect(edges(page)).toHaveCount(previous + 1);
 
-  await example.selectOption({ label: 'Linear Algebra · Project a vector' });
+  await openExample(page, 'Linear Algebra · Project a vector');
   const direction = page.locator('.react-flow__node[data-id="direction"]');
   await direction.click();
   const x = page.getByRole('spinbutton', { name: 'Coordinates x', exact: true });
@@ -40,7 +30,7 @@ test('connects a typed vector, saves a new projection direction, and exports the
   await expect(x).toHaveValue('2');
   await y.fill('1');
   await y.press('Tab');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const name = await page.getByLabel('Project name').inputValue();
   await page.reload();

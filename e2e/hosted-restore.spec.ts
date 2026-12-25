@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { accountsFile, hostedAccounts, origin, required, sha256, signIn } from './hosted-helpers';
+import { openProject } from './catalog-helpers';
 
 /*
  * Reopens a restored hosted stack in the browser. Run it after
@@ -38,7 +39,7 @@ test('restored accounts reopen every restored project and download its verified 
       }
       for (const id of evidence.projects[key]) {
         const project = await (await page.request.get(`/api/projects/${id}`)).json();
-        await page.getByLabel('Open project').selectOption(id);
+        await openProject(page, id);
         await expect(page.getByLabel('Project name')).toHaveValue(project.name);
         const history = await (await page.request.get(`/api/projects/${id}/renders`)).json();
         for (const job of history.filter((item: { status: string }) => item.status === 'succeeded')) {

@@ -1,18 +1,14 @@
 import { expect, test } from '@playwright/test';
-import { connect, edges, node, previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
+import { addBlock, choose, connect, edges, fitGraph, menuButton, node, openExample, previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
 
 test('moves a child off the timeline and exports staggered reveals in wire order', async ({ page }, testInfo) => {
   await page.goto('/');
-  const example = page.getByLabel('Load example');
-  await expect(example).toBeEnabled();
-  await example.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   await expect(node(page, 'Circle')).toBeVisible();
-  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: 'Animation', exact: true }).click();
-  await page.getByRole('tablist', { name: 'Component subcategories' }).getByRole('tab', { name: 'Sequencing', exact: true }).click();
-  await page.getByPlaceholder('Find a block or lesson…').fill('staggered animation');
-  await page.getByRole('button', { name: /^Lagged Start Start each connected action/ }).click();
-  await page.locator('.react-flow__controls-fitview').click();
-  const steps = node(page, 'Lagged Start').locator('.react-flow__handle.target[data-handleid="steps"]');
+  await addBlock(page, 'staggered animation', 'Staggered Start', { in: ['Animation', 'Sequencing'] });
+  await fitGraph(page);
+  const steps = node(page, 'Staggered Start').locator('.react-flow__handle.target[data-handleid="steps"]');
   const existing = await edges(page).count();
   await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), steps);
   await expect(edges(page)).toHaveCount(existing);
@@ -22,16 +18,16 @@ test('moves a child off the timeline and exports staggered reveals in wire order
   await expect(edges(page)).toHaveCount(existing + 1);
   await expect(page.getByLabel('Create duration')).toHaveCount(0);
   await create.click();
-  await expect(page.getByText('Timed by Lagged Start')).toBeVisible();
+  await expect(page.getByText('Timed by Staggered Start')).toBeVisible();
 
-  await example.selectOption({ label: 'Animation · Stagger two reveals' });
+  await openExample(page, 'Animation · Stagger two reveals');
   await expect(page.getByLabel('Project name')).toHaveValue('Animation · Stagger two reveals (editable copy)');
-  const group = node(page, 'Lagged Start');
+  const group = node(page, 'Staggered Start');
   await group.click();
   const lag = page.getByRole('spinbutton', { name: 'Lag', exact: true });
   await lag.fill('0.7');
   await lag.press('Tab');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
   await group.click();

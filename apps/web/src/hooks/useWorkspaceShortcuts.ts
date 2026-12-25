@@ -1,22 +1,25 @@
-import { useEffect, type RefObject } from 'react';
-import { getEditorShortcut, getTransportShortcut } from '../keyboard';
+import { useEffect } from 'react';
+import { getEditorShortcut, getTransportShortcut, getWorkspaceShortcut, type WorkspaceShortcut } from '../keyboard';
 import { useStudio } from '../store';
 import type { StudioTransportControls } from './useStudioTransport';
 
 export function useWorkspaceShortcuts({
   openingExample,
-  librarySearchRef,
   onSave,
   onCompile,
+  onWorkspace,
   transport,
 }: {
   openingExample: boolean;
-  librarySearchRef: RefObject<HTMLInputElement | null>;
   onSave: () => Promise<boolean>;
   onCompile: () => Promise<void>;
-  transport?: Pick<StudioTransportControls, 'toggle' | 'stepFrames' | 'setLoopIn' | 'setLoopOut' | 'addMarker'>;
+  /** Returns false when there was nothing to do, so the key keeps its usual meaning. */
+  onWorkspace: (action: WorkspaceShortcut) => boolean;
+  transport?: Pick<StudioTransportControls, 'seek' | 'state' | 'toggle' | 'stepFrames' | 'setLoopIn' | 'setLoopOut' | 'addMarker'>;
 }) {
   const toggleTransport = transport?.toggle;
+  const seek = transport?.seek;
+  const duration = transport?.state.duration ?? 0;
   const stepFrames = transport?.stepFrames;
   const setLoopIn = transport?.setLoopIn;
   const setLoopOut = transport?.setLoopOut;
@@ -27,15 +30,10 @@ export function useWorkspaceShortcuts({
       if (event.target instanceof Element && event.target.closest('dialog[open], [role="dialog"]')) return;
       // While an example opens, the project being replaced must not be edited, saved or compiled.
       if (openingExample) return;
-      if (
-        event.key === '/'
-        && !event.ctrlKey
-        && !event.metaKey
-        && !event.altKey
-        && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))
-      ) {
-        event.preventDefault();
-        librarySearchRef.current?.focus();
+      if (event.defaultPrevented) return;
+      const workspace = getWorkspaceShortcut(event);
+      if (workspace) {
+        if (onWorkspace(workspace)) event.preventDefault();
         return;
       }
       const action = getEditorShortcut(event);
@@ -64,17 +62,25 @@ export function useWorkspaceShortcuts({
           event.preventDefault();
           state.duplicateNodes(ids);
         }
+      } else if (action === 'select-all') {
+        // In the Python view and other text that can be focused, it selects the text.
+        if (event.target instanceof Element && event.target.closest('.python-viewer')) return;
+        event.preventDefault();
+        useStudio.getState().selectAll();
       } else if (action === 'save') {
         event.preventDefault();
         void onSave();
       } else if (action === 'compile') {
         event.preventDefault();
         void onCompile();
-      } else if (toggleTransport && stepFrames && setLoopIn && setLoopOut && addMarker) {
+      } else if (toggleTransport && seek && stepFrames && setLoopIn && setLoopOut && addMarker) {
         const playback = getTransportShortcut(event);
         if (playback === 'toggle') {
           event.preventDefault();
           toggleTransport();
+        } else if (playback === 'start' || playback === 'end') {
+          event.preventDefault();
+          seek(playback === 'start' ? 0 : duration);
         } else if (playback === 'step-back') {
           event.preventDefault();
           stepFrames(-1);
@@ -99,7 +105,17 @@ export function useWorkspaceShortcuts({
         }
       }
     };
+    // On a focused block the graph takes Ctrl+Enter as well, and would deselect it.
+    const compileFromBlock = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.react-flow__node') || getEditorShortcut(event) !== 'compile') return;
+      event.stopPropagation();
+      listener(event);
+    };
+    window.addEventListener('keydown', compileFromBlock, true);
     window.addEventListener('keydown', listener);
-    return () => window.removeEventListener('keydown', listener);
-  }, [addMarker, librarySearchRef, onCompile, onSave, openingExample, setLoopIn, setLoopOut, stepFrames, toggleTransport]);
+    return () => {
+      window.removeEventListener('keydown', compileFromBlock, true);
+      window.removeEventListener('keydown', listener);
+    };
+  }, [addMarker, duration, onCompile, onSave, onWorkspace, openingExample, seek, setLoopIn, setLoopOut, stepFrames, toggleTransport]);
 }

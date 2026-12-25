@@ -145,6 +145,37 @@ describe('studio transport helpers', () => {
 });
 
 describe('StudioTransport', () => {
+  it('notifies all mounted time readers without invalidating controls or seeking time backwards', () => {
+    const manual = createManualClock();
+    const transport = new StudioTransport({ clock: manual.clock });
+    transport.setDuration(5);
+    transport.play();
+    const controls = transport.getSnapshot();
+    const controlListener = vi.fn();
+    const offControls = transport.subscribe(controlListener);
+    const times: number[] = [];
+    const offFirst = transport.subscribeTime(() => times.push(transport.getTime()));
+    const second = vi.fn();
+    const offSecond = transport.subscribeTime(second);
+
+    for (let i = 0; i < 30; i++) manual.step(16);
+    expect(times).toHaveLength(30);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(transport.getTime()).toBeCloseTo(0.48, 6);
+    expect(transport.getSnapshot()).toBe(controls);
+    expect(controlListener).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(30);
+
+    offFirst();
+    transport.seek(2);
+    transport.seek(2);
+    expect(times).toHaveLength(30);
+    expect(second).toHaveBeenCalledTimes(31);
+    offSecond();
+    offControls();
+    transport.dispose();
+  });
+
   it('drives live playback, audio sync, looping, stepping, playback rate, and narration markers', () => {
     const manual = createManualClock();
     const audio: TransportAudio = {
@@ -154,7 +185,7 @@ describe('StudioTransport', () => {
     };
     const transport = new StudioTransport({ clock: manual.clock, audio });
     const times: number[] = [];
-    transport.setTimeListener((time) => times.push(time));
+    transport.subscribeTime(() => times.push(transport.getTime()));
     transport.setDuration(4);
     transport.setFrameRate(30);
     const clip = makeClip();
@@ -206,11 +237,61 @@ describe('StudioTransport', () => {
     expect(audio.dispose).toHaveBeenCalled();
   });
 
+  it('plays from the start again once the scene is over, although the timeline shows more', () => {
+    const manual = createManualClock();
+    const transport = new StudioTransport({ clock: manual.clock });
+    transport.setDuration(4, 1);
+    transport.seek(1);
+    transport.play();
+    expect(transport.getTime()).toBe(0);
+    transport.pause();
+    transport.seek(0.5);
+    transport.play();
+    expect(transport.getTime()).toBe(0.5);
+    transport.pause();
+    // A longer scene moves the point from which Play starts again.
+    transport.setDuration(4, 3);
+    transport.seek(1);
+    transport.play();
+    expect(transport.getTime()).toBe(1);
+    transport.dispose();
+  });
+
+  it('hands off a playing still to rendered media at the current time and speed without a live clock left running', () => {
+    const manual = createManualClock();
+    const transport = new StudioTransport({ clock: manual.clock });
+    transport.setDuration(5);
+    transport.setPlaybackRate(2);
+    transport.seek(1.2);
+    transport.play();
+    manual.step(100);
+    const video = createFakeMedia(true);
+    transport.attachMedia(video);
+    expect(transport.getSnapshot()).toMatchObject({ mode: 'media', playing: true });
+    expect(video.paused).toBe(false);
+    expect(video.currentTime).toBeCloseTo(1.4);
+    expect(video.playbackRate).toBe(2);
+    expect(manual.pendingCount()).toBe(0);
+    video.fireFrame(1.65);
+    expect(transport.getTime()).toBe(1.65);
+    // Back to live: the same time, still playing, on the live clock.
+    transport.attachMedia(null);
+    expect(transport.getSnapshot()).toMatchObject({ mode: 'live', playing: true });
+    expect(video.paused).toBe(true);
+    manual.step(100);
+    expect(transport.getTime()).toBeCloseTo(1.85);
+    transport.pause();
+    transport.attachMedia(createFakeMedia(true));
+    transport.attachMedia(null);
+    expect(transport.getSnapshot().playing).toBe(false);
+    transport.dispose();
+  });
+
   it('follows rendered video via requestVideoFrameCallback and timeupdate fallback with loop wrapping', () => {
     const transport = new StudioTransport();
     transport.setDuration(5);
     const times: number[] = [];
-    transport.setTimeListener((time) => times.push(time));
+    transport.subscribeTime(() => times.push(transport.getTime()));
 
     const vfcMedia = createFakeMedia(true);
     transport.attachMedia(vfcMedia);
@@ -236,6 +317,60 @@ describe('StudioTransport', () => {
     transport.pause();
     expect(fallbackMedia.paused).toBe(true);
     expect(times.length).toBeGreaterThan(0);
+  });
+
+  it('plays a video of a part inside that part and goes on by itself outside it', () => {
+    const manual = createManualClock();
+    const transport = new StudioTransport({ clock: manual.clock });
+    transport.setDuration(20);
+    transport.seek(6);
+    const video = createFakeMedia(true);
+    transport.attachMedia(video, { start: 5, end: 8 });
+    transport.seek(6.5);
+    expect(video.currentTime).toBe(1.5);
+    transport.play();
+    expect(video.currentTime).toBe(1.5);
+    video.fireFrame(2);
+    expect(transport.getTime()).toBe(7);
+
+    // The end of the part: the timeline plays on.
+    video.pause();
+    video.emit('ended');
+    expect(transport.getSnapshot()).toMatchObject({ mode: 'live', playing: true });
+    expect(transport.getTime()).toBe(8);
+    manual.step(100);
+    expect(transport.getTime()).toBeCloseTo(8.1);
+    transport.pause();
+
+    // Leaving it by hand keeps the clock where it was put, whatever the video still reports.
+    transport.seek(6);
+    transport.attachMedia(video, { start: 5, end: 8 });
+    transport.seek(12);
+    expect(transport.getSnapshot().mode).toBe('live');
+    video.currentTime = 3;
+    video.emit('timeupdate');
+    expect(transport.getTime()).toBe(12);
+    transport.dispose();
+  });
+
+  it('goes round a loop that is exactly the rendered part', () => {
+    const transport = new StudioTransport({ clock: createManualClock().clock });
+    transport.setDuration(20);
+    transport.seek(5);
+    transport.setLoopIn();
+    transport.seek(8);
+    transport.setLoopOut();
+    transport.seek(7);
+    const video = createFakeMedia(true);
+    transport.attachMedia(video, { start: 5, end: 8 });
+    transport.play();
+    video.fireFrame(2.96);
+    video.pause();
+    video.emit('ended');
+    expect(transport.getTime()).toBe(5);
+    expect(video.currentTime).toBe(0);
+    expect(transport.getSnapshot()).toMatchObject({ mode: 'media', playing: true });
+    transport.dispose();
   });
 
   it('schedules decoded clips through WebAudioClipPlayer with trim, volume and fades', async () => {

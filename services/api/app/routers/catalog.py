@@ -7,12 +7,14 @@ from fastapi import APIRouter, HTTPException, Response, status
 
 from ..api_support import animation_engine, parse_saved_component_id
 from ..bundled_examples import examples_directory
+from ..catalog.capabilities import with_capabilities
 from ..registry import COMPONENT_BY_ID, list_components
 from ..retrieval.knowledge import knowledge_index
 from ..saved_components import delete_component as delete_saved_component
 from ..saved_components import get_component as get_saved_component
 from ..saved_components import list_components as list_saved_components
 from ..saved_components import save_component as persist_saved_component
+from ..saved_components import unknown_macro_parts
 from ..schemas import (
     ProjectDocument,
     SavedComponentCreate,
@@ -25,7 +27,7 @@ router = APIRouter()
 
 @router.get("/api/components")
 def components(category: str | None = None) -> list[dict[str, object]]:
-    return list_components(category)
+    return [with_capabilities(component) for component in list_components(category)]
 
 
 @router.get("/api/examples", response_model=list[ProjectDocument])
@@ -47,7 +49,7 @@ def component(component_id: str) -> dict[str, object]:
     result = COMPONENT_BY_ID.get(component_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Component not found")
-    return result
+    return with_capabilities(result)
 
 
 @router.get("/api/library/components", response_model=list[SavedComponentSummary])
@@ -57,7 +59,11 @@ def saved_components() -> list[SavedComponentDocument]:
 
 @router.post("/api/library/components", response_model=SavedComponentDocument, status_code=status.HTTP_201_CREATED)
 def create_saved_component(request: SavedComponentCreate) -> SavedComponentDocument:
-    issues = animation_engine.validate(request.graph, request.timeline).issues
+    # An input that the reusable block passes on is connected where the block is used.
+    passed_on = {(port.node_id, port.handle) for port in request.macro.inputs} if request.macro else set()
+    issues = [issue for issue in animation_engine.validate(request.graph, request.timeline).issues
+              if not (issue.code == "port.required" and (issue.node_id, issue.port_id) in passed_on)]
+    issues += unknown_macro_parts(request)
     if issues:
         raise HTTPException(status_code=422, detail=[issue.model_dump(by_alias=True) for issue in issues])
     component = persist_saved_component(request)

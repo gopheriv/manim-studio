@@ -126,6 +126,8 @@ describe('formatting', () => {
     expect(formatSummaryValue([[1, 2], [3, 4], [5, 6]], { type: 'vector_list', default: [] })).toBe('3 points');
     expect(formatSummaryValue([[1, 2, 3], [4, 5, 6]], { type: 'matrix', default: [] })).toBe('2 × 3');
     expect(formatSummaryValue([1, 2, 3, 4, 5], { type: 'number_list', default: [] })).toBe('5 values');
+    expect(formatSummaryValue('2*x**2', { type: 'expression', default: 'x' })).toBe('2*x^2');
+    expect(formatSummaryValue('2**3', { type: 'text', default: '' })).toBe('2**3');
     expect(formatSummaryValue([[1, 2]], { type: 'vector_list', default: [] })).toBe('1 point');
     expect(formatSummaryValue(['A', 'B'], { type: 'text_list', default: [] })).toBe('A, B');
     expect(formatSummaryValue('limit', { type: 'enum', default: 'limit', options: ['limit'] }, item({ optionLabels: { limit: 'Its limit' } }))).toBe('Its limit');

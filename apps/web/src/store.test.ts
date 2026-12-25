@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { componentMapFor, getComponentById, toProjectDocument, useStudio } from './store';
+import { captureProposalIdentity, captureSceneIdentity } from './workspace/projectDocuments';
 import type { ComponentDefinition } from './types';
 
 function component(id: string, name: string, category: string, kind: string,
@@ -31,6 +32,21 @@ describe('studio graph state', () => {
   });
 
   afterEach(() => { vi.useRealTimers(); });
+
+  it('saves a layout-only drag as dirty without invalidating render content or an untouched parameter reference', () => {
+    useStudio.getState().addNode(circle, { x: 0, y: 0 });
+    useStudio.setState({ dirty: false });
+    const original = useStudio.getState();
+    const before = captureSceneIdentity(original, 'new:draft', 's');
+    const patchBase = captureProposalIdentity(original, 'new:draft', 's');
+    original.setNodes(original.nodes.map((node) => ({ ...node, position: { x: 64, y: 48 } })));
+    const moved = useStudio.getState();
+    expect(moved.dirty).toBe(true);
+    expect(toProjectDocument(moved).graph.nodes[0].position).toEqual({ x: 64, y: 48 });
+    expect(moved.nodes[0].data.parameters).toBe(original.nodes[0].data.parameters);
+    expect(captureSceneIdentity(moved, 'new:draft', 's')).toEqual(before);
+    expect(captureProposalIdentity(moved, 'new:draft', 's')).not.toEqual(patchBase);
+  });
 
   it('merges consecutive edits of one parameter into a single undo step', () => {
     vi.useFakeTimers();
@@ -277,13 +293,15 @@ describe('studio graph state', () => {
     expect(useStudio.getState().nodes).toHaveLength(4);
   });
 
-  it('copies and pastes a node with a new ID and offset position', () => {
+  it('copies and pastes a node with a new ID into the next clear spot', () => {
     const nodeId = useStudio.getState().addNode(circle, { x: 10, y: 20 });
     useStudio.getState().copyNodes([nodeId]);
     useStudio.getState().pasteNodes();
     expect(useStudio.getState().nodes).toHaveLength(2);
     expect(useStudio.getState().nodes[1].id).not.toBe(nodeId);
-    expect(useStudio.getState().nodes[1].position).toEqual({ x: 46, y: 56 });
+    expect(useStudio.getState().nodes[1].position).toEqual({ x: 10, y: 90 });
+    useStudio.getState().pasteNodes();
+    expect(useStudio.getState().nodes[2].position).toEqual({ x: 10, y: 160 });
   });
 
   it('caches component catalog lookups per array reference and resets parameter merge state on loadProject', () => {

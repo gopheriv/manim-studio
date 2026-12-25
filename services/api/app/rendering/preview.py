@@ -1,10 +1,11 @@
-"""Cached low-quality native preview rendering and FFmpeg still-frame extraction."""
+"""Cached low-quality native preview rendering and verified still-frame extraction."""
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,14 +13,18 @@ from typing import TYPE_CHECKING, Any
 from ..account_context import account_id
 from ..account_quotas import preview_slot
 from ..engine import get_engine
-from ..render_cache import cache_lock, cached_artifact, prune_cache
+from ..native_failure import FAILURE_FILE, NOTES_FILE
+from ..native_progress import OPTIONS_FILE
+from ..render_cache import cache_lock, cached_artifact_with_verification, prune_cache
 from ..render_identity import ArtifactManifest, verify_profile
 from ..schemas import SourceMapEntry
 from ..storage import data_root
 from ..telemetry import record as record_telemetry
 from ..telemetry import stage
-from .diagnostics import SANDBOX_BUSY, _runtime_diagnostics, _source_map_adapter, sandbox_required
+from .diagnostics import SANDBOX_BUSY, _source_map_adapter, failure_issues, sandbox_required
 from .models import PreviewRenderFailed
+from .preview_frames import VerifiedPreviewFrames
+from .reuse import kept_animations, write_options
 
 if TYPE_CHECKING:
     from .manager import RenderManager
@@ -28,6 +33,10 @@ if TYPE_CHECKING:
 class PreviewRenderer:
     def __init__(self, manager: RenderManager) -> None:
         self.manager = manager
+        self.frames = VerifiedPreviewFrames()
+        # Set while preview_lock is held: the animations of earlier stills, and who typesets formulas.
+        self.partial: Path | None = None
+        self.formulas = "latex"
 
     def preview_frame(
         self,
@@ -39,6 +48,7 @@ class PreviewRenderer:
         profile: dict[str, Any] | None = None,
         source_map: list[SourceMapEntry] | None = None,
         renderer: str = "cairo",
+        formulas: str = "latex",
     ) -> tuple[bytes, int]:
         """Render one cached low-quality scene and extract a still frame at the requested time."""
         from .. import rendering as rendering_pkg
@@ -55,10 +65,13 @@ class PreviewRenderer:
         if owner := account_id.get():
             preview_root /= owner
         preview_root.mkdir(parents=True, exist_ok=True)
+        if formulas != "latex" and sandbox_required():
+            raise ValueError("Built-in formulas are not available in the container sandbox, which has LaTeX.")
+        typesetting = {"formulas": formulas} if formulas != "latex" else {}
         with stage("preview_dependencies"):
             # The backend is part of the dependency inventory, so Cairo and OpenGL previews never share a cache entry.
             identity = rendering_pkg.render_identity(
-                code, ir_digest=ir_digest, compiler=compiler, profile=profile, renderer=renderer
+                code, ir_digest=ir_digest, compiler=compiler, profile=profile, renderer=renderer, **typesetting
             )
         key = identity.cache_key()
         entry = preview_root / key
@@ -67,14 +80,20 @@ class PreviewRenderer:
                 if not acquired:
                     raise TimeoutError("The native preview cache is busy. Try the frame again.")
                 with stage("preview_cache_lookup"):
-                    video = cached_artifact(entry, identity)
-                record_telemetry("preview_cache", hit=video is not None)
-                if video is None:
+                    cached = cached_artifact_with_verification(entry, identity)
+                record_telemetry("preview_cache", hit=cached is not None)
+                reusable = cached is not None
+                if cached is not None:
+                    video, verification = cached
+                else:
                     entry.mkdir(parents=True, exist_ok=True)
                     video = entry / f"output-{rendering_pkg.uuid4().hex}.mp4"
                     started_at = datetime.now(UTC)
                     backend_options = {"renderer": renderer} if renderer != "cairo" else {}
-                    with stage("preview_native_render"):
+                    earlier = nullcontext(None) if renderer != "cairo" or sandbox_required() else kept_animations(
+                        identity, account_id.get(), ("still frames", None))
+                    self.formulas = formulas
+                    with stage("preview_native_render"), earlier as self.partial:
                         self.manager._render_preview_video(
                             code,
                             video,
@@ -85,7 +104,7 @@ class PreviewRenderer:
                         )
                     verification = rendering_pkg.verify_video(video, self.manager.timeout_seconds)
                     verify_profile(verification, identity.render_profile)
-                    environment_after = rendering_pkg.capture_environment(code, **backend_options)
+                    environment_after = rendering_pkg.capture_environment(code, **backend_options, **typesetting)
                     manifest = ArtifactManifest(
                         identity=identity,
                         startedAt=started_at,
@@ -95,6 +114,7 @@ class PreviewRenderer:
                         environmentStable=environment_after == identity.environment,
                         diagnostics=identity.environment.findings + environment_after.findings,
                     )
+                    reusable = identity.environment.cacheable and manifest.environment_stable
                     rendering_pkg.atomic_json(entry / "manifest.json", manifest.model_dump_json(by_alias=True, indent=2).encode())
                     for previous in entry.glob("output-*.mp4"):
                         if previous != video:
@@ -102,7 +122,14 @@ class PreviewRenderer:
                 os.utime(entry, None)
                 frame_rate = identity.render_profile.get("frameRate", 30)
                 with stage("preview_frame_extraction"):
-                    image = self.manager._extract_preview_frame(video, max(0.0, time_seconds), frame_rate=frame_rate)
+                    seconds = max(0.0, time_seconds)
+                    if reusable:
+                        image = self.frames.extract(
+                            entry, video, verification, seconds, isolated=sandbox_required(), frame_rate=frame_rate,
+                            timeout=self.manager.timeout_seconds, fallback=self.manager._extract_preview_frame,
+                        )
+                    else:
+                        image = self.manager._extract_preview_frame(video, seconds, frame_rate=frame_rate)
             prune_cache(preview_root, entry)
         return image, round((time.monotonic() - started) * 1000)
 
@@ -124,7 +151,7 @@ class PreviewRenderer:
         if renderer == "opengl" and isolated:
             raise ValueError("OpenGL GPU previews are unavailable inside the CPU container sandbox.")
         native_name = "native" if renderer == "cairo" else f"native-{renderer}"
-        job_dir = preview_root / (native_name if reuse_native and not isolated else f"native-{rendering_pkg.uuid4().hex}")
+        job_dir = preview_root / (native_name if reuse_native and not isolated else f"native-{rendering_pkg.uuid4().hex[:12]}")
         job_dir.mkdir(parents=True, exist_ok=True)
         if source_map:
             (job_dir / "source-map.json").write_bytes(_source_map_adapter.dump_json(source_map, by_alias=True))
@@ -133,9 +160,14 @@ class PreviewRenderer:
             source.write_text(code, encoding="utf-8")
             media_dir = job_dir / "media"
             command = get_engine().render_command(source, media_dir, "preview", renderer=renderer)
+            media_dir.mkdir(exist_ok=not isolated)
+            for earlier in (FAILURE_FILE, NOTES_FILE, OPTIONS_FILE):
+                (media_dir / earlier).unlink(missing_ok=True)
+            write_options(media_dir, self.partial, self.formulas)
             if isolated:
-                media_dir.mkdir()
                 command = self.manager._sandbox_command(source, media_dir, "preview")
+            else:
+                command = self.manager._frame_capture_command(command, job_dir, media_dir, None, {})
             log_path = job_dir / "render.log"
             creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
             started = time.monotonic()
@@ -166,7 +198,7 @@ class PreviewRenderer:
                     detail = log_path.read_text(encoding="utf-8", errors="replace")[-1200:]
                     raise PreviewRenderFailed(
                         f"ManimCE exited with code {process.returncode}. {detail}",
-                        _runtime_diagnostics(job_dir, log_path),
+                        failure_issues(job_dir, media_dir, log_path, process.returncode),
                     )
             candidates = sorted(media_dir.rglob("*.mp4"), key=lambda path: path.stat().st_mtime, reverse=True)
             candidates = [

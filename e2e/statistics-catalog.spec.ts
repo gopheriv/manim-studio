@@ -1,25 +1,15 @@
 import { test, expect } from '@playwright/test';
-import { connect, edges, node, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
+import { addBlock, choose, connect, edges, fitGraph, menuButton, node, openExample, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
 
 test('browses data blocks and renders an edited histogram through the editor', async ({ page, request }, testInfo) => {
   await page.goto('/');
-  const example = page.getByLabel('Load example');
-  await expect(example).toBeEnabled();
-  await example.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   await expect(node(page, 'Circle')).toBeVisible();
-  const categories = page.getByRole('tablist', { name: 'Component categories' });
-  await categories.getByRole('tab', { name: 'Statistics & Data' }).click();
-  await page.getByRole('tablist', { name: 'Component subcategories' }).getByRole('tab', { name: 'Distributions' }).click();
-  const search = page.getByPlaceholder('Find a block or lesson…');
-  await search.fill('bin counts');
-  const histogramItem = page.getByRole('button', { name: /^Histogram Bin numeric samples/ });
-  await expect(histogramItem).toContainText('Needs 2D Axes or Number Plane');
-  await histogramItem.click();
+  await addBlock(page, 'bin counts', 'Histogram', { in: ['Statistics & Data', 'Distributions'], needs: '2D Axes or Number Plane' });
   await expect(node(page, 'Histogram')).toHaveCount(1);
-  await categories.getByRole('tab', { name: 'All', exact: true }).click();
-  await search.fill('axes');
-  await page.getByRole('button', { name: /^Axes Create a coordinate system/ }).click();
-  await page.locator('.react-flow__controls-fitview').click();
+  await addBlock(page, 'axes', 'Axes');
+  await fitGraph(page);
   const target = node(page, 'Histogram').locator('.react-flow__handle.target[data-handleid="axes"]');
   const count = await edges(page).count();
   await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), target);
@@ -27,13 +17,13 @@ test('browses data blocks and renders an edited histogram through the editor', a
   await connect(page, node(page, 'Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(count + 1);
 
-  await example.selectOption({ label: 'Statistics · Bin observations' });
+  await openExample(page, 'Statistics · Bin observations');
   await expect(node(page, 'Histogram')).toHaveCount(1);
   await node(page, 'Histogram').click();
   const bins = page.getByLabel('Bins', { exact: true });
   await expect(bins).toHaveValue('4');
   await bins.fill('5');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const name = await page.getByLabel('Project name').inputValue();
   const projects = await (await request.get('/api/projects')).json();

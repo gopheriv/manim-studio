@@ -12,6 +12,16 @@ describe('deepEqual', () => {
     expect(deepEqual(undefined, null)).toBe(false);
   });
 
+  it('never enumerates or reads an identical parameter object, including shared nested references', () => {
+    const parameters = new Proxy({ radius: 3 }, {
+      ownKeys: () => { throw new Error('identical object was traversed'); },
+      get: () => { throw new Error('identical parameter was read'); },
+    });
+    expect(deepEqual(parameters, parameters)).toBe(true);
+    expect(deepEqual({ parameters }, { parameters })).toBe(true);
+    expect(deepEqual(-0, 0)).toBe(false);
+  });
+
   it('compares nested arrays and objects regardless of object key order', () => {
     expect(deepEqual({ a: 1, b: [2, { c: true, d: 'x' }] }, { b: [2, { d: 'x', c: true }], a: 1 })).toBe(true);
     expect(deepEqual({ a: 1, b: [2, 3] }, { a: 1, b: [3, 2] })).toBe(false);

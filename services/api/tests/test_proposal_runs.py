@@ -8,7 +8,6 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from threading import Barrier, Event
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -19,6 +18,7 @@ from app.ai import ProviderUnavailable
 from app.db import session_scope
 from app.main import app
 from app.models import ProposalRunRecord, RenderJobRecord
+from app.render_identity import RenderEnvironment, RenderIdentity
 from app.rendering import RenderManager
 from app.schemas import GeneratedGraphAddition
 
@@ -235,6 +235,8 @@ def test_concurrent_candidate_submissions_share_one_job_and_rejection_cancels_it
 
 @pytest.mark.parametrize("queue_mode", ["local", "celery"])
 def test_interrupted_candidate_keeps_its_original_render_budget(client, monkeypatch, queue_mode):
+    # The recovery of the running application would otherwise pick up the interrupted job before the test does.
+    monkeypatch.setattr("app.api_support.render_manager.recover_queued", lambda *_: None)
     monkeypatch.setenv("MANIM_STUDIO_CANDIDATE_RENDER_SECONDS", "120")
     run_id, _ = _tracked_review(client, BODY)
     run_url = f"/api/ai/proposal-runs/{run_id}"
@@ -281,7 +283,9 @@ def test_candidate_worker_stops_a_renderer_that_exceeds_its_budget(client, monke
         assert response.status_code == 202, response.text
         job_id = response.json()["id"]
         with patch.object(manager, "_frame_capture_command", return_value=slow_command), patch(
-            "app.rendering.render_identity", return_value=SimpleNamespace(ir_digest=None, render_profile={}),
+            "app.rendering.render_identity", return_value=RenderIdentity(
+                sourceHash="0" * 64, compilerVersion="test", renderProfile={}, environment=RenderEnvironment(
+                    fingerprint="0" * 64, engineVersion="0.21.0", dependencies={}, resources={}, cacheable=False, findings=[])),
         ):
             job = manager.run_queued(job_id)
         assert (manager.root / job_id / "native-started").is_file()

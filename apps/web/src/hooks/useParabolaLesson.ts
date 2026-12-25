@@ -11,8 +11,11 @@ export type ParabolaLesson = {
   step: ParabolaLessonStep;
 };
 
+/** The example that opens with the guided lesson. */
+export const isLessonExample = (example: { name: string }) => example.name.toLowerCase().includes('parabola');
+
 export function createParabolaLessonForExample(exampleName: string, opened: ProjectDocument): ParabolaLesson | null {
-  if (!exampleName.toLowerCase().includes('parabola')) return null;
+  if (!isLessonExample({ name: exampleName })) return null;
   const shiftNode = opened.graph.nodes.find((node) => node.componentId === 'animation.shift');
   if (!shiftNode) return null;
   return {

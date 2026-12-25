@@ -2,6 +2,8 @@
 
 This guide documents how to connect **Google Colab** (via `google-colab-cli`, `colab-mcp`, and the turnkey notebooks in [`notebooks/`](../notebooks/)) to **Manim Studio** on Windows, why Colab eliminates the heaviest local development bottlenecks, and how to match Manim Studio workloads to Colab CPUs, GPUs, and TPUs.
 
+> **Experimental.** The remote render protocol is covered by automated tests with a stand-in renderer. The steps below have not been checked in a live Colab session for this release.
+
 ---
 
 ## 1. Why Use Google Colab with Manim Studio?

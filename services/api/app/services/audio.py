@@ -11,7 +11,8 @@ import subprocess
 import sys
 import textwrap
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -105,6 +106,10 @@ def _probe_video_duration(video_path: Path, timeout: float = 30.0) -> float:
     return _probe_duration(video_path, timeout, label="video")
 
 
+# Enough for a waveform as wide as the timeline.
+MAX_WAVEFORM_BARS = 600
+
+
 def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> dict[str, Any]:
     """Probe an audio file with ffprobe and compute normalized waveform amplitude peaks."""
     ffprobe = _tool("ffprobe")
@@ -148,7 +153,7 @@ def probe_audio_file(path: Path, *, bars: int = 48, timeout: float = 30.0) -> di
             raise
         raise AudioServiceError("Could not read audio metadata from this file.") from error
 
-    peaks = _compute_waveform_peaks(path, bars=max(8, min(128, bars)), timeout=timeout, duration=duration)
+    peaks = _compute_waveform_peaks(path, bars=max(8, min(MAX_WAVEFORM_BARS, bars)), timeout=timeout, duration=duration)
     return {
         "duration": round(duration, 3),
         "sampleRate": sample_rate,
@@ -456,7 +461,13 @@ def _format_timestamp(seconds: float, *, vtt: bool) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}{sep}{millis:03d}"
 
 
-def build_subtitles(clips: list[AudioClip], fmt: Literal["srt", "vtt"]) -> str:
+def _remaining_audio(clip: AudioClip, source_seconds: float) -> float:
+    return max(0.0, source_seconds - clip.trim_start)
+
+
+def build_subtitles(
+    clips: list[AudioClip], fmt: Literal["srt", "vtt"], *, source_seconds: dict[str, float] | None = None,
+) -> str:
     """Build synchronized SRT or WebVTT subtitles from non-muted audio clips with captionText."""
     cues = [
         clip
@@ -466,10 +477,17 @@ def build_subtitles(clips: list[AudioClip], fmt: Literal["srt", "vtt"]) -> str:
     cues.sort(key=lambda item: (item.start, item.id))
     vtt = fmt == "vtt"
     lines: list[str] = ["WEBVTT", ""] if vtt else []
-    for index, clip in enumerate(cues, start=1):
+    index = 0
+    for clip in cues:
         start = max(0.0, clip.start)
-        duration = clip.duration if clip.duration is not None and clip.duration > 0 else 3.0
-        end = max(start + 0.2, start + duration)
+        if clip.duration is None and source_seconds is not None and clip.asset_id in source_seconds:
+            duration = _remaining_audio(clip, source_seconds[clip.asset_id])
+            if duration == 0:
+                continue  # trim starts at or beyond EOF: there is nothing to caption
+        else:
+            duration = max(0.2, clip.duration if clip.duration is not None else 3.0)
+        end = start + duration
+        index += 1
         cleaned = re.sub(r"\s+", " ", (clip.caption_text or "").strip())
         wrapped = "\n".join(textwrap.wrap(cleaned, width=64) or [cleaned])
         if not vtt:
@@ -488,16 +506,18 @@ class MuxResult:
     video_duration: float
     audio_end: float
     held_seconds: float
+    source_seconds: dict[str, float] = field(default_factory=dict)
+    encoder: str | None = None  # What encoded the video again, or None when its stream was copied.
 
     @property
     def extended(self) -> bool:
         return self.held_seconds > 0
 
 
-def _clip_length(clip: AudioClip, audio_path: Path, timeout: float) -> float:
-    if clip.duration is not None:
-        return max(0.0, clip.duration)
-    return max(0.0, _probe_duration(audio_path, timeout, label="audio") - max(0.0, clip.trim_start))
+_ENCODERS = {  # Equal in quality to the eye; NVENC gives a larger file in a fraction of the time.
+    "libx264": ["-preset", "veryfast", "-crf", "18"],
+    "h264_nvenc": ["-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
+}
 
 
 def mux_audio_tracks(
@@ -506,12 +526,13 @@ def mux_audio_tracks(
     output_path: Path,
     *,
     timeout: float = 120.0,
+    encoder: str = "libx264",
 ) -> MuxResult:
     """Mux timed audio clips onto ``video_path`` with FFmpeg (AAC 192k stereo).
 
     Duration policy: narration is never cut off. When the last active clip ends more than 50 ms after the rendered
     animation, the final video frame is held (``tpad=stop_mode=clone``) until the audio ends; only then is the video
-    re-encoded (libx264, yuv420p). Otherwise the video stream is copied unchanged and the audio is padded or trimmed
+    re-encoded (``encoder``, yuv420p; libx264 takes over when the graphics card refuses the video). Otherwise the video stream is copied unchanged and the audio is padded or trimmed
     to the video's duration.
     """
     active = [(clip, path) for clip, path in clips if not clip.muted]
@@ -522,7 +543,17 @@ def mux_audio_tracks(
     env = renderer_environment()
     probe_timeout = min(30.0, timeout)
     video_duration = _probe_video_duration(video_path, timeout=probe_timeout)
-    lengths = [_clip_length(clip, audio_path, probe_timeout) for clip, audio_path in active]
+    # Materialized clips with the same project asset ID refer to the same source.
+    # Share that probe across trims and both subtitle formats for this mux only.
+    source_seconds: dict[str, float] = {}
+    lengths = []
+    for clip, path in active:
+        if clip.duration is not None:
+            lengths.append(clip.duration)
+        else:
+            if clip.asset_id not in source_seconds:
+                source_seconds[clip.asset_id] = _probe_duration(path, probe_timeout, label="audio")
+            lengths.append(_remaining_audio(clip, source_seconds[clip.asset_id]))
     audio_end = max(max(0.0, clip.start) + length for (clip, _), length in zip(active, lengths, strict=True))
     held_seconds = round(audio_end - video_duration, 3) if audio_end > video_duration + _AUDIO_HOLD_TOLERANCE_SECONDS else 0.0
     target_duration = video_duration + held_seconds
@@ -569,37 +600,36 @@ def mux_audio_tracks(
 
     if held_seconds > 0:
         filter_parts.append(f"[0:v]tpad=stop_mode=clone:stop_duration={held_seconds:.3f}[vout]")
-        video_args = ["-map", "[vout]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "18"]
+        used = encoder
     else:
-        video_args = ["-map", "0:v:0", "-c:v", "copy"]
+        used = None
 
-    command.extend([
-        "-filter_complex",
-        ";".join(filter_parts),
-        *video_args,
-        "-map",
-        "[aout]",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        str(output_path),
-    ])
-
-    try:
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, check=False)
-    except subprocess.TimeoutExpired as error:
+    command.extend(["-filter_complex", ";".join(filter_parts)])
+    deadline = time.monotonic() + timeout
+    while True:
+        video_args = (["-map", "0:v:0", "-c:v", "copy"] if used is None else
+                      ["-map", "[vout]", "-c:v", used, "-pix_fmt", "yuv420p", *_ENCODERS[used]])
+        try:
+            result = subprocess.run(
+                [*command, *video_args, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                 str(output_path)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=max(1.0, deadline - time.monotonic()), env=env, check=False)
+        except subprocess.TimeoutExpired as error:
+            output_path.unlink(missing_ok=True)
+            raise AudioServiceError("FFmpeg audio muxing timed out.") from error
+        if result.returncode == 0 and output_path.is_file() and output_path.stat().st_size >= 1024:
+            break
         output_path.unlink(missing_ok=True)
-        raise AudioServiceError("FFmpeg audio muxing timed out.") from error
-    if result.returncode != 0 or not output_path.is_file() or output_path.stat().st_size < 1024:
-        detail = (result.stderr or "").strip()[-600:]
-        output_path.unlink(missing_ok=True)
-        raise AudioServiceError(f"FFmpeg audio muxing failed (exit {result.returncode}). {detail}".strip())
+        if used in {None, "libx264"}:
+            detail = (result.stderr or "").strip()[-600:]
+            raise AudioServiceError(f"FFmpeg audio muxing failed (exit {result.returncode}). {detail}".strip())
+        used = "libx264"
     return MuxResult(
         duration=round(target_duration, 3),
         video_duration=round(video_duration, 3),
         audio_end=round(audio_end, 3),
         held_seconds=held_seconds,
+        source_seconds=source_seconds,
+        encoder=used,
     )

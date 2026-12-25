@@ -1,15 +1,15 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { fitGraph, menuButton, openExample } from './catalog-helpers';
 
 test('locates an offscreen object and verifies a wider camera frame', async ({ page }, testInfo) => {
   test.setTimeout(360_000);
   await page.goto('/');
-  const examples = page.getByLabel('Load example');
-  await expect(examples).toBeEnabled();
-  await examples.selectOption({ label: 'Animation · Overlap motion and style' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Animation · Overlap motion and style');
   const movingDot = page.locator('.react-flow__node[data-id="moving_dot"]');
   await expect(movingDot).toBeVisible();
-  await page.locator('.react-flow__controls-fitview').click();
+  await fitGraph(page);
   await page.locator('.react-flow__node[data-id="shift"]').click({ timeout: 12_000 });
   const offset = page.getByRole('spinbutton', { name: 'Shift x', exact: true });
   await expect(offset).toHaveValue('6');
@@ -81,7 +81,7 @@ test('shows native overlap evidence and verifies a visual repair before applying
     scene: { frameWidth: 8, frameHeight: 4.5, frameRate: 12, pixelWidth: 320, pixelHeight: 180 },
   };
   await page.goto('/');
-  await expect(page.getByLabel('Load example')).toBeEnabled();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
   await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles({
     name: 'overlapping-labels.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(document)),
   });

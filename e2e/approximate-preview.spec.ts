@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { addBlock, choose, menuButton, openExample } from './catalog-helpers';
 
 test('scrubs approximate geometry without rendering and falls back for native effects', async ({ page }, testInfo) => {
   const rendering: string[] = [];
@@ -8,9 +9,8 @@ test('scrubs approximate geometry without rendering and falls back for native ef
     }
   });
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Animation · Overlap motion and style' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Animation · Overlap motion and style');
   await page.getByLabel('Preview mode').selectOption('approximate');
   await page.getByLabel('Timeline playhead').fill('0.45');
   let canvas = page.getByLabel('Approximate geometry at 0.45 seconds', { exact: true });
@@ -38,7 +38,30 @@ test('scrubs approximate geometry without rendering and falls back for native ef
   expect(label!.y + label!.height).toBeLessThan(stage!.y + stage!.height);
   await page.screenshot({ path: testInfo.outputPath('fast-geometry-preview.png') });
   expect(rendering).toEqual([]);
-  await picker.selectOption({ label: 'Geometry · Circle transformation' });
+  // A 3D scene is drawn from its camera, which moves with the playhead.
+  await openExample(page, '3D · Orbit a vector in space');
+  const seen = async (time: string) => {
+    await page.getByLabel('Timeline playhead').fill(time);
+    const view = page.getByLabel(`Approximate geometry at ${Number(time).toFixed(2)} seconds`, { exact: true });
+    await expect(view).toBeVisible();
+    return view.evaluate((element) => {
+      const target = element as HTMLCanvasElement;
+      return [...target.getContext('2d')!.getImageData(0, 0, target.width, target.height).data];
+    });
+  };
+  const before = await seen('1.1');
+  const after = await seen('2.1');
+  expect(before.filter((value, index) => Math.abs(value - after[index]) > 40).length).toBeGreaterThan(300);
+  await expect(page.getByText('Manim preview required', { exact: true })).toHaveCount(0);
+
+  // A block that only Manim can draw says so.
+  await choose(page, 'File', 'New project');
+  await expect(page.locator('.react-flow__node')).toHaveCount(0);
+  await page.getByLabel('Timeline playhead').fill('0');
+  await addBlock(page, 'paragraph', 'Paragraph');
+  await addBlock(page, 'fade in', 'Fade In', { wired: true });
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+  await page.getByLabel('Timeline playhead').fill('0.9');
   await expect(page.getByText('Manim preview required', { exact: true })).toBeVisible();
   await expect(page.getByText('Use Preview frame to render this scene.')).toBeVisible();
   await page.getByRole('button', { name: 'Preview frame', exact: true }).click();
@@ -49,9 +72,8 @@ test('scrubs approximate geometry without rendering and falls back for native ef
 
 test('locates a crossing object and updates approximate framing when scrubbing', async ({ page }, testInfo) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Animation · Overlap motion and style' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Animation · Overlap motion and style');
   await page.getByLabel('Preview mode').selectOption('approximate');
   const shift = page.locator('.react-flow__node[data-id="shift"]');
   await shift.focus();

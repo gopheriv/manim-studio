@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from itertools import groupby
 from pathlib import Path
 from unittest.mock import patch
 
@@ -69,11 +70,12 @@ class RenderIntegrationTests(unittest.TestCase):
                 self.assertTrue(manifest["verification"]["decoded"])
                 self.assertEqual(manifest["verification"]["sha256"], hashlib.sha256(download.content).hexdigest())
             recovered.executor.shutdown()
-            self.assertEqual(observed, [("running", False), ("encoding", False), ("verifying", False), ("completed", True)])
+            # Progress repeats a stage; the order of the stages counts.
+            self.assertEqual([stage for stage, _ in groupby(observed)], [("running", False), ("encoding", False), ("verifying", False), ("completed", True)])
             self.assertEqual([entry.name for entry in (Path(data_dir) / "renders").iterdir()], [job_id])
 
     def test_hard_exit_during_native_execution_recovers_the_same_job(self) -> None:
-        from app.db import session_scope
+        from app.db import dispose_engines, session_scope
         from app.models import RenderJobRecord
         from app.rendering import RenderManager
 
@@ -90,11 +92,11 @@ import os
 from pathlib import Path
 import sys
 import time
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from app.main import app, render_manager
+from app.render_identity import RenderEnvironment, RenderIdentity
 
 def hold_renderer(command, job_dir, media_dir, digest, profile):
     script = 'from pathlib import Path; import time; Path("native-live").touch(); time.sleep(45)'
@@ -102,8 +104,10 @@ def hold_renderer(command, job_dir, media_dir, digest, profile):
 
 render_manager._frame_capture_command = hold_renderer
 body, headers = json.loads(sys.argv[1])
+identity = RenderIdentity(sourceHash='0' * 64, compilerVersion='test', renderProfile={}, environment=RenderEnvironment(
+    fingerprint='0' * 64, engineVersion='0.21.0', dependencies={}, resources={}, cacheable=False, findings=[]))
 # The first subprocess is a checkpoint fixture. The real retry fingerprints its environment.
-with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_digest=None, render_profile={})), TestClient(app) as client:
+with patch('app.rendering.render_identity', return_value=identity), TestClient(app) as client:
     response = client.post('/api/renders', json=body, headers=headers)
     response.raise_for_status()
     job_id = response.json()['id']
@@ -144,6 +148,7 @@ with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_dige
                 self.assertEqual(manifest["verification"]["sha256"], hashlib.sha256(download.content).hexdigest())
             with session_scope() as session:
                 self.assertEqual(session.get(RenderJobRecord, job_id).request_data["renderAttempts"], 2)
+            dispose_engines()  # Windows cannot delete an open database.
             self.assertEqual({path.name for path in (recovered.root / job_id).glob("media-*")}, {"media-1", "media-2"})
 
     def test_manifest_matches_decoded_artifact_and_native_preview_reuses_verified_content(self) -> None:
@@ -215,7 +220,7 @@ with patch('app.rendering.render_identity', return_value=SimpleNamespace(ir_dige
         self.assertEqual((finished["attempt"], finished["outcome"]), (1, "succeeded"))
         self.assertGreater(finished["native_duration_ms"], 0)
         self.assertEqual({record["stage"] for record in job_records if record["event"] == "stage"},
-                         {"artifact_verification", "visual_evaluation"})
+                         {"artifact_verification", "visual_evaluation", "render_reuse_lookup", "render_finalization"})
         self.assertEqual([record["hit"] for record in records if record["event"] == "preview_cache"],
                          [False, True, False])
         self.assertNotIn("verified-scene", json.dumps(records))

@@ -85,8 +85,29 @@ def read_runtime_override() -> dict[str, Any]:
         return {}
 
 
-def effective_default_backend() -> Literal["cairo", "opengl"]:
+def effective_default_backend() -> Literal["auto", "cairo", "opengl"]:
     return resolve_renderer_config().default_backend
+
+
+def effective_default_formulas(tex: bool | None) -> Literal["latex", "builtin"]:
+    """The formula engine chosen in the renderer settings. Without a choice: LaTeX, or the built-in typesetter on a
+    renderer that is known to have no LaTeX (`tex` is False), so a fresh installation can render every example."""
+    return resolve_renderer_config().default_formulas or ("builtin" if tex is False else "latex")
+
+
+def target_capabilities() -> dict[str, Any] | None:
+    """What the renderer of new jobs can do, or None when it is not known here: a hosted worker or a sandbox."""
+    if remote_queue():
+        status = renderer_status()
+        backends = status.get("backends")
+        if not isinstance(backends, dict):
+            return None
+        return {"tex": status.get("latex"), **backends}
+    from .rendering import sandbox_required
+
+    if resolve_queue_mode() != "local" or sandbox_required():
+        return None
+    return renderer_capabilities()
 
 
 @dataclass(frozen=True)
@@ -98,7 +119,8 @@ class ResolvedRendererConfig:
     """
 
     queue_mode: str
-    default_backend: Literal["cairo", "opengl"]
+    default_backend: Literal["auto", "cairo", "opengl"]
+    default_formulas: Literal["latex", "builtin"] | None  # None: not chosen, see effective_default_formulas.
     url: str | None
     name: str | None
     token_file: str | None
@@ -112,7 +134,9 @@ def resolve_renderer_config() -> ResolvedRendererConfig:
     override_mode = override.get("queueMode")
     queue_mode = override_mode if override_mode in _RUNTIME_QUEUE_MODES else env_mode
     backend = override.get("defaultBackend")
-    default_backend: Literal["cairo", "opengl"] = backend if backend in {"cairo", "opengl"} else "cairo"
+    default_backend: Literal["auto", "cairo", "opengl"] = backend if backend in {"auto", "cairo", "opengl"} else "cairo"
+
+    formulas = override.get("defaultFormulas")
 
     def _layered(key: str, env_value: str | None) -> str | None:
         value = override.get(key) or env_value or ""
@@ -121,6 +145,7 @@ def resolve_renderer_config() -> ResolvedRendererConfig:
     return ResolvedRendererConfig(
         queue_mode=queue_mode,
         default_backend=default_backend,
+        default_formulas=formulas if formulas in {"latex", "builtin"} else None,
         url=_layered("url", cfg.renderer_url),
         name=_layered("name", cfg.renderer_name),
         token_file=_layered("tokenFile", cfg.renderer_token_file),
@@ -160,7 +185,8 @@ def _validate_token_string(token: str) -> str:
 def save_runtime_override(
     *,
     queue_mode: Literal["local", "remote"],
-    default_backend: Literal["cairo", "opengl"] = "cairo",
+    default_backend: Literal["auto", "cairo", "opengl"] = "cairo",
+    default_formulas: Literal["latex", "builtin"] | None = None,
     url: str | None = None,
     name: str | None = None,
     token: str | None = None,
@@ -170,10 +196,12 @@ def save_runtime_override(
         raise PermissionError("Renderer settings can only be changed in local workspace mode.")
     if queue_mode not in {"local", "remote"}:
         raise ValueError("queueMode must be 'local' or 'remote'.")
-    if default_backend not in {"cairo", "opengl"}:
-        raise ValueError("defaultBackend must be 'cairo' or 'opengl'.")
+    if default_backend not in {"auto", "cairo", "opengl"}:
+        raise ValueError("defaultBackend must be 'auto', 'cairo' or 'opengl'.")
 
     existing = read_runtime_override()
+    if default_formulas is None:
+        default_formulas = existing.get("defaultFormulas")
     env_cfg = get_settings().render
     normalized_url: str | None = (url.strip() if url is not None else existing.get("url") or env_cfg.renderer_url or "").strip() or None
     normalized_name: str | None = (name.strip()[:60] if name is not None else existing.get("name") or env_cfg.renderer_name or "").strip() or None
@@ -203,6 +231,7 @@ def save_runtime_override(
     payload = {
         "queueMode": queue_mode,
         "defaultBackend": default_backend,
+        "defaultFormulas": default_formulas,
         "url": normalized_url,
         "name": normalized_name,
         "tokenFile": resolved_token_file,
@@ -495,7 +524,7 @@ def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
     """What the editor shows about rendering. Cached briefly so the editor can poll it cheaply."""
     global _status_cache
     configurable = local_renderer_configurable()
-    local_caps = renderer_capabilities()
+    local_caps = renderer_capabilities(refresh=refresh)
     default_backend = effective_default_backend()
     remote_cfg = _remote_config_summary() if configurable else None
     if not remote_queue():
@@ -508,6 +537,7 @@ def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
             "detail": None,
             "backends": local_caps,
             "defaultBackend": default_backend,
+            "defaultFormulas": effective_default_formulas(local_caps["tex"]),
             "configurable": configurable,
             "colabCliAvailable": local_caps["colabCli"],
             "remoteConfig": remote_cfg,
@@ -530,6 +560,7 @@ def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
             "backends": None,
             "latex": None,
             "defaultBackend": default_backend,
+            "defaultFormulas": effective_default_formulas(None),
             "configurable": configurable,
             "colabCliAvailable": local_caps["colabCli"],
             "remoteConfig": remote_cfg,
@@ -549,6 +580,7 @@ def renderer_status(*, refresh: bool = False) -> dict[str, Any]:
                 sandbox=identity.get("sandbox"),
                 backends=identity.get("backends"),
                 latex=identity.get("latex"),
+                defaultFormulas=effective_default_formulas(identity.get("latex")),
             )
             if not identity.get("manimCE"):
                 status["detail"] = f'Your renderer "{renderer.name}" is running but ManimCE is not installed there.'

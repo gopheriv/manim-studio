@@ -26,8 +26,16 @@ from .db import session_scope
 from .models import RenderJobRecord
 from .remote_renderer import RemoteRenderer, RendererRejected, RendererUnavailable
 from .render_identity import ArtifactManifest, RendererProvenance, verify_profile
-from .rendering.finalizer import AudioFinalizationError, FinalizedMedia, audio_clips_from_metadata, ffmpeg_available
-from .schemas import AudioClip, ValidationIssue
+from .rendering.events import notify_render_changed
+from .rendering.finalizer import (
+    AudioFinalizationError,
+    FinalizedMedia,
+    audio_clips_from_metadata,
+    cut_clips,
+    ffmpeg_available,
+)
+from .rendering.progress import finalize_seconds
+from .schemas import AudioClip, RenderProgress, ValidationIssue
 from .telemetry import record as record_telemetry
 
 if TYPE_CHECKING:
@@ -37,6 +45,8 @@ _logger = logging.getLogger(__name__)
 _ACTIVE_STAGES = {"preparing", "running", "encoding", "verifying"}
 _MAX_ARTIFACT_BYTES = 4 * 1024 * 1024 * 1024
 _CANCEL_RETRY_SECONDS = 30
+_CANCEL_RETRY_LIMIT = 300  # An unreachable renderer is asked less and less often, but never forgotten.
+_CANCEL_DONE = {"remoteCancelPending": False, "remoteCancelRetryAt": None, "remoteCancelAttempts": 0}
 
 
 def offline_limit_seconds() -> float:
@@ -90,7 +100,10 @@ class RemoteRenderRunner:
             query = update(RenderJobRecord).where(RenderJobRecord.id == job_id, RenderJobRecord.status.in_(states))
             if not allow_cancelled:
                 query = query.where(RenderJobRecord.cancel_requested.is_(False))
-            return bool(session.execute(query.values(**values).execution_options(synchronize_session=False)).rowcount)
+            changed = bool(session.execute(query.values(**values).execution_options(synchronize_session=False)).rowcount)
+        if changed:
+            notify_render_changed(job_id)
+        return changed
 
     def _cancelled(self, job_id: str, active: _ActiveJob) -> bool:
         return active.cancelled.is_set() or self.manager._cancel_requested(job_id)
@@ -158,7 +171,9 @@ class RemoteRenderRunner:
         project = metadata.get("irProjectId", metadata.get("projectId"))
         for key, value in (("projectId", project), ("sceneId", snapshot.get("sceneId")),
                            ("revision", snapshot.get("revision")), ("sceneName", snapshot.get("sceneName")),
-                           ("rendererBackend", metadata.get("rendererBackend"))):
+                           ("rendererBackend", metadata.get("rendererBackend")),
+                           ("formulas", metadata.get("formulas")), ("renderRange", metadata.get("renderRange")),
+                           ("forceRerender", metadata.get("forceRerender") or None)):
             if value is not None:
                 payload[key] = value
         return payload
@@ -222,6 +237,12 @@ class RemoteRenderRunner:
             attempt = remote.get("attempt") or metadata.get("renderAttempts") or 1
             if metadata.get("renderAttempts") != attempt:
                 changes["renderAttempts"] = attempt
+            progress = _progress(remote.get("progress"))
+            if progress is not None and metadata.get("progress") != progress:
+                changes["progress"] = progress
+            limit = remote.get("limitSeconds")
+            if isinstance(limit, int) and limit > 0 and metadata.get("renderLimitSeconds") != limit:
+                changes["renderLimitSeconds"] = limit
         if status == target and not changes and current_message == message:
             return
         self._update(job_id, status=target, message=message, metadata=changes or None)
@@ -316,7 +337,7 @@ class RemoteRenderRunner:
         self._copy_logs(job_id, client, remote_id)
         # Owned project audio and captions are added here, exactly as for a local render (shared RenderFinalizer).
         clips = audio_clips_from_metadata(metadata)
-        media = self._finalize_media(job_id, job_dir, output, clips, metadata) if clips else FinalizedMedia()
+        media = self._finalize_media(job_id, job_dir, output, clips, metadata, manifest) if clips else FinalizedMedia()
         identity = manifest.identity
         if media.asset_hashes:
             identity = identity.model_copy(update={"asset_hashes": {**identity.asset_hashes, **media.asset_hashes}})
@@ -324,6 +345,7 @@ class RemoteRenderRunner:
             "job_id": job_id, "project_id": metadata.get("irProjectId", metadata.get("projectId")),
             "scene_id": metadata.get("sceneId"), "revision": metadata.get("revision"), "artifact": str(output),
             "identity": identity,
+            "layers": media.layers or manifest.layers,
             "renderer": RendererProvenance(name=client.name, host=client.config.host, remoteJobId=remote_id,
                                            downloadedAt=datetime.now(UTC)),
         }
@@ -345,7 +367,7 @@ class RemoteRenderRunner:
         raise _Stop
 
     def _finalize_media(self, job_id: str, job_dir: Path, output: Path, clips: list[AudioClip],
-                        metadata: dict[str, Any]) -> FinalizedMedia:
+                        metadata: dict[str, Any], manifest: ArtifactManifest) -> FinalizedMedia:
         """Mux owned project audio into the downloaded MP4 and write captions; the render fails with the reason."""
         finalizer = self.manager.finalizer
         inputs = finalizer.audio_inputs_dir(job_id)
@@ -353,13 +375,19 @@ class RemoteRenderRunner:
             materialized, hashes = finalizer.materialize_audio(metadata.get("projectId"), clips, inputs)
             if materialized and not ffmpeg_available():
                 raise AudioFinalizationError("FFmpeg is required on this machine to add audio tracks to remote renders.")
-            timeout = float(self.manager.timeout_seconds)
+            if part := metadata.get("renderRange"):
+                materialized = cut_clips(materialized, part["start"], part["end"])
+                clips = [clip for clip, _ in materialized]
+            timeout = max(float(self.manager.timeout_seconds), finalize_seconds(max(
+                [manifest.verification.duration, *(clip.start + (clip.duration or 0) for clip in clips)])))
             with (job_dir / "render.log").open("a", encoding="utf-8", errors="replace") as log:
                 media = finalizer.finalize(job_dir=job_dir, output_path=output, clips=clips, materialized=materialized,
-                                           timeout=min(120.0, timeout), verify_timeout=timeout, log=log)
+                                           timeout=timeout, verify_timeout=timeout, log=log)
             if media.verification is not None:
                 verify_profile(media.verification, metadata.get("renderProfile") or {})
             media.asset_hashes = hashes
+            if manifest.identity.environment.cacheable:
+                media.layers = finalizer.layers(manifest.identity, materialized)
             return media
         except _Stop:
             raise
@@ -414,6 +442,12 @@ class RemoteRenderRunner:
             return
         try:
             client = self.client_factory()
+            sent_to = state[2].get("rendererHost") if state else None
+            if sent_to and client.config.host != sent_to:
+                # Another renderer is connected now. It does not have this job and must not be told about it.
+                self._defer_cancel(job_id, f"The job is on {sent_to}, and {client.config.host} is connected now.",
+                                   f"Cancelled. The renderer at {sent_to} will be told to stop when you connect to it again.")
+                return
             client.cancel(remote_id)
             for _ in range(30):  # The renderer stops Manim within seconds; then its files can go.
                 remote = client.job(remote_id)
@@ -424,22 +458,34 @@ class RemoteRenderRunner:
             self._discard(job_id, client, remote_id)
             self._log(job_id, f"\nCancelled job {remote_id} on renderer \"{client.name}\".")
             self._update(job_id, states=("cancelled",), allow_cancelled=True,
-                         metadata={"remoteCancelPending": False, "remoteCancelRetryAt": None})
+                         metadata=_CANCEL_DONE)
         except RendererRejected as error:
             if error.status == 404:  # The renderer no longer has it: nothing left to stop.
-                self._update(job_id, states=("cancelled",), allow_cancelled=True,
-                             metadata={"remoteCancelPending": False, "remoteCancelRetryAt": None})
+                self._update(job_id, states=("cancelled",), allow_cancelled=True, metadata=_CANCEL_DONE)
                 return
             self._defer_cancel(job_id, str(error))
         except RendererUnavailable as error:
             self._defer_cancel(job_id, str(error))
 
-    def _defer_cancel(self, job_id: str, reason: str) -> None:
-        retry_at = (datetime.now(UTC) + timedelta(seconds=_CANCEL_RETRY_SECONDS)).isoformat()
-        self._log(job_id, f"Could not tell the renderer to stop yet; retrying. {reason}")
-        self._update(job_id, states=("cancelled",), allow_cancelled=True,
-                     message="Cancelled. The renderer will be told to stop when it is reachable.",
-                     metadata={"remoteCancelPending": True, "remoteCancelRetryAt": retry_at})
+    def _defer_cancel(self, job_id: str, reason: str,
+                      message: str = "Cancelled. The renderer will be told to stop when it is reachable.") -> None:
+        state = self._record(job_id)
+        attempts = int((state[2].get("remoteCancelAttempts") if state else None) or 0)
+        wait = min(_CANCEL_RETRY_LIMIT, _CANCEL_RETRY_SECONDS * 2 ** min(attempts, 10))
+        retry_at = (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
+        if state is None or not attempts or state[3] != message:  # Every retry would fill the log.
+            self._log(job_id, f"Could not tell the renderer to stop yet; retrying. {reason}")
+        self._update(job_id, states=("cancelled",), allow_cancelled=True, message=message,
+                     metadata={"remoteCancelPending": True, "remoteCancelRetryAt": retry_at,
+                               "remoteCancelAttempts": attempts + 1})
+
+
+def _progress(value: Any) -> dict[str, Any] | None:
+    """The renderer's progress, if it is a release that reports one."""
+    try:
+        return RenderProgress.model_validate(value).model_dump(mode="json", by_alias=True) if value else None
+    except ValidationError:
+        return None
 
 
 def _issues(detail: Any) -> list[ValidationIssue]:

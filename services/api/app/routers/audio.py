@@ -5,9 +5,10 @@ import re
 import tempfile
 from contextlib import suppress
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 
 from .. import api_support
 from ..account_context import account_id
@@ -22,7 +23,13 @@ from ..schemas import (
     TtsSynthesizeResponse,
 )
 from ..services.assets import max_asset_bytes as _max_asset_bytes
-from ..services.audio import AudioServiceError, list_tts_capabilities, probe_audio_file, synthesize_speech
+from ..services.audio import (
+    MAX_WAVEFORM_BARS,
+    AudioServiceError,
+    list_tts_capabilities,
+    probe_audio_file,
+    synthesize_speech,
+)
 from ..storage import edit_project_assets, get_project
 
 router = APIRouter()
@@ -108,7 +115,9 @@ def synthesize_project_voiceover(project_id: str, request: TtsSynthesizeRequest)
 
 
 @router.get("/api/projects/{project_id}/assets/{asset_id}/probe", response_model=AudioProbeResponse)
-def probe_project_audio_asset(project_id: str, asset_id: str) -> AudioProbeResponse:
+def probe_project_audio_asset(
+    project_id: str, asset_id: str, bars: Annotated[int, Query(ge=8, le=MAX_WAVEFORM_BARS)] = 48
+) -> AudioProbeResponse:
     canonical_id = parse_project_id(project_id)
     project = get_project(canonical_id)
     if project is None:
@@ -124,7 +133,7 @@ def probe_project_audio_asset(project_id: str, asset_id: str) -> AudioProbeRespo
         if local_path is not None:
             if not local_path.is_file():
                 raise HTTPException(status_code=404, detail="Asset file not found")
-            return AudioProbeResponse.model_validate(probe_audio_file(local_path))
+            return AudioProbeResponse.model_validate(probe_audio_file(local_path, bars=bars))
         with tempfile.TemporaryDirectory(prefix="manim-studio-probe-") as tmp_dir:
             temp_file = Path(tmp_dir) / (Path(asset.name).name or "audio")
             body = store.open(asset.location)
@@ -134,7 +143,7 @@ def probe_project_audio_asset(project_id: str, asset_id: str) -> AudioProbeRespo
                         out.write(chunk)
             finally:
                 body.close()
-            return AudioProbeResponse.model_validate(probe_audio_file(temp_file))
+            return AudioProbeResponse.model_validate(probe_audio_file(temp_file, bars=bars))
     except HTTPException:
         raise
     except AudioServiceError as error:

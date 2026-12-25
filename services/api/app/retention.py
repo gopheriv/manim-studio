@@ -6,7 +6,7 @@ context it sees every account, like the render worker. Policy, with defaults:
 - Verified MP4s and their manifests stay until their owner deletes them; they count against storage quota.
 - Failed or cancelled renders hold no MP4; their records, logs and sources go after 30 days.
 - Render folders and uploaded files that no record points to (an interrupted publish or upload) go after 1 day.
-- Data exports go after 1 hour, temporary upload files after 1 day, and cached previews of deleted accounts at once.
+- Data exports go after 1 hour, temporary upload files after 1 day, and the render caches of deleted accounts at once.
 - Expired sessions go at once. Used or expired invite and reset links, and render-retry keys, go after 7–30 days.
 - Finished AI proposal runs, which include prompts, go after 90 days; usage counters after 400 days.
 """
@@ -40,6 +40,7 @@ from .models import (
 )
 from .proposal_runs import _ACTIVE as ACTIVE_RUN_STATES
 from .rendering import RenderStillActive
+from .rendering.reuse import CACHE_FOLDERS
 from .storage import data_root
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -132,10 +133,9 @@ def sweep(*, dry_run: bool = False, now: datetime | None = None) -> dict[str, in
 
     with session_scope() as session:
         accounts = set(session.scalars(select(AccountRecord.id)).all())
-    previews = root / "previews"
     counts["deletedAccountPreviews"] = sum(
-        _remove(folder, previews, dry_run) for folder in (previews.iterdir() if previews.is_dir() else ())
-        if _UUID.fullmatch(folder.name) and folder.name not in accounts)
+        _remove(folder, cache, dry_run) for cache in (root / name for name in CACHE_FOLDERS) if cache.is_dir()
+        for folder in cache.iterdir() if _UUID.fullmatch(folder.name) and folder.name not in accounts)
 
     link_cutoff = now - _days("MANIM_STUDIO_LINK_RETENTION_DAYS", 30)
     run_cutoff = now - _days("MANIM_STUDIO_AI_RUN_RETENTION_DAYS", 90)

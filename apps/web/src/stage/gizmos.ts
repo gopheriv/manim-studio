@@ -1,4 +1,4 @@
-import type { EvaluatedObject } from '../types';
+import type { EvaluatedObject, Placement2D } from '../types';
 
 /**
  * Stage manipulation for Fast geometry: hit-testing evaluated objects, the handles shown on a selected primitive, and
@@ -13,7 +13,9 @@ export type Point = readonly [number, number];
 export type Affine = readonly [number, number, number, number, number, number];
 
 export type GizmoShape =
-  | 'circle' | 'dot' | 'square' | 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'vector' | 'polygon' | 'text' | 'point_on_graph';
+  | 'circle' | 'dot' | 'square' | 'rectangle' | 'ellipse' | 'line' | 'arrow' | 'vector' | 'polygon' | 'text' | 'point_on_graph'
+  /** Any other block with a placement: it is moved, turned and scaled as a whole. */
+  | 'placed';
 
 /** Blocks with direct stage gizmos, keyed by component id. */
 export const GIZMO_SHAPES: Readonly<Record<string, GizmoShape>> = {
@@ -30,10 +32,10 @@ export const GIZMO_SHAPES: Readonly<Record<string, GizmoShape>> = {
   'reactive.point_on_graph': 'point_on_graph',
 };
 
-export type GizmoHandleKind = 'move' | 'radius' | 'size' | 'endpoint' | 'vertex' | 'font';
+export type GizmoHandleKind = 'move' | 'radius' | 'size' | 'endpoint' | 'vertex' | 'font' | 'rotate' | 'scale';
 
 export type GizmoHandle = {
-  /** Stable id: `move`, `radius`, `size`, `font`, `start`, `end`, `tip` or `vertex:<index>`. */
+  /** Stable id: `move`, `radius`, `size`, `font`, `start`, `end`, `tip`, `rotate`, `scale` or `vertex:<index>`. */
   id: string;
   kind: GizmoHandleKind;
   point: Point;
@@ -44,7 +46,13 @@ export type GizmoTarget = {
   componentId: string;
   parameters: Record<string, unknown>;
   object: EvaluatedObject;
+  placement?: Placement2D;
+  /** Its size or place follows an expression, so only the block as a whole can be moved. */
+  follows?: boolean;
 };
+
+/** What a drag changes: the block's own parameters, or where the block as a whole is. */
+export type StageChange = { parameters?: Record<string, unknown>; placement?: Placement2D };
 
 export type Gizmo = {
   nodeId: string;
@@ -56,7 +64,8 @@ export type Gizmo = {
   handles: GizmoHandle[];
 };
 
-export type GizmoDrag = { handleId: string; start: Point; current: Point };
+/** `free` is while Alt is held: angles are not rounded to steps. */
+export type GizmoDrag = { handleId: string; start: Point; current: Point; free?: boolean };
 
 const MIN_SIZE = 0.01;
 const MIN_FONT = 1;
@@ -126,6 +135,32 @@ export function gizmoShape(componentId: string): GizmoShape | null {
   return GIZMO_SHAPES[componentId] ?? null;
 }
 
+/** Shapes that look the same when turned, or whose ends already turn them. */
+const NOT_TURNED = new Set<GizmoShape>(['circle', 'dot', 'point_on_graph', 'line', 'arrow', 'vector']);
+/** How far the handle for turning is above the object, in pixels. */
+const TURN_ROOM_PX = 24;
+const ANGLE_STEP = 15;
+const ANGLE_REACH = 4;
+
+function shapeOf({ componentId, object, follows }: Pick<GizmoTarget, 'componentId' | 'object' | 'follows'>): GizmoShape | null {
+  return (follows ? null : gizmoShape(componentId)) ?? (object.pivot ? 'placed' : null);
+}
+
+/** What animations have done to the object: its transform without the placement. */
+function animationLinear({ object, placement }: GizmoTarget): Affine {
+  const scale = placement?.scale ?? 1;
+  const angle = ((placement?.rotation ?? 0) * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle) / scale, Math.sin(angle) / scale];
+  const [a, b, c, d] = object.transform;
+  // times the inverse of the placement, [cos sin; -sin cos] / scale
+  return [a * cos - b * sin, a * sin + b * cos, c * cos - d * sin, c * sin + d * cos, 0, 0];
+}
+
+function ownMove(shape: GizmoShape, target: GizmoTarget): boolean {
+  // A position in the placement decides alone, wherever the parameters put the block.
+  return isMovable(shape, target.parameters) && !target.placement?.position;
+}
+
 function isMovable(shape: GizmoShape, parameters: Record<string, unknown>): boolean {
   if (shape === 'line' || shape === 'arrow') return true;
   if (shape === 'polygon') return verticesParam(parameters).length > 0;
@@ -133,8 +168,9 @@ function isMovable(shape: GizmoShape, parameters: Record<string, unknown>): bool
 }
 
 /** Handles for a selected object, or null when the block has no gizmo or its transform cannot be inverted. */
-export function buildGizmo({ componentId, parameters, object }: GizmoTarget): Gizmo | null {
-  const shape = gizmoShape(componentId);
+export function buildGizmo(target: GizmoTarget, unit = 0.02): Gizmo | null {
+  const { parameters, object } = target;
+  const shape = shapeOf(target);
   if (!shape || !object.visible || object.fidelity === 'unavailable') return null;
   const matrix = object.transform;
   const inverse = invertAffine(matrix);
@@ -143,7 +179,7 @@ export function buildGizmo({ componentId, parameters, object }: GizmoTarget): Gi
   const localCenter = applyAffine(inverse, center);
   const at = (dx: number, dy: number) => applyAffine(matrix, [localCenter[0] + dx, localCenter[1] + dy]);
   const handles: GizmoHandle[] = [];
-  const movable = isMovable(shape, parameters);
+  const movable = isMovable(shape, parameters) || Boolean(object.pivot);
   if (movable) handles.push({ id: 'move', kind: 'move', point: center, label: 'Move' });
 
   switch (shape) {
@@ -189,8 +225,56 @@ export function buildGizmo({ componentId, parameters, object }: GizmoTarget): Gi
     case 'text':
       handles.push({ id: 'font', kind: 'font', point: [object.bounds[2], object.bounds[3]], label: 'Font size' });
       break;
+    case 'placed':
+      handles.push({ id: 'scale', kind: 'scale', point: [object.bounds[2], object.bounds[3]], label: 'Scale' });
+      break;
+  }
+  if (object.pivot && !NOT_TURNED.has(shape)) {
+    handles.push({ id: 'rotate', kind: 'rotate', point: [(object.bounds[0] + object.bounds[2]) / 2, object.bounds[3] + TURN_ROOM_PX * unit], label: 'Rotate' });
   }
   return { nodeId: object.nodeId, shape, bounds: object.bounds, center, movable, handles };
+}
+
+function placementDrag(target: GizmoTarget, { handleId, start, current, free }: GizmoDrag): Placement2D | null {
+  const { object, placement = {} } = target;
+  if (!object.pivot) return null;
+  const about = object.pivotNow ?? object.position;
+  const linear = animationLinear(target);
+  if (handleId === 'move') {
+    const back = invertAffine(linear);
+    if (!back) return null;
+    const [dx, dy] = applyLinear(back, [current[0] - start[0], current[1] - start[1]]);
+    return { ...placement, position: [snapValue(object.pivot[0] + dx), snapValue(object.pivot[1] + dy)] };
+  }
+  if (handleId === 'scale') {
+    const from = distance(start, about);
+    if (from < 1e-9) return null;
+    const scale = snapValue(((placement.scale ?? 1) * distance(current, about)) / from);
+    return { ...placement, scale: Math.min(100, Math.max(MIN_SIZE, scale)) };
+  }
+  if (handleId === 'rotate') {
+    const turn = Math.atan2(current[1] - about[1], current[0] - about[0]) - Math.atan2(start[1] - about[1], start[0] - about[0]);
+    const mirrored = linear[0] * linear[3] - linear[1] * linear[2] < 0 ? -1 : 1;
+    const degrees = (placement.rotation ?? 0) + (mirrored * turn * 180) / Math.PI;
+    const step = Math.round(degrees / ANGLE_STEP) * ANGLE_STEP;
+    const next = !free && Math.abs(degrees - step) <= ANGLE_REACH ? step : Math.round(degrees * 10) / 10;
+    // Between -180 and 180, which is how people name an angle.
+    const wrapped = ((((next + 180) % 360) + 360) % 360) - 180;
+    return { ...placement, rotation: wrapped === -180 ? 180 : wrapped };
+  }
+  return null;
+}
+
+/** What a drag changes in the project, or null when it changes nothing. */
+export function dragChange(target: GizmoTarget, drag: GizmoDrag): StageChange | null {
+  const shape = shapeOf(target);
+  if (!shape) return null;
+  if (drag.handleId === 'rotate' || drag.handleId === 'scale' || (drag.handleId === 'move' && !ownMove(shape, target))) {
+    const placement = placementDrag(target, drag);
+    return placement && { placement };
+  }
+  const parameters = dragPatch(target, drag);
+  return parameters && { parameters };
 }
 
 /**
@@ -198,9 +282,10 @@ export function buildGizmo({ componentId, parameters, object }: GizmoTarget): Gi
  * drag began with. Returns null for an unknown handle or a singular transform.
  */
 export function dragPatch(
-  { componentId, parameters, object }: GizmoTarget,
+  target: GizmoTarget,
   { handleId, start, current }: GizmoDrag,
 ): Record<string, unknown> | null {
+  const { componentId, parameters, object } = target;
   const shape = gizmoShape(componentId);
   const inverse = invertAffine(object.transform);
   if (!shape || !inverse) return null;
@@ -209,7 +294,10 @@ export function dragPatch(
 
   if (handleId === 'move') {
     if (!isMovable(shape, parameters)) return null;
-    const [dx, dy] = applyLinear(inverse, [current[0] - start[0], current[1] - start[1]]);
+    const back = invertAffine(animationLinear(target));
+    if (!back) return null;
+    // The block turns and scales around itself, so its parameters move by what the animations leave of the drag.
+    const [dx, dy] = applyLinear(back, [current[0] - start[0], current[1] - start[1]]);
     if (shape === 'line' || shape === 'arrow') {
       const from = pointParam(parameters, 'start', [-2, 0]);
       const to = pointParam(parameters, 'end', [2, 0]);
@@ -288,6 +376,21 @@ function boxPath([cx, cy]: Point, halfWidth: number, halfHeight: number): Point[
  * evaluation is only requested after the drag commits.
  */
 export function ghostPaths(target: GizmoTarget, drag: GizmoDrag): Point[][] {
+  const change = dragChange(target, drag);
+  if (!change) return [];
+  if (drag.handleId === 'move') return movedPaths(target.object, [drag.current[0] - drag.start[0], drag.current[1] - drag.start[1]]);
+  if (change.placement) {
+    const about = target.object.pivotNow ?? target.object.position;
+    const scale = (change.placement.scale ?? 1) / (target.placement?.scale ?? 1);
+    const linear = animationLinear(target);
+    const angle = (((change.placement.rotation ?? 0) - (target.placement?.rotation ?? 0)) * Math.PI) / 180
+      * (linear[0] * linear[3] - linear[1] * linear[2] < 0 ? -1 : 1);
+    const [cos, sin] = [scale * Math.cos(angle), scale * Math.sin(angle)];
+    return target.object.paths.map((path) => path.map(([x, y]) => {
+      const [dx, dy] = [x - about[0], y - about[1]];
+      return [about[0] + cos * dx - sin * dy, about[1] + sin * dx + cos * dy] as const;
+    }));
+  }
   const { componentId, parameters, object } = target;
   const shape = gizmoShape(componentId);
   const inverse = invertAffine(object.transform);
@@ -296,11 +399,7 @@ export function ghostPaths(target: GizmoTarget, drag: GizmoDrag): Point[][] {
   const next = { ...parameters, ...patch };
   const matrix = object.transform;
   const toScene = (path: Point[]) => path.map((point) => applyAffine(matrix, point));
-  let localCenter: Point = applyAffine(inverse, object.position);
-  if (drag.handleId === 'move' && hasXY(parameters)) {
-    const [dx, dy] = applyLinear(inverse, [drag.current[0] - drag.start[0], drag.current[1] - drag.start[1]]);
-    localCenter = [localCenter[0] + dx, localCenter[1] + dy];
-  }
+  const localCenter: Point = applyAffine(inverse, object.position);
 
   switch (shape) {
     case 'circle':
@@ -322,6 +421,8 @@ export function ghostPaths(target: GizmoTarget, drag: GizmoDrag): Point[][] {
       return [toScene([pointParam(next, 'start', [-2, 0]), pointParam(next, 'end', [2, 0])])];
     case 'vector':
       return [toScene([[0, 0], [numberParam(next, 'x', 2), numberParam(next, 'y', 1)]])];
+    case 'placed':
+      return [];
     case 'polygon': {
       const vertices = verticesParam(next);
       return vertices.length ? [toScene([...vertices, vertices[0]])] : [];
@@ -329,11 +430,22 @@ export function ghostPaths(target: GizmoTarget, drag: GizmoDrag): Point[][] {
     case 'text': {
       const [left, bottom, right, top] = object.bounds;
       const scale = numberParam(next, 'font_size', 36) / Math.max(MIN_FONT, numberParam(parameters, 'font_size', 36));
-      const [dx, dy] = drag.handleId === 'move' ? [drag.current[0] - drag.start[0], drag.current[1] - drag.start[1]] : [0, 0];
-      const [cx, cy] = [(left + right) / 2 + dx, (bottom + top) / 2 + dy];
-      return [boxPath([cx, cy], ((right - left) / 2) * scale, ((top - bottom) / 2) * scale)];
+      return [boxPath([(left + right) / 2, (bottom + top) / 2], ((right - left) / 2) * scale, ((top - bottom) / 2) * scale)];
     }
   }
+}
+
+export function movedPaths(object: EvaluatedObject, [dx, dy]: Point): Point[][] {
+  return object.paths.map((path) => path.map(([x, y]) => [x + dx, y + dy] as const));
+}
+
+/** Live readout for a drag, e.g. `x 1.25 · y -0.50`, `30°` or `× 1.50`. */
+export function describeChange(change: StageChange | null, handleId: string): string {
+  if (!change?.placement) return describePatch(change?.parameters ?? null, handleId);
+  const { position, rotation = 0, scale = 1 } = change.placement;
+  if (handleId === 'rotate') return `${rotation}°`;
+  if (handleId === 'scale') return `× ${scale.toFixed(2)}`;
+  return position ? `x ${formatNumber(position[0])} · y ${formatNumber(position[1])}` : '';
 }
 
 function formatNumber(value: unknown): string {

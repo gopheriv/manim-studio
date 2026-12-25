@@ -1,6 +1,6 @@
 import type { GraphProposalReview } from './ai';
-import type { AudioClip, AudioClipKind, MathFinding, ProjectAsset, ProjectGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue } from './graph';
-import type { RenderBackend, RendererCapabilities, RenderJob, VisualReport } from './render';
+import type { AudioClip, AudioClipKind, MathFinding, ProjectAsset, ProjectGraph, SceneConfig, SceneRequirements, SourceMapEntry, TimelineEvent, ValidationIssue } from './graph';
+import type { BackendChoice, FormulaEngine, RendererCapabilities, RenderJob, VisualReport } from './render';
 
 export type EditorSceneRequest = {
   graph: ProjectGraph;
@@ -29,6 +29,7 @@ export type ValidateGraphResponse = {
   valid: boolean;
   issues: ValidationIssue[];
   mathFindings: MathFinding[];
+  requirements?: SceneRequirements | null;
 };
 
 export type CompileGraphResponse = {
@@ -92,7 +93,8 @@ export type ModelCheckResponse = {
 
 export type RendererConfigUpdateRequest = {
   queueMode: 'local' | 'remote';
-  defaultBackend: RenderBackend;
+  defaultBackend: BackendChoice;
+  defaultFormulas?: FormulaEngine;
   url?: string | null;
   name?: string | null;
   token?: string | null;

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import ast
 import math
 import unittest
 from unittest.mock import patch
 
+import manim
+import numpy as np
 from catalog_fixture_utils import execute_construct_without_render
 from fastapi.testclient import TestClient
 
@@ -110,6 +113,31 @@ class SceneEvaluatorTests(unittest.TestCase):
         self.assertTrue(returned.visible)
         self.assertAlmostEqual(returned.fill_opacity, .5)
 
+    def test_axes_carry_the_ticks_and_arrowheads_that_manim_draws(self) -> None:
+        from manim import Axes
+
+        for low, high in [(-3, 3), (0, 5), (-2.6, 2.6), (-0.5, 2.25), (-4, 0)]:
+            with self.subTest(low=low, high=high):
+                scene = request([
+                    {"id": "axes", "componentId": "geometry.axes", "parameters": {
+                        "x_min": low, "x_max": high, "y_min": -1, "y_max": 1, "x_length": 6, "y_length": 4}},
+                    {"id": "show", "componentId": "animation.fade_in"},
+                ], [{"id": "wire", "source": "axes", "target": "show"}], [{"nodeId": "show", "start": 0, "duration": 1}])
+                drawn, = evaluate(scene, 1).objects
+                axis = Axes(x_range=[low, high, 1], y_range=[-1, 1, 1], x_length=6, y_length=4).x_axis
+                expected = sorted(float(axis.number_to_point(value)[0]) for value in axis.get_tick_range())
+                ticks = sorted(
+                    path[0][0] for path in drawn.paths
+                    if len(path) == 2 and math.isclose(path[0][0], path[1][0], abs_tol=1e-9)
+                    and math.isclose(abs(path[0][1] - path[1][1]), .2, abs_tol=1e-9)
+                )
+                self.assertEqual(len(ticks), len(expected))
+                for tick, wanted in zip(ticks, expected, strict=True):
+                    self.assertAlmostEqual(tick, wanted, places=5)
+                heads = [path for path in drawn.paths if len(path) == 4]
+                self.assertEqual(len(heads), 2)
+                self.assertAlmostEqual(heads[0][0][0], float(axis.tip.tip_point[0]), places=5)
+
     def test_tracker_point_uses_axes_scaling_and_requested_time(self) -> None:
         scene = request([
             {"id": "axes", "componentId": "geometry.axes", "parameters": {"x_min": -2, "x_max": 2, "y_min": -2, "y_max": 2, "x_length": 8, "y_length": 4}},
@@ -132,10 +160,10 @@ class SceneEvaluatorTests(unittest.TestCase):
         self.assertEqual(concurrent.warnings[0].category, "stateful")
 
     def test_native_effects_return_fallback_and_evaluation_never_launches_renderer(self) -> None:
-        unsupported_3d = request([
-            {"id": "axes", "componentId": "three_d.axes"},
-            {"id": "orbit", "componentId": "camera.move"},
-        ], [], [{"nodeId": "orbit", "start": 0, "duration": 1}])
+        nothing_known = request([
+            {"id": "line", "componentId": "plot.number_line"},
+            {"id": "shake", "componentId": "animation.wiggle"},
+        ], [{"id": "w", "source": "line", "target": "shake"}], [{"nodeId": "shake", "start": 0, "duration": 1}])
         partial_mixed = request([
             {"id": "circle", "componentId": "geometry.circle", "parameters": {"radius": 1.2}},
             {"id": "draw", "componentId": "animation.create"},
@@ -149,14 +177,14 @@ class SceneEvaluatorTests(unittest.TestCase):
             {"nodeId": "shake", "start": 0, "duration": 1},
         ])
         with TestClient(app) as client, patch("app.api_support.render_manager.preview_frame") as renderer:
-            response_3d = client.post("/api/graphs/evaluate", json={**unsupported_3d.model_dump(by_alias=True), "time": .5})
+            response_unknown = client.post("/api/graphs/evaluate", json={**nothing_known.model_dump(by_alias=True), "time": .5})
             response_partial = client.post("/api/graphs/evaluate", json={**partial_mixed.model_dump(by_alias=True), "time": .5})
-        self.assertEqual(response_3d.status_code, 200)
-        body_3d = response_3d.json()
-        self.assertFalse(body_3d["supported"])
-        self.assertFalse(body_3d["partial"])
-        self.assertEqual(body_3d["objects"], [])
-        self.assertEqual({w["nodeId"] for w in body_3d["warnings"]}, {"axes", "orbit"})
+        self.assertEqual(response_unknown.status_code, 200)
+        body_unknown = response_unknown.json()
+        self.assertFalse(body_unknown["supported"])
+        self.assertFalse(body_unknown["partial"])
+        self.assertEqual(body_unknown["objects"], [])
+        self.assertEqual({w["nodeId"] for w in body_unknown["warnings"]}, {"line", "shake"})
 
         self.assertEqual(response_partial.status_code, 200)
         body_partial = response_partial.json()
@@ -304,6 +332,29 @@ class SceneEvaluatorTests(unittest.TestCase):
         # Complex z**2 maps (0, 1) -> (-1, 0) and (1, 1) -> (0, 2).
         line_pts = [pt for path in at_peak["line"].paths for pt in path]
         self.assertTrue(any(abs(x - (-1.0)) < 0.1 and abs(y - 0.0) < 0.1 for x, y in line_pts))
+
+    def test_indicate_returns_to_normal_and_renders_the_size_the_preview_shows(self) -> None:
+        for easing in ("linear", "smooth", "ease_in_sine", "ease_out_sine", "ease_in_out_sine"):
+            with self.subTest(easing=easing):
+                scene = request([
+                    {"id": "ring", "componentId": "geometry.circle", "parameters": {"radius": 2.0}},
+                    {"id": "pulse", "componentId": "animation.indicate"},
+                ], [{"id": "e", "source": "ring", "target": "pulse"}],
+                    [{"nodeId": "pulse", "start": 0, "duration": 1, "easing": easing}])
+                code = compile_graph(scene.graph, scene.timeline, scene.scene).code
+                calls = [node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Call)
+                         and isinstance(node.func, ast.Name) and node.func.id == "Indicate"]
+                self.assertEqual(len(calls), 1)
+                ring = manim.Circle(radius=2.0)
+                animation = eval(ast.unparse(calls[0]), {**vars(manim), "np": np, "obj_ring": ring})  # noqa: S307
+                animation.begin()
+                for time in (0.0, 0.3, 0.5, 0.8, 1.0):
+                    animation.interpolate(time)
+                    bounds = next(item for item in evaluate(scene, time).objects if item.node_id == "ring").bounds
+                    self.assertAlmostEqual(ring.width, bounds[2] - bounds[0], places=2)
+                animation.finish()
+                self.assertAlmostEqual(ring.width, 4.0, places=6)
+                self.assertEqual(ring.get_color(), manim.Circle(radius=2.0).get_color())
 
     def test_new_shapes_overlays_and_deterministic_traced_path_seek_independence(self) -> None:
         scene = request([

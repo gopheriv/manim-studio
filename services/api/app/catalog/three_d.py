@@ -185,7 +185,7 @@ THREE_D_PRESENTATION: dict[str, dict] = {
     "three_d.coordinate_grid": {"parameters": {"extent": {"help": "How many units the grid reaches each side of the origin."}}},
     "three_d.cone": {"parameters": {"height": {"help": "Height of the cone from base to tip."}, "cap": {"label": "Closed base", "help": "Close the base with a flat disc."}}},
     "three_d.cylinder": {"parameters": {"height": {"help": "Height of the cylinder."}}},
-    "three_d.height_surface": {"parameters": {"expression": {"label": "Height z", "help": "Height as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."}}},
+    "three_d.height_surface": {"parameters": {"expression": {"label": "Height z", "help": "Height as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs."}}},
     "three_d.tangent_plane": {"parameters": {
         "point": {"label": "Point", "help": "(x, y) on the surface where the plane touches, in the axes' units.", "unit": "axis units"},
         "extent": {"label": "Half size", "help": "Half the side length of the plane patch, along x and y.", "unit": "axis units"}}},

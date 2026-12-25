@@ -1,17 +1,19 @@
 import type {
   AudioClip,
+  BackendChoice,
   CompileGraphResponse,
   EditorSceneRequest,
   EvaluatedScene,
+  FormulaEngine,
   GraphProposalReview,
   PreviewFrameResult,
   ProjectGraph,
-  RenderBackend,
   RenderJob,
   RenderLogsResponse,
   RenderManifestResponse,
   SceneConfig,
   TimelineEvent,
+  TimeRange,
   TwinReport,
   ValidateGraphResponse,
   VisionReview,
@@ -20,18 +22,31 @@ import type {
 import { fetchChecked, request } from './client';
 
 export const rendersApi = {
+  renderHistoryPage: async (projectId: string, cursor: string | null, signal?: AbortSignal) => {
+    const query = cursor === null ? '' : '?' + new URLSearchParams({ cursor });
+    const response = await fetchChecked(`/api/projects/${encodeURIComponent(projectId)}/renders${query}`, { signal });
+    return { jobs: await response.json() as RenderJob[], nextCursor: response.headers.get('X-Next-Cursor') };
+  },
   validate: (graph: ProjectGraph, timeline: TimelineEvent[]) =>
     request<ValidateGraphResponse>('/api/graphs/validate', { method: 'POST', body: JSON.stringify({ graph, timeline }) }),
   compile: (input: EditorSceneRequest) =>
     request<CompileGraphResponse>('/api/graphs/compile', { method: 'POST', body: JSON.stringify(input) }),
   evaluate: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, time: number, signal?: AbortSignal) =>
     request<EvaluatedScene>('/api/graphs/evaluate', { method: 'POST', signal, body: JSON.stringify({ graph, timeline, scene, time }) }),
+  evaluateBatch: (graph: ProjectGraph, timeline: TimelineEvent[], scene: SceneConfig, times: number[], signal?: AbortSignal) =>
+    request<{ frames: EvaluatedScene[] }>('/api/graphs/evaluate-batch', {
+      method: 'POST', signal, body: JSON.stringify({ graph, timeline, scene, times }),
+    }),
+  /** Frames of a scene the server has just evaluated, named by its digest: nothing but a few numbers is sent. */
+  evaluateKnown: (digest: string, times: number[], signal?: AbortSignal) =>
+    request<{ frames: EvaluatedScene[] }>('/api/graphs/evaluate-digest', { method: 'POST', signal, body: JSON.stringify({ digest, times }) }),
   previewFrame: async (
     graph: ProjectGraph,
     timeline: TimelineEvent[],
     scene: SceneConfig,
     time: number,
-    rendererBackend?: RenderBackend,
+    rendererBackend?: BackendChoice,
+    formulas?: FormulaEngine,
   ): Promise<PreviewFrameResult> => {
     const response = await fetchChecked('/api/graphs/preview-frame', {
       method: 'POST',
@@ -42,6 +57,7 @@ export const rendersApi = {
         scene,
         time,
         ...(rendererBackend ? { rendererBackend } : {}),
+        ...(formulas ? { formulas } : {}),
       }),
     });
     return {
@@ -59,7 +75,7 @@ export const rendersApi = {
     revision?: string,
     sceneName?: string,
     approvedRunId?: string,
-    options?: { audioTracks?: AudioClip[]; rendererBackend?: RenderBackend },
+    options?: { audioTracks?: AudioClip[]; rendererBackend?: BackendChoice; formulas?: FormulaEngine; renderRange?: TimeRange },
   ) => {
     const submission: RequestInit = {
       method: 'POST',
@@ -75,6 +91,8 @@ export const rendersApi = {
         approvedRunId,
         ...(options?.audioTracks?.length ? { audioTracks: options.audioTracks } : {}),
         ...(options?.rendererBackend ? { rendererBackend: options.rendererBackend } : {}),
+        ...(options?.formulas ? { formulas: options.formulas } : {}),
+        ...(options?.renderRange ? { renderRange: options.renderRange } : {}),
       }),
     };
     try {
@@ -85,7 +103,7 @@ export const rendersApi = {
     }
   },
   subtitlesUrl: (jobId: string, format: 'srt' | 'vtt' = 'srt') => `/api/renders/${jobId}/subtitles.${format}`,
-  renderJob: (jobId: string) => request<RenderJob>(`/api/renders/${jobId}`),
+  renderJob: (jobId: string, signal?: AbortSignal) => request<RenderJob>(`/api/renders/${encodeURIComponent(jobId)}`, { signal }),
   deleteRender: (jobId: string) => request<void>(`/api/renders/${jobId}`, { method: 'DELETE' }),
   renderManifest: (jobId: string) => request<RenderManifestResponse>(`/api/renders/${jobId}/manifest`),
   visionReview: (jobId: string) => request<VisionReviewState>(`/api/renders/${jobId}/vision-review`),

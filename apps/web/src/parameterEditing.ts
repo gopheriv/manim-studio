@@ -1,3 +1,4 @@
+import { writtenFormula } from './live/expression';
 import type { BlockPresentation, ParameterDefinition, ParameterPresentation } from './types';
 import { deepEqual } from './utils/deepEqual';
 
@@ -185,6 +186,7 @@ export function formatSummaryValue(value: unknown, spec: ParameterDefinition, it
   if (typeof value === 'number') return `${formatNumber(value)}${unit}`;
   if (typeof value === 'boolean') return value ? 'On' : 'Off';
   if (spec.type === 'enum' && typeof value === 'string') return item?.optionLabels?.[value] ?? value;
+  if (typeof value === 'string' && spec.type.startsWith('expression')) return formatSummaryValue(writtenFormula(value), { ...spec, type: 'text' });
   if (typeof value === 'string') return value.length > 28 ? `${value.slice(0, 27)}…` : value;
   if (!Array.isArray(value)) return '';
   if (spec.type === 'vector' || spec.type === 'vector3') {

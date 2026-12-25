@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from app import remote_renderer
 from app.compiler import compile_analysis, compiler_version
-from app.db import session_scope
+from app.db import dispose_engines, session_scope
 from app.hosted_controls import HostedControls
 from app.ir import migrate_editor_scene
 from app.main import app
@@ -199,6 +199,8 @@ def _no_processes(*args, **kwargs):
 class RemoteRenderTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(dispose_engines)  # Close pooled SQLite handles after workers stop, before removing the DB.
         self.renderer = FakeRenderer()
         self.addCleanup(self.renderer.stop)
         token_file = Path(self.temp_dir.name) / "renderer.token"
@@ -218,7 +220,7 @@ class RemoteRenderTests(unittest.TestCase):
         manager_patch.start()
         self.addCleanup(manager_patch.stop)
         self.client = TestClient(app)
-        self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(self.client.close)
 
     def render(self, scene: dict | None = None) -> str:
         response = self.client.post("/api/renders", json={**SCENE, "scene": scene or {}},
@@ -367,7 +369,85 @@ class RemoteRenderTests(unittest.TestCase):
         while time.monotonic() < deadline and remote_id not in self.renderer.deleted:
             time.sleep(0.05)
         self.assertIn(remote_id, self.renderer.deleted)
+        while time.monotonic() < deadline and self.metadata(job_id)["remoteCancelPending"]:
+            time.sleep(0.05)  # The renderer has deleted the job a moment before the editor notes it.
         self.assertFalse(self.metadata(job_id)["remoteCancelPending"])
+
+    def cancel_while_away(self) -> tuple[str, str]:
+        """A running remote job that was cancelled here, while the renderer could not be told."""
+        self.renderer.proceed.clear()
+        job_id = self.render()
+        self.wait(job_id, {"running"})
+        with patch.object(self.manager.remote, "_forward_cancel",
+                          side_effect=lambda *args: self.manager.remote._defer_cancel(job_id, "offline")):
+            self.client.post(f"/api/renders/{job_id}/cancel")
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and job_id in self.manager.active:
+                time.sleep(0.05)
+        self.assertTrue(self.metadata(job_id)["remoteCancelPending"])
+        self.change(job_id, remoteCancelRetryAt=None)
+        return job_id, self.metadata(job_id)["remoteJobId"]
+
+    def change(self, job_id: str, **metadata) -> None:
+        with session_scope() as session:
+            record = session.get(RenderJobRecord, job_id)
+            record.request_data = {**record.request_data, **metadata}
+
+    def sweep(self, manager: RenderManager) -> None:
+        """One pass of the recovery loop, and the end of what it started."""
+        manager.recover_queued()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and manager.active:
+            time.sleep(0.05)
+        self.assertFalse(manager.active)
+
+    def test_a_pending_cancel_is_delivered_after_switching_to_local_rendering(self) -> None:
+        job_id, remote_id = self.cancel_while_away()
+        local = RenderManager(queue_mode="local", max_workers=1)
+        self.addCleanup(local.shutdown, wait=True)
+        self.sweep(local)
+        self.assertIn(remote_id, self.renderer.deleted)
+        self.assertFalse(self.metadata(job_id)["remoteCancelPending"])
+        with patch.object(local, "_submit_local") as submit:  # Delivered once is enough.
+            local.recover_queued()
+        submit.assert_not_called()
+
+    def test_local_renders_go_before_a_pending_cancel(self) -> None:
+        self.cancel_while_away()
+        local = RenderManager(queue_mode="local", max_workers=1)
+        self.addCleanup(local.shutdown, wait=True)
+        local.active["busy"] = object()
+        with patch.object(local, "_submit_local") as submit:
+            local.recover_queued()
+        submit.assert_not_called()
+        local.active.clear()
+
+    def test_a_pending_cancel_is_never_sent_to_another_renderer(self) -> None:
+        job_id, remote_id = self.cancel_while_away()
+        host = self.metadata(job_id)["rendererHost"]
+        self.change(job_id, rendererHost="100.64.0.9:8000", remoteCancelAttempts=0)
+        local = RenderManager(queue_mode="local", max_workers=1)
+        self.addCleanup(local.shutdown, wait=True)
+        self.sweep(local)
+        self.assertNotIn(remote_id, self.renderer.deleted)
+        self.assertTrue(self.metadata(job_id)["remoteCancelPending"])
+        self.assertIn("100.64.0.9:8000 will be told to stop when you connect to it again",
+                      self.client.get(f"/api/renders/{job_id}").json()["message"])
+        self.change(job_id, rendererHost=host, remoteCancelRetryAt=None)
+        self.sweep(local)
+        self.assertIn(remote_id, self.renderer.deleted)
+
+    def test_an_unreachable_renderer_is_asked_less_and_less_often(self) -> None:
+        job_id, _ = self.cancel_while_away()
+        self.change(job_id, remoteCancelAttempts=0)
+        waits = []
+        for _ in range(6):
+            before = time.time()
+            self.manager.remote._defer_cancel(job_id, "offline")
+            waits.append(round(datetime.fromisoformat(self.metadata(job_id)["remoteCancelRetryAt"]).timestamp() - before))
+        self.assertEqual(waits, [30, 60, 120, 240, 300, 300])
+        logs = self.client.get(f"/api/renders/{job_id}/logs").json()["logs"]
+        self.assertLessEqual(logs.count("Could not tell the renderer to stop yet"), 2)
 
     def test_an_offline_renderer_is_explained_and_editing_still_works(self) -> None:
         self.renderer.stop()
@@ -465,6 +545,7 @@ class RendererRoleTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
+        self.addCleanup(dispose_engines)
         environment = patch.dict(os.environ, {"MANIM_STUDIO_DATA_DIR": self.temp_dir.name, "MANIM_STUDIO_ROLE": "renderer"})
         environment.start()
         self.addCleanup(environment.stop)

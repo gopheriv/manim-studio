@@ -1,6 +1,6 @@
 # Node schema
 
-The registry serves versioned definitions with stable IDs, category, engine, parameter schemas, input/output ports, descriptions, tags, mapped `manimSymbols`, `documentationRefs`, and an editor `presentation`. Projects store normalized nodes as `{ id, componentId, parameters, position }`; edges store source/target IDs and handle IDs. React Flow-specific fields are not part of the backend graph contract.
+The registry serves versioned definitions with stable IDs, category, engine, parameter schemas, input/output ports, descriptions, tags, mapped `manimSymbols`, `documentationRefs`, and an editor `presentation`. Projects store normalized nodes as `{ id, componentId, parameters, position }`, with the optional fields described under [Optional node fields](#optional-node-fields); edges store source/target IDs and handle IDs. React Flow-specific fields are not part of the backend graph contract.
 
 ## Port types
 
@@ -37,9 +37,40 @@ presentation: {
 - **`visibleWhen`:** `{ parameter, equals: [...] }` or `{ inputConnected, is }`. The inspector hides the parameter otherwise; the stored value is kept.
 - **Gate:** `presentation_issues()` reports any block without a valid icon and summary, or any parameter without a label, a help sentence, a known group and a fitting widget. `tests/test_presentation.py` runs it on every change and `python -m app.catalog.release` runs it for tagged releases.
 
+## Capabilities
+
+`/api/components` adds `capabilities` to every block. `app/catalog/capabilities.py` works them out from the block itself, so they cannot disagree with the compiler.
+
+| Field | Meaning |
+|---|---|
+| `dimension` | `2d`, `3d`, or `both` for blocks that draw nothing themselves |
+| `requiresTex` | The block typesets a formula |
+| `opengl` | OpenGL can draw it. Only Set Sheen cannot |
+| `costHint` | How long it takes to draw: `fast`, `moderate` or `heavy` |
+| `previewSupport` | `exact`, `approximate` or `native`: how Fast geometry shows it |
+| `stageEditable` | It has handles of its own on the stage, for example for a radius |
+| `placement` | `free` blocks accept a `placement`. `anchored` ones belong to an axis system or another object, `fixed` ones cannot be moved |
+| `bindable` | The parameters that can follow an expression |
+
+The release gate (`python -m app.catalog.release`) checks all of them.
+
+## Optional node fields
+
+A project without these fields compiles to the same source as before they existed, and they are left out of the IR when unset.
+
+- **`bypass`**: `mute` leaves the block out of the video, together with everything that cannot exist without it. `solo` leaves only the solo blocks, what they are made of and the animations that use them.
+- **`placement`**: `{ position?, rotation, scale, pivot }` moves, turns and scales a free 2D block. `rotation` is in degrees and `pivot` is `center` or a side or corner. Without `position` the block stays where its own parameters put it.
+- **`bindings`**: `{ "<parameter>": { expression, sources, colors? } }` lets a parameter follow other blocks. `sources` gives each variable of the expression a block and a property: `value` of a tracker, or `x`, `y`, `left`, `right`, `bottom`, `top`, `width`, `height` of an object. A point is bound per axis (`point[0]`), a colour between two `colors`. Expressions pass the same safe parser as every other expression. Loops are refused with `graph.cycle`. The generated scene builds the block again in place while its sources change.
+
+## Reusable blocks
+
+A chapter with a `macro` field is a reusable block: `{ sourceId?, parameters, inputs, outputs }`. `parameters` lists the inner parameters that it shows, each with a label and a default. `inputs` and `outputs` list the inner ports that can be connected from outside. The inner blocks stay ordinary nodes of the project, so compiling, caching and error messages work as before and an error names the exact inner block. A copy from the library gets the IDs `{copy}-{inner}`. The API refuses parts that do not exist with `macro.unknown_part`.
+
 ## Parameter validation
 
 The backend fills registered defaults, rejects unknown fields and non-finite values, validates numeric limits and collection dimensions, and applies operation-specific constraints. Colors use six-digit hex values. Function expressions and formula strings are validated before becoming generated source.
+
+Functions can be written the way people write them: `2x`, `x^2`, `x²`, `sin 2x`, `3sin(2x)`, `|x|`, `√x`, `πx`, `e^x`, `y = 2x^2 - 1`. `verification/written_formula.py` spells them for the restricted grammar when the parameters are normalized; the graph keeps the text as it was typed, and a formula that the grammar already accepts is passed on unchanged. Text with two readings, such as `1/2x`, is refused with a hint. The editor reads the same language in `live/expression.ts`, and `services/api/tests/written_formulas.json` tests both.
 
 ## Mathematical verification
 

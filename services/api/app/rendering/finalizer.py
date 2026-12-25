@@ -7,15 +7,31 @@ must persist through the ArtifactStore. Local and remote renders therefore produ
 """
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from ..models import ProjectRecord
-from ..render_identity import VideoVerification, canonical_hash, content_hash, renderer_environment
+from ..render_identity import (
+    RenderIdentity,
+    RenderLayers,
+    VideoVerification,
+    canonical_hash,
+    content_hash,
+    render_layers,
+    renderer_environment,
+)
 from ..schemas import AudioClip, ProjectAsset
-from ..services.audio import MuxResult, build_subtitles, mux_audio_tracks
+from ..services.audio import (
+    AudioServiceError,
+    MuxResult,
+    _probe_duration,
+    build_subtitles,
+    mux_audio_tracks,
+    probe_audio_file,
+)
 
 if TYPE_CHECKING:
     from .manager import RenderManager
@@ -29,6 +45,24 @@ AUDIO_INPUTS_DIR = "audio_inputs"
 class AudioFinalizationError(RuntimeError):
     """Audio tracks were requested but could not be materialized or muxed; the message is shown to the user."""
 
+    def __init__(self, message: str, clip: AudioClip | None = None) -> None:
+        super().__init__(message)
+        self.clip = clip
+
+
+def _unreadable_clip(materialized: list[tuple[AudioClip, Path]]) -> AudioClip | None:
+    """The first clip whose file FFmpeg cannot decode on its own."""
+    checked: set[Path] = set()
+    for clip, path in materialized:
+        if path in checked:
+            continue
+        checked.add(path)
+        try:
+            probe_audio_file(path)
+        except AudioServiceError:
+            return clip
+    return None
+
 
 @dataclass
 class FinalizedMedia:
@@ -39,9 +73,11 @@ class FinalizedMedia:
     verification: VideoVerification | None = None
     asset_hashes: dict[str, str] = field(default_factory=dict)
     mux: MuxResult | None = None
+    reused: dict[str, Any] = field(default_factory=dict)
+    layers: RenderLayers | None = None
 
     def extra_metadata(self) -> dict[str, Any] | None:
-        metadata: dict[str, Any] = {}
+        metadata: dict[str, Any] = dict(self.reused)
         if self.has_audio:
             metadata["hasAudio"] = True
         if self.subtitles:
@@ -57,8 +93,39 @@ def audio_clips_from_metadata(metadata: dict[str, Any]) -> list[AudioClip]:
     return [clip for clip in (AudioClip.model_validate(item) for item in raw) if not clip.muted]
 
 
+def cut_clips(materialized: list[tuple[AudioClip, Path]], start: float, end: float) -> list[tuple[AudioClip, Path]]:
+    """The sound of a part of the scene: what is heard between ``start`` and ``end``, moved to begin at zero."""
+    seconds: dict[Path, float] = {}
+    kept = []
+    for clip, path in materialized:
+        length = clip.duration
+        if length is None:
+            if path not in seconds:
+                seconds[path] = _probe_duration(path, 30.0, label="audio")
+            length = seconds[path] - clip.trim_start
+        first, last = max(start, clip.start), min(end, clip.start + length)
+        if last - first < .001:
+            continue
+        skipped = first - clip.start
+        kept.append((clip.model_copy(update={
+            "start": round(first - start, 6), "trim_start": round(clip.trim_start + skipped, 6),
+            "duration": round(last - first, 6), "fade_in": max(0.0, clip.fade_in - skipped),
+            "fade_out": max(0.0, clip.fade_out - (clip.start + length - last)),
+        }), path))
+    return kept
+
+
 def ffmpeg_available() -> bool:
     return shutil.which("ffmpeg", path=renderer_environment().get("PATH")) is not None
+
+
+def video_encoder() -> str:
+    """libx264, or NVENC when it was asked for and this computer's graphics card passed the encoding test."""
+    if os.environ.get("MANIM_STUDIO_VIDEO_ENCODER", "").strip().lower() != "nvenc":
+        return "libx264"
+    from ..engine import renderer_capabilities
+
+    return "h264_nvenc" if renderer_capabilities()["nvenc"] else "libx264"
 
 
 class RenderFinalizer:
@@ -99,7 +166,7 @@ class RenderFinalizer:
         for index, clip in enumerate(clips):
             asset = assets_by_id.get(clip.asset_id)
             if asset is None:
-                raise AudioFinalizationError(f"Audio asset '{clip.asset_id}' was not found in this project.")
+                raise AudioFinalizationError(f"Audio asset '{clip.asset_id}' was not found in this project.", clip)
             if asset.id not in cached_assets:
                 suffix = Path(asset.name).suffix or ".audio"
                 local_source = store.local_path(asset.location)
@@ -123,6 +190,13 @@ class RenderFinalizer:
             materialized.append((clip, target))
         return materialized, hashes
 
+    @staticmethod
+    def layers(identity: RenderIdentity, materialized: list[tuple[AudioClip, Path]]) -> RenderLayers:
+        """Separate digests of the picture, the sound and the complete MP4 of this job."""
+        digests = {path: content_hash(path) for _, path in materialized}
+        return render_layers(identity, [(clip.model_dump(mode="json", by_alias=True), digests[path])
+                                        for clip, path in materialized])
+
     def finalize(
         self,
         *,
@@ -144,19 +218,24 @@ class RenderFinalizer:
                 log.flush()
             muxed_path = job_dir / "output-muxed.mp4"
             try:
-                media.mux = mux_audio_tracks(output_path, materialized, muxed_path, timeout=timeout)
+                media.mux = mux_audio_tracks(output_path, materialized, muxed_path, timeout=timeout, encoder=video_encoder())
+            except AudioServiceError as error:
+                muxed_path.unlink(missing_ok=True)
+                raise AudioFinalizationError(str(error), _unreadable_clip(materialized)) from error
             except Exception:
                 muxed_path.unlink(missing_ok=True)
                 raise
             muxed_path.replace(output_path)
             media.has_audio = True
             if log is not None and media.mux.extended:
-                log.write(f"Held the final frame for {media.mux.held_seconds:.3f}s so the narration is not cut off.\n")
+                log.write(f"Held the final frame for {media.mux.held_seconds:.3f}s so the narration is not cut off "
+                          f"(encoded with {media.mux.encoder}).\n")
                 log.flush()
             media.verification = rendering_pkg.verify_video(output_path, verify_timeout)
         if any(clip.caption_text and clip.caption_text.strip() for clip in clips):
             for ext in SUBTITLE_FORMATS:
                 path = job_dir / f"subtitles.{ext}"
-                path.write_text(build_subtitles(clips, ext), encoding="utf-8")
+                captions = build_subtitles(clips, ext, source_seconds=media.mux.source_seconds if media.mux else None)
+                path.write_text(captions, encoding="utf-8")
                 media.subtitles[ext] = path
         return media

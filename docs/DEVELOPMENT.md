@@ -6,13 +6,15 @@ This guide covers local setup, Windows-without-LaTeX workflows, unified root com
 
 - **Node.js `22.22.2`** (see `.node-version`; minimum `>=22.12` for Vite 8)
 - **Python `3.12+`** (see `.python-version`; CI and containers run `3.12`) and **[uv](https://docs.astral.sh/uv/)** `>=0.11`
-- **FFmpeg** for video decoding/verification
-- **LaTeX + `dvisvgm` + Fontconfig** (optional locally — required only for native `MathTex`/`Tex` renders; see [Windows without local LaTeX](#windows-without-local-latex))
+- **FFmpeg** (with `ffprobe`) for videos and still frames
+- **LaTeX + `dvisvgm`** (optional locally: without them formulas use the built-in typesetter; see [Windows without local LaTeX](#windows-without-local-latex))
 - **Docker Engine + Compose v2** (optional — required for full PostgreSQL/Redis/Celery/Nginx stack verification)
 
 ## Quick Start
 
-1. Copy the environment template (safe defaults for local SQLite + in-process rendering):
+To use the app rather than change it, run `npm start` ([README](../README.md#quick-start)). For development with hot reload:
+
+1. Optional: copy the environment template (safe defaults for local SQLite + in-process rendering). `npm run dev:api` does not read `.env`; the README shows the command that does.
 
    ```bash
    cp -n .env.example .env
@@ -42,6 +44,7 @@ This guide covers local setup, Windows-without-LaTeX workflows, unified root com
 
 | Command | Purpose |
 | --- | --- |
+| `npm start` | Check the tools, install the locked packages, run the API and the editor together (`-- --port 5180 --api-port 8010` for other ports) |
 | `npm run dev` / `npm run dev:api` | Run Vite frontend / FastAPI backend with hot reload |
 | `npm run lint:web` / `npm run lint:api` / `npm run lint:all` | ESLint (web) and Ruff (backend, `deploy/windows`, `.github/scripts`) |
 | `npm run typecheck` | TypeScript strict check (`tsc -b`) |
@@ -50,20 +53,24 @@ This guide covers local setup, Windows-without-LaTeX workflows, unified root com
 | `npm run test:api:fast` | Fast TeX-free backend suite (22 unit, IR, presentation, hardening, deploy, and ops suites; runs cleanly on Windows without LaTeX) |
 | `npm run test:deploy` | Compose & Nginx security invariant tests (`services/api/tests/test_deploy_config.py`) |
 | `npm run build` / `npm run dompurify:check` | Build production web bundle and assert every shipped DOMPurify copy matches `package.json` |
-| `npm run compose:validate` | Validate `docker-compose.yml`, `dev`, and `observability` overlays with Compose |
+| `npm run compose:validate` | Validate `docker-compose.yml` alone and with each of its four overlays (needs Docker with Compose v2) |
 | `npm run catalog:release` / `npm run docs:blocks` | Run catalog presentation release gate / regenerate `docs/BLOCKS.md` |
 | `npm run check` | Full local verification gate (`lint:all`, `typecheck`, `test:web`, `test:deploy`, `build`, `dompurify:check`) |
-| `npm run e2e:smoke` / `npm run e2e` | Playwright browser smoke or full E2E suite (auto-detects `services/api/.venv` Python) |
+| `npm run e2e:smoke` / `npm run e2e` | Playwright browser smoke or full E2E suite (needs `npx playwright install chromium` once; uses the Python of `services/api/.venv`, or the one in `MANIM_STUDIO_E2E_PYTHON`) |
 
 > **PowerShell note:** If Windows PowerShell execution policy blocks `npm.ps1`, invoke `npm.cmd` and `npx.cmd` instead.
 
+## Catalog Release Gate
+
+`npm run catalog:release` checks every block: its presentation, its capabilities and its documentation. Run it after each change to the catalog, the evaluator, `placement.py` or `bindings.py`.
+
 ## Windows Without Local LaTeX
 
-ManimCE's `MathTex`, `Tex`, `Matrix`, and numbered axes require `latex` and `dvisvgm`, and preview caching requires `fontconfig`. On a Windows machine without MiKTeX/TeX Live installed, you have three clean paths:
+ManimCE's `MathTex`, `Tex`, `Matrix`, and numbered axes require `latex` and `dvisvgm`. Without them Manim Studio draws formulas with its built-in typesetter, so the app and all bundled examples work; the letters look different from LaTeX. Tests that call ManimCE's LaTeX classes directly still fail. For those, and for LaTeX formulas in videos, there are three ways:
 
 1. **Fast local tests (no TeX required):** Run `npm run test:api:fast` and `npm run check` to verify API logic, compiler/IR, quotas, storage, frontend, and deploy invariants locally.
 2. **Google Colab Linux + TeX Live (recommended when Docker isn't installed):** Follow [`docs/COLAB_GUIDE.md`](COLAB_GUIDE.md) and the notebooks in [`notebooks/`](../notebooks/README.md):
-   - [`notebooks/01_colab_remote_renderer.ipynb`](../notebooks/01_colab_remote_renderer.ipynb) — connect your local Windows editor to an ephemeral Colab Linux + TeX Live remote renderer (`MANIM_STUDIO_RENDER_QUEUE=remote`).
+   - [`notebooks/01_colab_remote_renderer.ipynb`](../notebooks/01_colab_remote_renderer.ipynb) — (experimental) connect your local Windows editor to an ephemeral Colab Linux + TeX Live remote renderer (`MANIM_STUDIO_RENDER_QUEUE=remote`).
    - [`notebooks/02_mathtex_catalog_test_runner.ipynb`](../notebooks/02_mathtex_catalog_test_runner.ipynb) — run the full MathTex + 327-block catalog suite on Colab.
    - [`notebooks/03_gpu_rag_and_llm_benchmark.ipynb`](../notebooks/03_gpu_rag_and_llm_benchmark.ipynb) — run GPU-backed LLM/VLM and RAG benchmarks.
 3. **Docker Compose or Private Linux Renderer:** Run `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`, or connect an always-on Linux machine over Tailscale ([`docs/private-renderer.md`](private-renderer.md)).
@@ -81,6 +88,9 @@ ManimCE's `MathTex`, `Tex`, `Matrix`, and numbered axes require `latex` and `dvi
 ## Configuration & Database Migrations
 
 - All backend environment variables are typed and validated in `services/api/app/config.py` (`StudioSettings`) and documented in `.env.example`.
+- Render limits, the video encoder and the caches are explained in [ADR-009](adr/009-render-cache-and-manifests.md). `MANIM_STUDIO_VIDEO_ENCODER=nvenc` is used only when the graphics card passes an encoding test.
+- Compose passes the render limits to its services. `MANIM_STUDIO_VIDEO_ENCODER` stays local, because the containers have no graphics card.
+- `MANIM_STUDIO_DEV_RELOAD=true` makes render caches notice each compiler edit when something other than `uvicorn --reload` restarts the API.
 - Never commit `.env`, `.env.*`, `renderer.env`, `renderer.token`, or TLS keys (`.gitignore` excludes them).
 - To test Alembic migrations locally against PostgreSQL (mirrors CI `unit-fast`):
 

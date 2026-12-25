@@ -85,6 +85,12 @@ def test_parameter_schema_is_untouched():
             assert set(spec) <= allowed, f"{component['id']}.{name}: {sorted(set(spec) - allowed)}"
 
 
+def test_everyday_words_lead_to_blocks_that_exist():
+    assert set(presentation.SEARCH_WORDS) <= set(COMPONENT_BY_ID)
+    assert "sine wave" in COMPONENT_BY_ID["geometry.function_graph"]["presentation"]["searchWords"]
+    assert COMPONENT_BY_ID["geometry.circle"]["presentation"]["searchWords"] == []
+
+
 def test_overrides_for_unregistered_blocks_are_rejected():
     with pytest.raises(ValueError, match="unregistered blocks: geometry.no_such_block"):
         presentation.attach([copy.deepcopy(COMPONENT_BY_ID["geometry.circle"])], {"geometry.no_such_block": {}})

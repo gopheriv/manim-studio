@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import math
 import subprocess
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -289,6 +292,33 @@ class MathVerificationTests(unittest.TestCase):
         with patch("app.verification.math.subprocess.run", side_effect=subprocess.TimeoutExpired("worker", 6)):
             failed, = verify_symbolic_claims([claim("x+7", "7+x")])
         self.assertEqual(failed.status, "error")
+
+    def test_checks_of_one_scene_at_the_same_time_share_a_worker(self) -> None:
+        """Opening a scene validates, evaluates and compiles it at once, and there are only two workers."""
+        answers = verify_symbolic_claims([claim("x+91", "91+x")])
+        output = json.dumps([answer.model_dump(mode="json", by_alias=True) for answer in answers]).encode()
+        started = threading.Event()
+        release = threading.Event()
+
+        def worker(*_args, **_options):
+            started.set()
+            release.wait(10)
+            return subprocess.CompletedProcess([], 0, stdout=output)
+
+        with patch("app.verification.math.subprocess.run", side_effect=worker) as run, ThreadPoolExecutor(6) as pool:
+            waiting = [pool.submit(verify_symbolic_claims, [claim("x+92", "92+x")]) for _ in range(6)]
+            self.assertTrue(started.wait(10))
+            release.set()
+            self.assertEqual([item.status for job in waiting for item in job.result(20)], ["verified"] * 6)
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_check_that_found_no_free_worker_does_not_blame_the_claim(self) -> None:
+        slots = threading.BoundedSemaphore(1)
+        slots.acquire()
+        with patch("app.verification.math._WORKER_SLOTS", slots), patch("app.verification.math._SLOT_SECONDS", 0.01):
+            answer, = verify_symbolic_claims([claim("x+93", "93+x")])
+        self.assertEqual(answer.status, "error")
+        self.assertIn("still running", answer.message)
 
     def test_connected_function_controls_proof_ir_and_patch_acceptance(self) -> None:
         base = derivative_scene()

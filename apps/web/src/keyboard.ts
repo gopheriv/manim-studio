@@ -1,4 +1,4 @@
-export type EditorShortcut = 'save' | 'compile' | 'undo' | 'redo' | 'copy' | 'paste' | 'duplicate';
+export type EditorShortcut = 'save' | 'compile' | 'undo' | 'redo' | 'copy' | 'paste' | 'duplicate' | 'select-all';
 
 export function getEditorShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'target'>): EditorShortcut | null {
   const command = event.ctrlKey || event.metaKey;
@@ -15,10 +15,30 @@ export function getEditorShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' |
   if (key === 'c') return 'copy';
   if (key === 'v') return 'paste';
   if (key === 'd') return 'duplicate';
+  if (key === 'a' && !event.shiftKey) return 'select-all';
   return null;
 }
 
-export type TransportShortcut = 'toggle' | 'step-back' | 'step-forward' | 'step-back-10' | 'step-forward-10' | 'loop-in' | 'loop-out' | 'marker';
+export type TransportShortcut = 'toggle' | 'start' | 'end' | 'step-back' | 'step-forward' | 'step-back-10' | 'step-forward-10' | 'loop-in' | 'loop-out' | 'marker';
+
+export type WorkspaceShortcut = 'stage' | 'split' | 'graph' | 'search' | 'delete' | 'escape' | 'quick-add' | 'tidy' | 'mute' | 'solo';
+const SHIFTED: Partial<Record<string, WorkspaceShortcut>> = { a: 'quick-add', t: 'tidy', m: 'mute', s: 'solo' };
+
+/** Unmodified keys that change the layout or act on the selection. The graph handles Delete itself. */
+export function getWorkspaceShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'>): WorkspaceShortcut | null {
+  const target = event.target as (EventTarget & { closest?: (selector: string) => unknown }) | null;
+  if (target?.closest?.('input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable="true"], [role="menu"], [role="listbox"]')) return null;
+  if (event.altKey) return null;
+  if (event.ctrlKey || event.metaKey) return event.key.toLowerCase() === 'k' && !event.shiftKey ? 'quick-add' : null;
+  if (event.key === '/') return 'search';
+  if (event.key === 'Escape') return 'escape';
+  if (event.shiftKey) return SHIFTED[event.key.toLowerCase()] ?? null;
+  if (event.key === '1') return 'stage';
+  if (event.key === '2') return 'split';
+  if (event.key === '3') return 'graph';
+  if (event.key === 'Delete' && !target?.closest?.('.react-flow')) return 'delete';
+  return null;
+}
 
 const EDITABLE_OR_RANGE = 'input, textarea, select, [contenteditable="true"], [role="separator"], [role="slider"], [role="listbox"], [role="menu"]';
 const SPACE_RESERVED = `${EDITABLE_OR_RANGE}, button, a[href], [role="button"], video, audio, .react-flow`;
@@ -40,6 +60,8 @@ export function getTransportShortcut(
   if (target?.closest?.(EDITABLE_OR_RANGE)) return null;
   if (event.key === 'ArrowLeft') return event.shiftKey ? 'step-back-10' : 'step-back';
   if (event.key === 'ArrowRight') return event.shiftKey ? 'step-forward-10' : 'step-forward';
+  if (event.key === 'Home') return 'start';
+  if (event.key === 'End') return 'end';
   const key = event.key.toLowerCase();
   if (key === 'i') return 'loop-in';
   if (key === 'o') return 'loop-out';

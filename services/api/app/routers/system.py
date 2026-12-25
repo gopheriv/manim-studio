@@ -100,17 +100,17 @@ async def health() -> dict[str, object]:
 
 
 @router.get("/api/renderer")
-def renderer() -> dict[str, object]:
+def renderer(refresh: bool = False) -> dict[str, object]:
     """Whether this editor can render now, and why not. In remote mode this checks the private renderer (cached a few
     seconds); the editor shows the reason and keeps editing, saving and Fast geometry available."""
     if renderer_role():
         raise HTTPException(status_code=404, detail="Not found")
-    status = dict(renderer_status())
+    status = dict(renderer_status(refresh=refresh))
     if status["mode"] == "local":
         status["manimCE"] = _manim_version()
         status["available"] = status["online"] = status["manimCE"] is not None
         status["detail"] = None if status["available"] else "ManimCE is not installed in the API environment."
-        status["latex"] = _system_tools()[1]
+        status["latex"] = renderer_capabilities()["tex"]
     return status
 
 
@@ -125,6 +125,7 @@ def update_renderer_config(request: RendererConfigUpdateRequest) -> dict[str, ob
         saved = save_runtime_override(
             queue_mode=request.queue_mode,
             default_backend=request.default_backend,
+            default_formulas=request.default_formulas,
             url=request.url,
             name=request.name,
             token=request.token,
@@ -174,7 +175,7 @@ def renderer_identity() -> dict[str, object]:
         "manimCE": _manim_version(),
         "sandbox": "container" if sandboxed else "process",
         "release": settings.release,
-        "latex": _system_tools()[1],
+        "latex": renderer_capabilities()["tex"],
         "backends": renderer_capabilities(),
     }
 

@@ -1,39 +1,24 @@
 import { expect, test, type Page } from '@playwright/test';
-import { connect, edges, node, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
+import { addBlock, choose, connect, edges, fitGraph, menuButton, node, openExample, previewTimelineEnd, renderAndReadFrame } from './catalog-helpers';
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
 async function loadExample(page: Page, name: string) {
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: name });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, name);
 }
 
-async function addBlock(page: Page, category: string, searchText: string, name: RegExp, subcategory?: string, dropAt?: [number, number]) {
-  await page.getByRole('tablist', { name: 'Component categories' }).getByRole('tab', { name: category, exact: true }).click();
-  if (subcategory) await page.getByRole('tablist', { name: 'Component subcategories' }).getByRole('tab', { name: subcategory, exact: true }).click();
-  await page.getByPlaceholder('Find a block or lesson…').fill(searchText);
-  const block = page.getByRole('button', { name });
-  if (!dropAt) {
-    await block.click();
-  } else {
-    const pane = page.locator('.react-flow__pane');
-    const bounds = await pane.boundingBox();
-    if (!bounds) throw new Error('The graph canvas must be visible before dropping a block');
-    await block.dragTo(pane, { targetPosition: { x: bounds.width * dropAt[0], y: bounds.height * dropAt[1] } });
-  }
-}
-
-async function fitGraph(page: Page) {
-  await page.locator('.react-flow__controls-fitview').click();
-  await page.locator('.react-flow__controls-zoomout').click();
+/** Leaves room around the blocks, so a wire can be dragged between any two of them. */
+async function fitWithRoom(page: Page) {
+  await fitGraph(page);
+  await page.getByRole('button', { name: 'Zoom out' }).click();
 }
 
 const out = (page: Page, name: string) => node(page, name).locator('.react-flow__handle.source').first();
 const input = (page: Page, name: string, handle = 'object') => node(page, name).locator(`.react-flow__handle.target[data-handleid="${handle}"]`);
 
 async function saveAndReload(page: Page) {
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
 }
@@ -49,10 +34,10 @@ function redPixels(frame: Buffer) {
 test('draws and styles a dashed path authored in the browser', async ({ page }, testInfo) => {
   await page.goto('/');
   await loadExample(page, 'Geometry · Circle transformation');
-  await addBlock(page, 'Geometry', 'dashed line', /^Dashed Line Draw a line/, 'Paths & Constructions');
-  await addBlock(page, 'Layout & Styling', 'set color', /^Set Color Set the color/, 'Arrange and Style');
-  await addBlock(page, 'Animation', 'fade in', /^Fade In Fade an object/);
-  await fitGraph(page);
+  await addBlock(page, 'dashed line', 'Dashed Line', { in: ['Geometry', 'Paths & Constructions'] });
+  await addBlock(page, 'set color', 'Set Color', { in: ['Layout & Styling', 'Arrange and Style'] });
+  await addBlock(page, 'fade in', 'Fade In', { in: ['Animation'] });
+  await fitWithRoom(page);
   const count = await edges(page).count();
   await connect(page, out(page, 'Create'), input(page, 'Set Color'));
   await expect(edges(page)).toHaveCount(count);
@@ -75,11 +60,11 @@ test('draws and styles a dashed path authored in the browser', async ({ page }, 
 test('checks equation and axes capabilities when authoring text and calculus blocks', async ({ page }, testInfo) => {
   await page.goto('/');
   await loadExample(page, 'Algebra · Shift a parabola');
-  await addBlock(page, 'Plotting & Calculus', 'riemann rectangles', /^Riemann Rectangles Approximate a signed integral/, 'Calculus', [0.06, 0.52]);
+  await addBlock(page, 'riemann rectangles', 'Riemann Rectangles', { in: ['Plotting & Calculus', 'Calculus'], dropAt: [0.06, 0.52] });
   await expect(node(page, 'Riemann Rectangles')).toBeVisible();
-  await addBlock(page, 'Animation', 'fade in', /^Fade In Fade an object/, undefined, [0.06, 0.78]);
+  await addBlock(page, 'fade in', 'Fade In', { in: ['Animation'], dropAt: [0.06, 0.78] });
   await expect(node(page, 'Fade In')).toBeVisible();
-  await fitGraph(page);
+  await fitWithRoom(page);
   let count = await edges(page).count();
   await connect(page, out(page, 'Function Graph'), input(page, 'Riemann Rectangles', 'axes'));
   await expect(edges(page)).toHaveCount(count);
@@ -98,8 +83,8 @@ test('checks equation and axes capabilities when authoring text and calculus blo
   expect(redPixels(frame)).toBeGreaterThan(100);
 
   await loadExample(page, 'Algebra · Highlight a product term');
-  await addBlock(page, 'Text', 'box a term', /^Box a Term Draw an outline/, undefined, [0.61, 0.19]);
-  await fitGraph(page);
+  await addBlock(page, 'box a term', 'Box a Term', { in: ['Text'], dropAt: [0.61, 0.19] });
+  await fitWithRoom(page);
   count = await edges(page).count();
   await connect(page, out(page, 'Highlight Formula Term'), input(page, 'Box a Term', 'equation'));
   await expect(edges(page)).toHaveCount(count);

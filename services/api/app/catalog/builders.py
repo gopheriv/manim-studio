@@ -66,4 +66,4 @@ SCENE_OUTPUT = [_port("scene", "Scene", "scene")]
 SCENE_INPUT = [_port("scene", "Scene", "scene", required=True)]
 COORDINATE_SYSTEM_INPUT = [_port("axes", "Coordinate System", "mobject", required=True,
                                  requires_capabilities=["coordinate_system"])]
-TRACKER_INPUT = [_port("tracker", "Scalar Tracker", "tracker", required=True)]
+TRACKER_INPUT = [_port("tracker", "Number Tracker", "tracker", required=True)]

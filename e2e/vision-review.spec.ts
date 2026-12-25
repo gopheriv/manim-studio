@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { menuButton } from './catalog-helpers';
 
 test('reviews verified export frames on demand and saves the advisory findings', async ({ page, request }, testInfo) => {
   test.skip(process.env.MANIM_STUDIO_E2E_VISION !== '1', 'Run with the local vision provider fixture.');
@@ -6,7 +7,7 @@ test('reviews verified export frames on demand and saves the advisory findings',
   const requestCount = async () => (await (await request.get(fixture)).json()).requests;
   const previousCount = await requestCount();
   await page.goto('/');
-  await expect(page.getByLabel('Load example')).toBeEnabled();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
   await page.getByRole('button', { name: 'Render scene' }).click();
   await expect(page.getByRole('link', { name: 'Download MP4' })).toBeVisible({ timeout: 160_000 });
   const manifestUrl = await page.getByRole('link', { name: 'Manifest' }).getAttribute('href');

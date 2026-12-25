@@ -5,7 +5,10 @@ import json
 import math
 from pathlib import Path
 
+from catalog_fixture_utils import object_fixture
+
 from app.ir import migrate_editor_scene
+from app.registry import COMPONENTS
 from app.scene_evaluator import evaluate_scene
 from app.schemas import GraphRequest
 
@@ -19,6 +22,36 @@ def _load_example(path: Path) -> GraphRequest:
         "timeline": raw["timeline"],
         "scene": raw["scene"],
     })
+
+
+def test_every_block_can_be_evaluated_without_losing_the_scene() -> None:
+    """A block that Fast geometry cannot draw is reported by a warning; it never stops the picture of the other blocks."""
+    evaluated = 0
+    for component in COMPONENTS:
+        if component["executionBehavior"] != "object":
+            continue
+        try:
+            fixture = object_fixture(component)
+        except (KeyError, StopIteration, ValueError):
+            continue  # Values and trackers have no picture of their own.
+        ir = migrate_editor_scene(*fixture).ir
+        if ir is None:
+            continue
+        for time in (0.0, 0.4, 1.0):
+            state = evaluate_scene(ir, time)
+            assert state.objects or state.warnings, component["id"]
+        evaluated += 1
+    assert evaluated > 100
+
+
+def test_the_area_under_a_curve_follows_its_tracker() -> None:
+    component = next(item for item in COMPONENTS if item["kind"] == "binding_area_under_curve")
+    ir = migrate_editor_scene(*object_fixture(component)).ir
+    assert ir is not None
+    state = evaluate_scene(ir, 0.5)
+    area = next(item for item in state.objects if item.node_id == "result")
+    assert not state.warnings
+    assert area.visible and area.closed and len(area.paths[0]) == 67
 
 
 def test_bundled_examples_fast_geometry_coverage_benchmark() -> None:
@@ -66,9 +99,9 @@ def test_bundled_examples_fast_geometry_coverage_benchmark() -> None:
         f"Expected >= 15/20 fully supported examples; got {len(fully_supported)}/20: "
         f"partial={partial_supported}, unsupported={unsupported}"
     )
-    # The single 3D ThreeDScene example remains legitimately unsupported in the 2D Cairo evaluator.
-    assert unsupported == ["three_d_orbit_a_vector.json"]
-    assert len(fully_supported) == 19
+    # The 3D example is shown as a wire model through the camera of the scene.
+    assert unsupported == []
+    assert len(fully_supported) == 20
     assert len(partial_supported) == 0
 
 

@@ -33,4 +33,5 @@ renderer-evidence/
 # Local tooling and generated caches
 .claude/launch.json
 services/api/media/
+/media/
 services/api/.venv/

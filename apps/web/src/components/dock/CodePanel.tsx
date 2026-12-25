@@ -1,9 +1,10 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { AlertCircle, Code2, LoaderCircle, Sparkles } from 'lucide-react';
+import { lazyPanel } from '../../lazyPanel';
 import type { MathFinding, ValidationIssue } from '../../types';
 import MathReport from '../code/MathReport';
 
-export const MonacoCodeEditor = lazy(() => import('../code/MonacoCodeEditor'));
+const PythonSource = lazyPanel(() => import('../code/PythonSource'));
 
 export function EditorIssues({
   issues,
@@ -95,8 +96,8 @@ export function CodePanel({
       {report}
       {repairButton}
       <div className="code-editor-shell">
-        <Suspense fallback={<div className="monaco-loading">Loading Python editor…</div>}>
-          <MonacoCodeEditor code={code} sourceLine={sourceLine} />
+        <Suspense fallback={<div className="python-loading" role="status">Loading Python source…</div>}>
+          <PythonSource code={code} sourceLine={sourceLine} />
         </Suspense>
       </div>
     </div>

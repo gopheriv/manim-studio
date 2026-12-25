@@ -4,10 +4,28 @@ export type RenderStage = 'queued' | 'preparing' | 'running' | 'encoding' | 'ver
 
 export type RenderBackend = 'cairo' | 'opengl';
 
+/** `auto` draws 3D scenes on a graphics card that was tested, and everything else with Cairo. */
+export type BackendChoice = RenderBackend | 'auto';
+
+/** Seconds of the timeline. */
+export type TimeRange = { start: number; end: number };
+
+/** Who typesets formulas: a LaTeX installation, or the studio's own typesetter. */
+export type FormulaEngine = 'latex' | 'builtin';
+
 export type RendererCapabilities = {
   cairo: boolean;
+  /** The graphics card drew a test image. */
   opengl: boolean;
+  openglDetail?: string | null;
+  glRenderer?: string | null;
+  glVersion?: string | null;
+  verifiedBackends?: RenderBackend[];
+  /** The ways this renderer can set formulas. */
+  formulas?: FormulaEngine[];
   nvenc: boolean;
+  tex?: boolean;
+  ffmpeg?: boolean;
   gpuName?: string | null;
   colabCli?: boolean;
 };
@@ -33,10 +51,23 @@ export type RendererStatus = {
   compatible?: boolean | null;
   latex?: boolean | null;
   backends?: RendererCapabilities | null;
-  defaultBackend?: RenderBackend;
+  defaultBackend?: BackendChoice;
+  defaultFormulas?: FormulaEngine;
   configurable?: boolean;
   colabCliAvailable?: boolean;
   remoteConfig?: RemoteRendererConfigSummary | null;
+};
+
+export type RenderProgress = {
+  percent: number | null;
+  completedAnimations: number;
+  /** Null when the number depends on values that are only known while rendering. */
+  totalAnimations: number | null;
+  currentLabel?: string | null;
+  currentNodeId?: string | null;
+  etaSeconds?: number | null;
+  framesPerSecond?: number | null;
+  cacheReusedAnimations?: number;
 };
 
 export type RenderJob = {
@@ -59,6 +90,20 @@ export type RenderJob = {
   diagnostics?: ValidationIssue[];
   hasAudio?: boolean;
   subtitlesUrl?: string | null;
+  progress?: RenderProgress | null;
+  /** What was not drawn again: the whole video, or its picture under a new sound or caption track. */
+  reused?: 'composition' | 'visual' | null;
+  rendererBackend?: RenderBackend | null;
+  formulas?: FormulaEngine | null;
+  /** The seconds of the scene this video shows, when it does not show all of it. */
+  renderRange?: TimeRange | null;
+  /** The longest that Manim may draw before the render is stopped. */
+  limitSeconds?: number | null;
+  /** The computer that renders it, when it is not this one. */
+  rendererName?: string | null;
+  /** Only for the preview of an AI proposal, which has a fixed time. */
+  budgetSeconds?: number | null;
+  budgetDeadline?: string | null;
 };
 
 export type VisualFinding = {

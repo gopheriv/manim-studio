@@ -22,6 +22,7 @@ from app.models import ProposalRunRecord
 from app.pipeline.lesson import bind_claim
 from app.pipeline.msir import MathStoryboard, MSIRClaim, beat_prompt
 from app.pipeline.orchestrator import Pipeline, PipelineRequest, PipelineTools
+from app.rendering.recovery_wakeup import FALLBACK_SECONDS
 from app.schemas import GeneratedGraphAddition, GraphGenerationResponse, GraphNode, GraphRequest, TimelineEvent
 from app.visual.contract import FrameSample, VisualFinding
 from app.visual.vision_review import VisionFinding
@@ -637,7 +638,8 @@ with _pipeline_lease(run_id) as owned:
         finally:
             child.terminate()
             child.wait(timeout=10)
-    failed = _wait_for(client, run_id, lambda run: run["status"] == "failed", seconds=5)
+    # A process that died cannot wake the recovery scan, so the periodic one finds its work.
+    failed = _wait_for(client, run_id, lambda run: run["status"] == "failed", seconds=FALLBACK_SECONDS + 5)
     assert failed["failureStatus"] == 503 and failed["proposal"] is None
     assert "API stopped" in failed["pipeline"]["error"]
     deadline = time.monotonic() + 5

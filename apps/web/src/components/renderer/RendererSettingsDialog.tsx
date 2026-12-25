@@ -1,11 +1,13 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Check, Cloud, Copy, Cpu, LoaderCircle, RefreshCw, Server, Sparkles, X } from 'lucide-react';
+import { Check, Cloud, Copy, Cpu, LoaderCircle, RefreshCw, Server, Sigma, Sparkles, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
 import { useModalFocus } from '../../modalFocus';
+import { backendName } from '../../renderRecovery';
 import type {
+  BackendChoice,
+  FormulaEngine,
   HealthStatus,
-  RenderBackend,
   RendererConnectionTestResponse,
   RendererStatus,
 } from '../../types';
@@ -15,9 +17,10 @@ export type RendererSettingsDialogProps = {
   open: boolean;
   renderer: RendererStatus | undefined;
   health: HealthStatus | undefined;
-  selectedBackend: RenderBackend;
+  selectedBackend: BackendChoice;
+  selectedFormulas: FormulaEngine;
   onClose: () => void;
-  onSaved: (updated: RendererStatus | null, backend: RenderBackend) => void;
+  onSaved: (updated: RendererStatus | null, backend: BackendChoice, formulas: FormulaEngine) => void;
 };
 
 export default function RendererSettingsDialog({
@@ -25,31 +28,36 @@ export default function RendererSettingsDialog({
   renderer,
   health,
   selectedBackend,
+  selectedFormulas,
   onClose,
   onSaved,
 }: RendererSettingsDialogProps) {
   if (!open) return null;
   return (
     <RendererSettingsDialogContent
+      key={renderer ? 'ready' : 'waiting'} // The saved choices arrive with the first answer.
       renderer={renderer}
       health={health}
       selectedBackend={selectedBackend}
+      selectedFormulas={selectedFormulas}
       onClose={onClose}
       onSaved={onSaved}
     />
   );
 }
 
-const COLAB_COMMANDS = `# 1. Start a GPU runtime on Google Colab
-colab new --gpu T4
+// The same commands as in docs/COLAB_GUIDE.md and the notebook; a test compares them.
+const COLAB_COMMANDS = `# 1. Start a Colab session with a graphics card
+colab new -s m2m-render --gpu T4
 
-# 2. Forward Colab port 8000 to local port 18000
-colab ssh --proxy-mode -- -N -L 18000:127.0.0.1:8000`;
+# 2. When the notebook runs there, forward its port 8000 to port 18000 here
+ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 -o "ProxyCommand=colab ssh --proxy-mode -s m2m-render" root@colab`;
 
 function RendererSettingsDialogContent({
   renderer,
   health,
   selectedBackend,
+  selectedFormulas,
   onClose,
   onSaved,
 }: Omit<RendererSettingsDialogProps, 'open'>) {
@@ -58,13 +66,15 @@ function RendererSettingsDialogContent({
 
   const configurable = Boolean(renderer?.configurable);
   const [queueMode, setQueueMode] = useState<'local' | 'remote'>(renderer?.mode ?? 'local');
-  const [backend, setBackend] = useState<RenderBackend>(selectedBackend);
+  const [backend, setBackend] = useState<BackendChoice>(selectedBackend);
+  const [formulas, setFormulas] = useState<FormulaEngine>(selectedFormulas);
   const [url, setUrl] = useState(renderer?.remoteConfig?.url ?? 'http://127.0.0.1:18000');
   const [name, setName] = useState(renderer?.remoteConfig?.name ?? 'Colab GPU Renderer');
   const [token, setToken] = useState('');
   const [tokenFile, setTokenFile] = useState(renderer?.remoteConfig?.tokenFile ?? '');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [testResult, setTestResult] = useState<RendererConnectionTestResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -75,6 +85,18 @@ function RendererSettingsDialogContent({
   const manimVersion = renderer?.manimCE ?? health?.manimCE ?? null;
   const latexReady = renderer?.latex ?? health?.latex ?? false;
   const ffmpegReady = health?.ffmpeg ?? false;
+
+  const handleCheck = async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      queryClient.setQueryData(queryKeys.renderer, await api.testRenderer());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not check the renderer.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const handleTest = async () => {
     setTesting(true);
@@ -100,7 +122,7 @@ function RendererSettingsDialogContent({
     setError(null);
 
     if (!configurable) {
-      onSaved(null, backend);
+      onSaved(null, backend, formulas);
       onClose();
       return;
     }
@@ -110,6 +132,8 @@ function RendererSettingsDialogContent({
       const updated = await api.updateRendererConfig({
         queueMode,
         defaultBackend: backend,
+        // Only a different choice is stored: the default follows whether the renderer has LaTeX.
+        ...(formulas === renderer?.defaultFormulas ? {} : { defaultFormulas: formulas }),
         url: queueMode === 'remote' ? url.trim() : (url.trim() || null),
         name: name.trim() || null,
         token: token.trim() || null,
@@ -117,7 +141,7 @@ function RendererSettingsDialogContent({
       });
       queryClient.setQueryData(queryKeys.renderer, updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.health });
-      onSaved(updated, backend);
+      onSaved(updated, backend, formulas);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update renderer settings.');
@@ -172,7 +196,8 @@ function RendererSettingsDialogContent({
           or connect a private / Google Colab GPU renderer over a loopback or Tailscale tunnel.
         </p>
 
-        <div className="renderer-cap-grid" aria-label="Detected engine capabilities">
+        {!renderer && <p role="status">Checking what this renderer can do…</p>}
+        {renderer && <div className="renderer-cap-grid" aria-label="Detected engine capabilities">
           <span className={`cap-badge ${manimVersion ? 'ok' : 'warn'}`}>
             ManimCE {manimVersion ?? 'missing'}
           </span>
@@ -183,23 +208,31 @@ function RendererSettingsDialogContent({
             LaTeX {latexReady ? 'ready' : 'not detected'}
           </span>
           <span className={`cap-badge ${capabilities?.opengl ? 'ok' : 'muted'}`}>
-            OpenGL {capabilities?.opengl ? 'available' : 'unavailable'}
+            OpenGL {capabilities?.opengl ? 'tested' : 'unavailable'}
           </span>
           <span className={`cap-badge ${capabilities?.nvenc || capabilities?.gpuName ? 'ok' : 'muted'}`}>
             {capabilities?.gpuName
               ? `GPU: ${capabilities.gpuName}`
               : capabilities?.nvenc
-                ? 'NVENC ready'
+                ? 'NVENC tested'
                 : 'CPU encoder'}
           </span>
           <span className={`cap-badge ${renderer?.colabCliAvailable ? 'ok' : 'muted'}`}>
             Colab CLI {renderer?.colabCliAvailable ? 'ready' : 'not installed'}
           </span>
-        </div>
+          <button type="button" className="link" disabled={checking} onClick={() => void handleCheck()}>{checking ? 'Checking…' : 'Check again'}</button>
+        </div>}
 
         <div className="account-section">
           <h3><Sparkles size={13} /> Rendering Backend</h3>
-          <div className="renderer-choice-row" role="radiogroup" aria-label="Rendering backend">
+          <div className="renderer-choice-row three" role="radiogroup" aria-label="Rendering backend">
+            <label className={`renderer-choice ${backend === 'auto' ? 'selected' : ''}`}>
+              <input type="radio" name="rendererBackend" value="auto" checked={backend === 'auto'} onChange={() => setBackend('auto')} />
+              <div>
+                <strong>{backendName('auto')}</strong>
+                <small>The graphics card for 3D scenes, Cairo for everything else.</small>
+              </div>
+            </label>
             <label className={`renderer-choice ${backend === 'cairo' ? 'selected' : ''}`}>
               <input
                 type="radio"
@@ -227,11 +260,25 @@ function RendererSettingsDialogContent({
               </div>
             </label>
           </div>
-          {backend === 'opengl' && queueMode === 'local' && capabilities && !capabilities.opengl && (
+          {backend !== 'cairo' && queueMode === 'local' && capabilities && !capabilities.opengl && (
             <p className="account-notice account-notice-error">
-              ModernGL / OpenGL was not detected on this local host. Install moderngl or switch to a GPU remote renderer.
+              The graphics card cannot be used here: {capabilities.openglDetail ?? 'no working OpenGL was found.'}
+              {backend === 'auto' ? ' Every scene will use Cairo.' : ' Use Cairo or a renderer with a graphics card.'}
             </p>
           )}
+        </div>
+
+        <div className="account-section">
+          <h3><Sigma size={13} /> Formulas</h3>
+          <div className="renderer-choice-row" role="radiogroup" aria-label="Formulas">
+            {([['latex', 'LaTeX', 'The usual Manim formulas. Needs LaTeX on the computer that renders.'],
+              ['builtin', 'Built-in', 'Needs no LaTeX. Formulas use a math font of this computer and look slightly different.']] as const).map(([value, name, text]) => (
+              <label key={value} className={`renderer-choice ${formulas === value ? 'selected' : ''}`}>
+                <input type="radio" name="formulas" value={value} checked={formulas === value} onChange={() => setFormulas(value)} />
+                <div><strong>{name}</strong><small>{text}</small></div>
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="account-section">
@@ -267,7 +314,7 @@ function RendererSettingsDialogContent({
               />
               <div>
                 <strong><Cloud size={12} /> Remote / Colab GPU</strong>
-                <small>Offload renders to Colab or a private Tailscale GPU host.</small>
+                <small>Render on a private Tailscale host, or on Colab (experimental).</small>
               </div>
             </label>
           </div>
@@ -347,7 +394,7 @@ function RendererSettingsDialogContent({
 
           {configurable && (
             <details className="colab-helper">
-              <summary>Quick-connect Google Colab GPU notebook</summary>
+              <summary>Connect a Google Colab GPU notebook (experimental)</summary>
               <p>
                 Run <code>notebooks/01_colab_remote_renderer.ipynb</code> on a Colab T4/L4/A100 runtime,
                 tunnel port <code>8000</code> locally, then paste the URL and token above.
@@ -367,7 +414,7 @@ function RendererSettingsDialogContent({
           <button type="button" className="button button-quiet compact" disabled={saving} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="button button-save compact" disabled={saving}>
+          <button type="submit" className="button button-save compact" disabled={saving || !renderer}>
             {saving ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}
             {saving ? 'Applying…' : configurable ? 'Save & Switch' : 'Apply Backend'}
           </button>

@@ -27,6 +27,22 @@ export function isValidSceneConfig(value: unknown): value is Partial<SceneConfig
   return true;
 }
 
+const isMissing = (value: unknown) => value === undefined || value === null;
+
+function isValidPlacement(value: unknown): boolean {
+  return isRecord(value)
+    && (isMissing(value.position) || (Array.isArray(value.position) && value.position.length === 2 && value.position.every(isFiniteNumber)))
+    && (isMissing(value.rotation) || isFiniteNumber(value.rotation))
+    && (isMissing(value.scale) || (isFiniteNumber(value.scale) && value.scale > 0))
+    && (isMissing(value.pivot) || typeof value.pivot === 'string');
+}
+
+function isValidBinding(value: unknown): boolean {
+  return isRecord(value) && typeof value.expression === 'string' && isRecord(value.sources)
+    && Object.values(value.sources).every((source) => isRecord(source) && typeof source.nodeId === 'string' && (isMissing(source.property) || typeof source.property === 'string'))
+    && (isMissing(value.colors) || (Array.isArray(value.colors) && value.colors.length === 2 && value.colors.every((color) => typeof color === 'string')));
+}
+
 export function isValidProjectGraph(value: unknown): value is ProjectGraph {
   if (!isRecord(value) || !Array.isArray(value.nodes)) return false;
   if (value.schemaVersion !== undefined && value.schemaVersion !== '1.0.0') return false;
@@ -35,6 +51,9 @@ export function isValidProjectGraph(value: unknown): value is ProjectGraph {
     && typeof node.id === 'string'
     && typeof node.componentId === 'string'
     && (node.parameters === undefined || isRecord(node.parameters))
+    && (node.bypass === undefined || node.bypass === null || node.bypass === 'mute' || node.bypass === 'solo')
+    && (node.placement === undefined || node.placement === null || isValidPlacement(node.placement))
+    && (node.bindings === undefined || node.bindings === null || (isRecord(node.bindings) && Object.values(node.bindings).every(isValidBinding)))
     && (node.position === undefined || (isRecord(node.position) && isFiniteNumber(node.position.x) && isFiniteNumber(node.position.y)))
   ));
   if (!nodesValid) return false;
@@ -61,6 +80,20 @@ export function isValidTimelineEvent(value: unknown): value is TimelineEvent {
   );
 }
 
+function isValidChapter(value: unknown): boolean {
+  return isRecord(value) && typeof value.id === 'string' && value.id.length > 0
+    && typeof value.name === 'string' && value.name.trim().length > 0 && value.name.length <= 120
+    && typeof value.color === 'string' && /^#[0-9a-f]{6}$/i.test(value.color)
+    && Array.isArray(value.nodeIds) && value.nodeIds.every((id) => typeof id === 'string')
+    && (isMissing(value.macro) || isValidMacro(value.macro));
+}
+
+function isValidMacro(value: unknown): boolean {
+  const every = (list: unknown, key: string) => Array.isArray(list)
+    && list.every((item) => isRecord(item) && [item.nodeId, item[key], item.label].every((text) => typeof text === 'string' && text.length > 0));
+  return isRecord(value) && every(value.parameters, 'name') && every(value.inputs, 'handle') && every(value.outputs, 'handle');
+}
+
 export function isValidAudioClip(value: unknown): value is AudioClip {
   if (!isRecord(value)) return false;
   if (typeof value.id !== 'string' || typeof value.label !== 'string' || typeof value.assetId !== 'string') return false;
@@ -85,6 +118,9 @@ export function isValidProjectDocument(value: unknown): value is ProjectDocument
     return false;
   }
   if (value.audioTracks !== undefined && (!Array.isArray(value.audioTracks) || !value.audioTracks.every(isValidAudioClip))) {
+    return false;
+  }
+  if (value.chapters !== undefined && (!Array.isArray(value.chapters) || !value.chapters.every(isValidChapter))) {
     return false;
   }
   return true;

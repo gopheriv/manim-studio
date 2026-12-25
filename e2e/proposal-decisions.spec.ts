@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test';
+import { choose, openAsk } from './catalog-helpers';
 
 test('records rejection, draft approval, and a saved revision through the editor', async ({ page, request }, testInfo) => {
   test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
+  await choose(page, 'File', 'New project');
   const save = page.waitForResponse((response) => response.url().endsWith('/api/projects') && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   const saved = await save;
   expect(saved.status()).toBe(201);
   const project = await saved.json();
@@ -14,10 +15,10 @@ test('records rejection, draft approval, and a saved revision through the editor
   const review = page.getByRole('region', { name: 'AI proposal review' });
   const circle = page.locator('.react-flow__node[data-id="reviewed-circle"]');
   const startReview = async () => {
-    await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-    await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw and animate a circle using Create');
+    await openAsk(page);
+    await page.getByRole('textbox', { name: 'Describe a change' }).fill('Draw and animate a circle using Create');
     const ready = page.waitForResponse((response) => response.url().endsWith('/api/ai/proposals') && response.request().method() === 'POST');
-    await page.getByRole('button', { name: 'Generate graph' }).click();
+    await page.getByRole('button', { name: 'Propose the change' }).click();
     const response = await ready;
     expect(response.ok()).toBe(true);
     const { runId } = await response.json();
@@ -56,7 +57,7 @@ test('records rejection, draft approval, and a saved revision through the editor
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(circle).toHaveCount(0);
   // Save the restored baseline so the next proposal can create a revision.
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Project saved locally.', { exact: true })).toBeVisible();
 
   const committed = await startReview();
@@ -101,15 +102,15 @@ test('records rejection, draft approval, and a saved revision through the editor
 test('reconnects to pending generation for an unsaved scene after reload', async ({ page, request }) => {
   test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw and animate a circle using Create after reload');
+  await choose(page, 'File', 'New project');
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Draw and animate a circle using Create after reload');
   const started = page.waitForRequest((entry) => entry.method() === 'POST' && entry.url().endsWith('/api/ai/proposals'));
   let proposalPosts = 0;
   page.on('request', (entry) => {
     if (entry.method() === 'POST' && entry.url().endsWith('/api/ai/proposals')) proposalPosts += 1;
   });
-  await page.getByRole('button', { name: 'Generate graph' }).click();
+  await page.getByRole('button', { name: 'Propose the change' }).click();
   const id = (await started).headers()['x-proposal-run-id'];
   const url = `/api/ai/proposal-runs/${id}`;
   await expect.poll(async () => (await (await request.get(url)).json()).status).toBe('proposing');
@@ -130,11 +131,11 @@ test('repairs overlapping labels in an AI candidate before applying to the edito
   test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
   test.setTimeout(360_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Show two overlapping Manim Text objects with animation.fade_in and typography.text at the same time');
+  await choose(page, 'File', 'New project');
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Show two overlapping Manim Text objects with animation.fade_in and typography.text at the same time');
   const generated = page.waitForResponse((response) => response.url().endsWith('/api/ai/proposals'));
-  await page.getByRole('button', { name: 'Generate graph' }).click();
+  await page.getByRole('button', { name: 'Propose the change' }).click();
   const original = await generated;
   expect(original.ok(), await original.text()).toBe(true);
   const parent = await original.json();

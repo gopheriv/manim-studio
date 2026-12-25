@@ -37,14 +37,6 @@ class AppError(HTTPException):
         )
 
 
-class BadRequestError(AppError):
-    default_status_code = 400
-
-
-class UnauthorizedError(AppError):
-    default_status_code = 401
-
-
 class ForbiddenError(AppError):
     default_status_code = 403
 
@@ -67,10 +59,6 @@ class QuotaExceededError(AppError):
 
 class ServiceUnavailableError(AppError):
     default_status_code = 503
-
-
-class GatewayTimeoutError(AppError):
-    default_status_code = 504
 
 
 def register_exception_handlers(app: FastAPI) -> None:

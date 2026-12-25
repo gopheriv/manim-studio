@@ -28,7 +28,7 @@ from uuid import uuid4
 MAX_REQUEST = 8 * 1024 ** 2
 MAX_OUTPUT = 256 * 1024 ** 2
 ENTRY_LIMITS = {"render.log": 4 * 1024 ** 2, "output.mp4": 240 * 1024 ** 2, "native-labels.json": 8 * 1024 ** 2,
-                "render-memory.json": 64 * 1024}
+                "render-memory.json": 64 * 1024, "failure.json": 64 * 1024, "render-notes.json": 64 * 1024}
 DONE = b"\nMANIM-STUDIO-EXIT:"
 QUALITY = {"preview": "-ql", "production": "-qh"}
 CGROUP = Path("/sys/fs/cgroup")
@@ -249,7 +249,9 @@ def render_inside_container() -> int:
     profile.start()
     with log.open("wb") as stream:
         try:
+            # The fixed seed makes every render of a scene the same; see renderer_environment().
             status = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                                    env={**os.environ, "PYTHONHASHSEED": "0"},
                                     timeout=body["timeout"], check=False).returncode
         except subprocess.TimeoutExpired:
             stream.write(b"\nManimCE exceeded the sandbox wall-clock limit.\n")
@@ -264,7 +266,7 @@ def render_inside_container() -> int:
         status = 1
     profile.collecting()
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
-        files = {"render.log": log, "native-labels.json": media / "native-labels.json"}
+        files = {"render.log": log, **{name: media / name for name in ("native-labels.json", "failure.json", "render-notes.json")}}
         if status == 0:
             files["output.mp4"] = movies[0]
         for name, path in files.items():

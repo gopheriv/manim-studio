@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 
 let requests = 0;
-createServer(async (request, response) => {
+const server = createServer(async (request, response) => {
   response.setHeader('Content-Type', 'application/json');
   if (request.url === '/health') {
     response.end(JSON.stringify({ requests }));
@@ -40,4 +40,6 @@ createServer(async (request, response) => {
   } catch (error) {
     response.writeHead(422).end(JSON.stringify({ error: { message: error.message } }));
   }
-}).listen(Number(process.argv[2]), '127.0.0.1');
+});
+server.keepAliveTimeout = 0; // Never closes a connection the API may still use.
+server.listen(Number(process.argv[2]), '127.0.0.1');

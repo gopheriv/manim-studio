@@ -4,14 +4,25 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
+from ..bindings import LIVE_PREAMBLE, follows_by_itself, live_expression, live_objects, source_ids
 from ..catalog.animation_compiler import PROPERTY_ANIMATIONS, SEQUENCE_PREAMBLE
 from ..catalog.emit import FOLLOW_PREAMBLE, FOLLOWING_KINDS
 from ..catalog.physics_compiler import PHYSICS_PREAMBLE
 from ..catalog.plotting_compiler import TANGENT_PREAMBLE
 from ..catalog.reactive_compiler import REACTIVE_PREAMBLE
 from ..ir import AnimationSceneIR, IRAnalysis, migrate_editor_scene, validate_imported_ir
+from ..placement import PLACE_PREAMBLE, placed_expression
 from ..render_identity import compiler_version
-from ..schemas import CompileResult, NodeGraph, SceneConfig, SourceMapEntry, TimelineEvent, ValidationIssue, preset_pixel_dimensions
+from ..schemas import (
+    CompileResult,
+    NodeGraph,
+    Placement2D,
+    SceneConfig,
+    SourceMapEntry,
+    TimelineEvent,
+    ValidationIssue,
+    preset_pixel_dimensions,
+)
 from ..telemetry import stage
 from ..temporal import event_end, is_3d_camera_kind, timeline_windows
 from .analysis import _animation_tree, _initially_visible, _lower_scene, follow_anchors
@@ -23,6 +34,18 @@ from .emitters import (
     _timed_branch,
 )
 from .ir_models import EASING_RATE_FUNCTIONS, AnimationIR, ObjectIR, SceneIR, _color, _input_id, _num, _var
+
+
+def _ids(inputs: dict[str, str | list[str]]) -> set[str]:
+    return {source for value in inputs.values() for source in (value if isinstance(value, list) else [value])}
+
+
+def _input_ids(obj: ObjectIR) -> set[str]:
+    return _ids(obj.inputs)
+
+
+def _animation_inputs(animation: AnimationIR) -> set[str]:
+    return _ids(animation.inputs)
 
 
 def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
@@ -47,11 +70,15 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
         lines.insert(7, f"config.pixel_height = {ir.config.pixel_height}")
     kinds = {obj.kind for obj in ir.objects}
     followers = follow_anchors(ir)
+    live = live_objects((obj.node_id for obj in ir.objects if obj.bindings),
+                        {obj.node_id: _input_ids(obj) for obj in ir.objects if not follows_by_itself(obj.component_id)})
     for needed, preamble in (
         (any(kind.startswith("binding_") for kind in kinds), REACTIVE_PREAMBLE),
         (any(kind.startswith("mechanics_") for kind in kinds), PHYSICS_PREAMBLE),
         ("plot_tangent_at_x" in kinds, TANGENT_PREAMBLE),
         (bool(kinds & FOLLOWING_KINDS) or bool(followers), FOLLOW_PREAMBLE),
+        (any(obj.placement is not None for obj in ir.objects), PLACE_PREAMBLE),
+        (bool(live), LIVE_PREAMBLE),
     ):
         if needed:
             before_class = next(index for index, line in enumerate(lines) if line.startswith("class GeneratedScene"))
@@ -90,8 +117,14 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
 
     object_map = {obj.node_id: obj for obj in ir.objects}
     for obj in ir.objects:
-        expression = _object_expression(obj, obj.inputs)
-        if obj.node_id in followers:
+        def finish(code: str, placement: Placement2D | None = obj.placement) -> str:
+            return code if placement is None else placed_expression(code, placement)
+
+        if obj.node_id in live:
+            expression = live_expression(obj, _var, finish, source_ids(obj.bindings) | (_input_ids(obj) & live))
+        else:
+            expression = finish(_object_expression(obj, obj.inputs))
+        if obj.node_id in followers and obj.node_id not in live:
             expression = f"_follow_until_shown({expression}, {_var(followers[obj.node_id][0])})"
         lines.append(f"        {_var(obj.node_id)} = {expression}")
         mark(obj, len(lines))
@@ -100,11 +133,19 @@ def _generate_code(ir: SceneIR) -> tuple[str, list[SourceMapEntry]]:
     if initially_visible:
         lines.append(f"        self.add({', '.join(_var(node_id) for node_id in initially_visible)})")
 
+    caught_up = set(initially_visible)
+    order = {obj.node_id: index for index, obj in enumerate(ir.objects)}
     current_time = 0.0
     for group in event_groups:
         start = group[0].start
         if start > current_time:
             lines.append(f"        self.wait({_num(start - current_time)})")
+        # Until it is shown nothing updates a block, so one that follows others catches up right before it appears.
+        for node_id in sorted(live - caught_up, key=order.__getitem__):
+            if any(node_id in _animation_inputs(animation) for animation in _animation_tree(tuple(group))):
+                caught_up.add(node_id)
+                if start > 0:
+                    lines.append(f"        {_var(node_id)}.update()")
         if _needs_timed_group(group):
             end = max(event_end(event) for event in group)
             lines.append("        self.play(AnimationGroup(")

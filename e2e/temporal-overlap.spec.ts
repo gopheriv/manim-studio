@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
+import { choose, menuButton, openExample, previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
 
 function pixelsNear(frame: Buffer, x: number, y: number, predicate: (r: number, g: number, b: number) => boolean) {
   let hits = 0;
@@ -33,12 +33,12 @@ test('opens the two conflicting timeline events and focuses the later start cont
     scene: { frameWidth: 14.222, frameHeight: 8, frameRate: 24 },
   };
   await page.goto('/');
-  await expect(page.getByLabel('Load example')).toBeEnabled();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
   await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles({
     name: 'overlapping-shifts.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(document)),
   });
   await expect(page.getByLabel('Project name')).toHaveValue(document.name);
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   const compile = page.getByRole('button', { name: 'Refresh code' });
   await compile.click();
   await page.getByRole('button', { name: /These events overlap on dot.position/ }).click();
@@ -49,7 +49,7 @@ test('opens the two conflicting timeline events and focuses the later start cont
   await expect(page.locator('.timeline-row.row-diagnostic')).toHaveCount(2);
   await starts.nth(1).fill('1');
   await expect(page.locator('.timeline-row.row-diagnostic')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   await compile.click();
   await expect(page.getByText('Graph validated and compiled to ManimCE Python.')).toBeVisible();
 });
@@ -78,14 +78,14 @@ test('focuses invalid fields and brings both ends of a mistyped wire into view',
     scene: { frameWidth: 14.222, frameHeight: 8, frameRate: 24 },
   };
   await page.goto('/');
-  await expect(page.getByLabel('Load example')).toBeEnabled();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
   await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles({
     name: 'invalid-circle.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(document)),
   });
   await expect(page.getByLabel('Project name')).toHaveValue(document.name);
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   await page.getByRole('button', { name: 'Refresh code' }).click();
-  await page.getByRole('button', { name: /radius.*at least/ }).click();
+  await page.getByRole('button', { name: /radius.*at least.*Parameters: radius/ }).click();
   const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await expect(radius).toBeFocused();
   await expect(radius).toHaveAttribute('aria-invalid', 'true');
@@ -102,16 +102,15 @@ test('focuses invalid fields and brings both ends of a mistyped wire into view',
 
 test('exports a moving, recolored dot and a marker that appears on its own schedule', async ({ page }, testInfo) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Animation · Overlap motion and style' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Animation · Overlap motion and style');
   const styleStart = page.getByLabel('Animate Style start', { exact: true });
-  await expect(styleStart).toHaveValue('0.7');
+  await expect(styleStart).toHaveValue('0.70');
   await styleStart.fill('0.6');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.reload();
-  await expect(styleStart).toHaveValue('0.6');
+  await expect(styleStart).toHaveValue('0.60');
   await previewTimelineEnd(page, 3);
   await page.screenshot({ path: testInfo.outputPath('overlap-preview.png') });
 
@@ -129,48 +128,44 @@ test('exports a moving, recolored dot and a marker that appears on its own sched
 
 test('navigates from a real Manim traceback to the block and its generated Python', async ({ page }) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Algebra · Shift a parabola' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Algebra · Shift a parabola');
   const curve = page.locator('.react-flow__node[data-id="parabola"]');
   await curve.click();
   const expression = page.getByRole('textbox', { name: /^expression/i });
-  await expect(expression).toHaveValue('x**2');
+  await expect(expression).toHaveValue('x^2');
   await expression.fill('1/0');
   await expression.press('Tab');
-  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await choose(page, 'Edit', 'Clear selection');
   await page.getByRole('button', { name: 'Render scene' }).click();
 
-  const diagnostic = page.getByRole('button', { name: /Manim reported ZeroDivisionError at generated line/ });
-  await expect(diagnostic).toContainText('expression', { timeout: 150_000 });
-  const line = (await diagnostic.innerText()).match(/generated line (\d+)/)?.[1];
-  expect(line).toBeDefined();
-  await diagnostic.click();
+  const failure = page.getByRole('alert', { name: 'Render failed' });
+  await expect(failure).toContainText('division by zero', { timeout: 150_000 });
+  await failure.getByRole('button', { name: 'Show Function Graph' }).click();
   await expect(curve).toHaveClass(/\bselected\b/);
   await expect(expression).toHaveValue('1/0');
   await expect(expression).toBeFocused();
 
-  await page.getByRole('button', { name: 'Code', exact: true }).click();
+  await page.getByRole('button', { name: 'Python', exact: true }).click();
   await page.getByRole('button', { name: 'Refresh code' }).click();
-  await expect(page.getByText(`Selected block · line ${line}`)).toBeVisible();
-  await expect(page.locator('.view-line').filter({ hasText: /lambda\s*x.*1\s*\/\s*0/ })).toBeVisible();
+  await expect(page.getByText(/^Selected block · line \d+$/)).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Generated ManimCE Python source' }).locator('[aria-current="location"] code').filter({ hasText: /lambda\s*x.*1\s*\/\s*0/ })).toBeVisible();
 });
 
 test('selects the responsible block from an actual native preview failure', async ({ page }) => {
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Algebra · Shift a parabola' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Algebra · Shift a parabola');
   const curve = page.locator('.react-flow__node[data-id="parabola"]');
   await curve.click();
   const expression = page.getByRole('textbox', { name: /^expression/i });
   await expression.fill('1/0');
   await expression.press('Tab');
-  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await choose(page, 'Edit', 'Clear selection');
   await page.getByRole('button', { name: 'Preview frame', exact: true }).click();
-  const diagnostic = page.getByRole('button', { name: /Manim reported ZeroDivisionError at generated line/ });
-  await expect(diagnostic).toBeVisible({ timeout: 90_000 });
-  await diagnostic.click();
+  const failure = page.getByRole('alert', { name: 'This frame could not be rendered' });
+  await expect(failure).toContainText('division by zero', { timeout: 90_000 });
+  await failure.getByRole('button', { name: 'Show Function Graph' }).click();
   await expect(curve).toHaveClass(/\bselected\b/);
   await expect(expression).toHaveValue('1/0');
   await expect(expression).toBeFocused();

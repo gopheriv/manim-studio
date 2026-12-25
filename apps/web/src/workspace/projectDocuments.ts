@@ -1,7 +1,7 @@
 import { base64ToArrayBuffer, type EmbeddedProjectAsset } from '../portableAssets';
 import { toProjectDocument, useStudio } from '../store';
-import { sceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
-import type { ComponentDefinition, ProjectDocument, StudioNode } from '../types';
+import { proposalBaseIdentity, sceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
+import type { ComponentDefinition, ProjectDocument, SceneConfig, StudioNode } from '../types';
 
 export type PendingProjectAsset = { localId: string; name: string; mediaType: string; dataBase64: string };
 
@@ -10,6 +10,8 @@ export type PortableProjectFile = { format: 'manim-studio-project'; formatVersio
 export function projectFromApi(project: ProjectDocument): ProjectDocument {
   return project;
 }
+
+const STARTER_SCENE: SceneConfig = { background: '#101722', quality: 'preview', frameRate: 30, frameWidth: 14.222, frameHeight: 8 };
 
 export function makeStarterGraph(components: ComponentDefinition[]): ProjectDocument {
   const byId = new Map(components.map((component) => [component.id, component]));
@@ -35,7 +37,17 @@ export function makeStarterGraph(components: ComponentDefinition[]): ProjectDocu
       { id: 'event-draw', nodeId: 'draw', start: 0, duration: 1.2 },
       { id: 'event-move', nodeId: 'move', start: 1.2, duration: 1.5 },
     ],
-    scene: { background: '#101722', quality: 'preview', frameRate: 30, frameWidth: 14.222, frameHeight: 8 },
+    scene: { ...STARTER_SCENE },
+    createdAt: now, updatedAt: now,
+  };
+}
+
+/** What New project opens: a scene to fill. */
+export function makeEmptyProject(): ProjectDocument {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: '1.0.0', id: crypto.randomUUID(), name: 'Untitled Scene',
+    graph: { schemaVersion: '1.0.0', nodes: [], edges: [] }, timeline: [], scene: { ...STARTER_SCENE },
     createdAt: now, updatedAt: now,
   };
 }
@@ -53,6 +65,13 @@ export function captureSceneIdentity(state: ReturnType<typeof useStudio.getState
     sceneId,
     revision: sceneRevision(projectId, sceneId, apiGraph(state.nodes, state.edges), state.timeline, state.scene),
   };
+}
+
+export function captureProposalIdentity(state: ReturnType<typeof useStudio.getState>, draftKey: string | null, fallbackSceneId: string): SceneRevisionIdentity {
+  const projectId = state.project?.id ?? draftKey ?? 'unsaved';
+  const sceneId = state.project?.activeSceneId ?? fallbackSceneId;
+  const graph = apiGraph(state.nodes, state.edges);
+  return proposalBaseIdentity({ projectId, sceneId, revision: sceneRevision(projectId, sceneId, graph, state.timeline, state.scene) }, graph);
 }
 
 export function sceneIdForDraft(project: ProjectDocument | null, draftKey: string | null) {

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { choose, menuButton, openExample } from './catalog-helpers';
 
 // The editor in remote mode (MANIM_STUDIO_RENDER_QUEUE=remote) learns from GET /api/renderer whether the private
 // renderer can take work. These tests answer that route in the browser, so they need no renderer and start no render.
@@ -19,9 +20,8 @@ test('an offline renderer is explained while editing, saving and Fast geometry k
   await page.route('**/api/renderer', (route) => route.fulfill({ json: offline }));
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto('/');
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Animation · Overlap motion and style' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Animation · Overlap motion and style');
 
   await expect(page.getByRole('status', { name: 'Renderer status' })).toHaveText('Renderer offline');
   const renderButton = page.getByRole('button', { name: 'Render scene' });
@@ -30,16 +30,18 @@ test('an offline renderer is explained while editing, saving and Fast geometry k
   await expect(page.getByRole('button', { name: 'Preview frame', exact: true })).toBeDisabled();
   const notice = page.getByRole('status', { name: 'Rendering unavailable' });
   await expect(notice).toContainText('Cannot reach your renderer "home-renderer"');
-  await expect(page.getByText('Renderer home-renderer offline')).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Renderer status' })).toHaveAttribute('title', 'home-renderer is offline');
   await page.screenshot({ path: testInfo.outputPath('renderer-offline.png') });
 
+  // Fast geometry is the default; the notice offers it to someone who switched to the Manim preview.
+  await page.getByLabel('Preview mode').selectOption('manim');
   await notice.getByRole('button', { name: 'Use Fast geometry' }).click();
   await expect(page.getByLabel('Preview mode')).toHaveValue('approximate');
   await page.getByLabel('Timeline playhead').fill('0.45');
   await expect(page.getByLabel('Approximate geometry at 0.45 seconds', { exact: true })).toBeVisible();
 
   await page.getByLabel('Project name').fill(`Offline renderer check ${Date.now()}`);
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.locator('.save-state')).toHaveText('Saved');
   expect(rendering).toEqual([]);
 });
@@ -54,5 +56,5 @@ test('the header and Render button follow the renderer when it comes back', asyn
   await expect(page.getByRole('status', { name: 'Renderer status' })).toHaveText('Renderer online', { timeout: 20_000 });
   await expect(page.getByRole('button', { name: 'Render scene' })).toBeEnabled();
   await expect(page.getByRole('status', { name: 'Rendering unavailable' })).toHaveCount(0);
-  await expect(page.getByText('Rendering on home-renderer · ManimCE 0.21.0')).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Renderer status' })).toHaveAttribute('title', 'Rendering on home-renderer · ManimCE 0.21.0');
 });

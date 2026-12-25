@@ -704,7 +704,7 @@ Place a brace between two coordinate endpoints.
 
 `geometry.function_graph` · Calculus · icon `function`
 
-Plot a validated real-valued function on coordinate axes, with optional breaks at discontinuities.
+Draw the graph of a formula in x, such as x^2 or sin(2x), on coordinate axes if connected.
 
 - **Inputs:** Axes (Object, optional, accepts a coordinate system)
 - **Outputs:** Object (Object); Function Expression (Expression)
@@ -712,7 +712,7 @@ Plot a validated real-valued function on coordinate axes, with optional breaks a
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Discontinuities (`discontinuities`) | Math | number list | `[]` | axis units | X-values to skip where the function is undefined or has a jump. |
 | x minimum (`x_min`) | Range | number, -10 to 0 | `-3` | axis units | Left end of the plotted interval. |
 | x maximum (`x_max`) | Range | number, 0 to 10 | `3` | axis units | Right end of the plotted interval. |
@@ -730,8 +730,8 @@ Shade the signed region between two function graphs over a chosen interval.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Upper curve (`upper`) | Math | expression | `"x**2"` |  | Function of x that bounds the region from above. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| Lower curve (`lower`) | Math | expression | `"x"` |  | Function of x that bounds the region from below. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Upper curve (`upper`) | Math | expression | `"x**2"` |  | Function of x that bounds the region from above. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| Lower curve (`lower`) | Math | expression | `"x"` |  | Function of x that bounds the region from below. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Left bound (`x_min`) | Range | number, -20 to -0.01 | `-4` | axis units | x-value where the shaded region starts. |
 | Right bound (`x_max`) | Range | number, 0.01 to 20 | `4` | axis units | x-value where the shaded region ends. |
 | Fill opacity (`fill_opacity`) | Style | number, 0.05 to 1 | `0.35` |  | How solid the fill is, from 0 (clear) to 1 (opaque). |
@@ -799,7 +799,7 @@ Draw unlabelled implicit contours at selected levels of a two-variable function.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression2d | `"x**2 + y**2"` |  | Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression2d | `"x**2 + y**2"` |  | Function of x and y whose level sets are drawn. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Levels (`levels`) | Math | number list | `[-1, 0, 1]` |  | Values of the function at which a contour is drawn. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
@@ -819,7 +819,7 @@ Approximate and plot a function's derivative using bounded central differences.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x whose derivative is plotted. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x whose derivative is plotted. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Step (`delta`) | Math | number, 0.001 to 0.2 | `0.02` | axis units | Step used to estimate the derivative; smaller is more accurate. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
@@ -837,7 +837,7 @@ Show a function, its numerical derivative, and a tangent at one selected input.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | At x (`at_x`) | Math | number, -20 to 20 | `1` | axis units | x-value where it is drawn, in the axes' units. |
 | Step (`delta`) | Math | number, 0.001 to 0.2 | `0.02` | axis units | Step used to estimate the derivative; smaller is more accurate. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
@@ -961,7 +961,7 @@ Shade the area between a function graph and the x-axis over a chosen interval.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Left bound (`left`) | Range | number, -20 to 20 | `0` | axis units | x-value where the region starts. |
 | Right bound (`right`) | Range | number, -20 to 20 | `2` | axis units | x-value where the region ends. |
 | Fill opacity (`fill_opacity`) | Style | number, 0.05 to 1 | `0.35` |  | How solid the fill is, from 0 (clear) to 1 (opaque). |
@@ -998,7 +998,7 @@ Draw selected implicit contours and label each level.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression2d | `"x**2 + y**2"` |  | Function of x and y whose level sets are drawn. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression2d | `"x**2 + y**2"` |  | Function of x and y whose level sets are drawn. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Levels (`levels`) | Math | number list | `[1, 4, 9]` |  | Values of the function at which a contour is drawn. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
@@ -1067,8 +1067,8 @@ Plot x(t) and y(t) over a bounded parameter interval.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| x(t) (`x_expression`) | Math | expression | `"2*cos(x)"` |  | x-coordinate as a function of the parameter, written as x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| y(t) (`y_expression`) | Math | expression | `"sin(x)"` |  | y-coordinate as a function of the parameter, written as x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| x(t) (`x_expression`) | Math | expression | `"2*cos(x)"` |  | x-coordinate as a function of the parameter, written as x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| y(t) (`y_expression`) | Math | expression | `"sin(x)"` |  | y-coordinate as a function of the parameter, written as x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | t minimum (`t_min`) | Range | number, -20 to 20 | `0` |  | Value of the parameter where the curve starts. |
 | t maximum (`t_max`) | Range | number, -20 to 20 | `6.28` |  | Value of the parameter where the curve ends. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -1107,7 +1107,7 @@ Shade the region swept by a radius function over a bounded angle interval.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Radius r(θ) (`radius_expression`) | Math | expression theta | `"1 + 0.5*cos(theta)"` |  | Radius as a function of the angle theta, in radians. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Radius r(θ) (`radius_expression`) | Math | expression theta | `"1 + 0.5*cos(theta)"` |  | Radius as a function of the angle theta, in radians. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | θ minimum (`theta_min`) | Range | number, -12.56 to 12.56 | `0` | rad | Angle where the curve starts. |
 | θ maximum (`theta_max`) | Range | number, -12.56 to 12.56 | `3.14` | rad | Angle where the curve ends. |
 | Samples (`samples`) | Options | integer, 12 to 120 | `48` |  | Number of points used to trace the boundary; higher is smoother. |
@@ -1125,7 +1125,7 @@ Plot a radius function r(theta) on a connected polar plane.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Radius r(θ) (`radius_expression`) | Math | expression theta | `"2*cos(theta)"` |  | Radius as a function of the angle theta, in radians. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Radius r(θ) (`radius_expression`) | Math | expression theta | `"2*cos(theta)"` |  | Radius as a function of the angle theta, in radians. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | θ minimum (`theta_min`) | Range | number, -12.56 to 12.56 | `0` | rad | Angle where the curve starts. |
 | θ maximum (`theta_max`) | Range | number, -12.56 to 12.56 | `6.28` | rad | Angle where the curve ends. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -1157,7 +1157,7 @@ Approximate a signed integral using bounded left, right, or midpoint rectangles.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Rectangle width (`dx`) | Math | number, 0.1 to 2 | `0.5` | axis units | Width of each rectangle along x. |
 | Sample point (`sample`) | Math | choice | `"left"` |  | Where on each rectangle's base the height is read. Options: Left edge, Right edge, Midpoint. |
 | Left bound (`left`) | Range | number, -20 to 20 | `0` | axis units | x-value where the region starts. |
@@ -1176,7 +1176,7 @@ Show a secant together with its horizontal and vertical rise markers.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | At x (`at_x`) | Math | number, -20 to 20 | `0` | axis units | x-value of the secant's first point. |
 | Run (`delta`) | Math | number, 0.05 to 3 | `0.8` | axis units | Horizontal distance between the secant's two points. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
@@ -1217,8 +1217,8 @@ Trace flow lines for a two-dimensional vector field using Manim's stream-line ob
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Horizontal component (`u_expression`) | Math | expression2d | `"-y"` |  | x-component of the field as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| Vertical component (`v_expression`) | Math | expression2d | `"x"` |  | y-component of the field as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Horizontal component (`u_expression`) | Math | expression2d | `"-y"` |  | x-component of the field as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| Vertical component (`v_expression`) | Math | expression2d | `"x"` |  | y-component of the field as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
 | y minimum (`y_min`) | Range | number, -20 to -0.01 | `-3` |  | Lower end of the y range. |
@@ -1239,7 +1239,7 @@ Show the local tangent and rise/run guides for a function at one input.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | At x (`at_x`) | Math | number, -20 to 20 | `1` | axis units | x-value where it is drawn, in the axes' units. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
@@ -1275,7 +1275,7 @@ Approximate a signed integral with trapezoids under a function graph.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Trapezoids (`trapezoids`) | Math | integer, 1 to 32 | `6` |  | Number of equal-width trapezoids. |
 | Left bound (`left`) | Range | number, -20 to 20 | `0` | axis units | x-value where the region starts. |
 | Right bound (`right`) | Range | number, -20 to 20 | `2` | axis units | x-value where the region ends. |
@@ -1293,8 +1293,8 @@ Sample and draw bounded arrows from two component expressions.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Horizontal component (`u_expression`) | Math | expression2d | `"-y"` |  | x-component of the field as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| Vertical component (`v_expression`) | Math | expression2d | `"x"` |  | y-component of the field as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Horizontal component (`u_expression`) | Math | expression2d | `"-y"` |  | x-component of the field as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| Vertical component (`v_expression`) | Math | expression2d | `"x"` |  | y-component of the field as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Columns (`columns`) | Data | integer, 3 to 16 | `7` |  | Not used yet: arrows are drawn at every whole-number grid point. |
 | Rows (`rows`) | Data | integer, 3 to 14 | `5` |  | Not used yet: arrows are drawn at every whole-number grid point. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
@@ -1315,7 +1315,7 @@ Rotate a function profile around the x-axis to form a three-dimensional surface.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | x minimum (`x_min`) | Range | number, -20 to -0.01 | `-4` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, 0.01 to 20 | `4` |  | Upper end of the x range. |
 | Resolution (`resolution`) | Options | integer, 6 to 24 | `12` |  | Mesh segments in each direction; higher is smoother and slower to render. |
@@ -1643,11 +1643,11 @@ Draw a matrix and frame a selected row and column entry.
 | Column (`column`) | Data | integer, 0 to 7 | `0` |  | Column of the entry to frame; 0 is the first column. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Color of the frame around the selected entry. |
 
-### Mobject Table
+### Object Table
 
 `typography.mobject_table` · Typography · icon `table`
 
-Arrange connected visual objects into a compact table grid.
+Arrange connected objects in the rows and columns of a table.
 
 - **Inputs:** Objects (Object, required, several)
 - **Outputs:** Object (Object)
@@ -2125,13 +2125,13 @@ Solve Ax = b for a connected invertible coefficient matrix and right-hand vector
 
 ## Trackers
 
-### Scalar Tracker
+### Number Tracker
 
 `reactive.scalar_tracker` · Reactive Calculus · icon `tracker`
 
-Create a bounded scalar ValueTracker for reactive geometry and timeline animation.
+A number that can change while the video plays. Other blocks can follow it, and Animate Number Tracker changes it.
 
-- **Outputs:** Scalar Tracker (Tracker)
+- **Outputs:** Number Tracker (Tracker)
 - **On the node card:** Starting value
 
 | Parameter | Group | Type | Default | Unit | Help |
@@ -2144,13 +2144,13 @@ Create a bounded scalar ValueTracker for reactive geometry and timeline animatio
 
 Keep a dot on a validated function of the connected coordinate system and scalar tracker.
 
-- **Inputs:** Coordinate System (Object, required, accepts a coordinate system); Scalar Tracker (Tracker, required)
+- **Inputs:** Coordinate System (Object, required, accepts a coordinate system); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, Dot size
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x that the point stays on. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x that the point stays on. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Dot size (`radius`) | Shape | number, 0.03 to 0.3 | `0.09` | units | Radius of the dot. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
 
@@ -2160,13 +2160,13 @@ Keep a dot on a validated function of the connected coordinate system and scalar
 
 Keep a secant chord attached to a graph as a scalar tracker changes; choose a small delta to approach the tangent.
 
-- **Inputs:** Coordinate System (Object, required, accepts a coordinate system); Scalar Tracker (Tracker, required)
+- **Inputs:** Coordinate System (Object, required, accepts a coordinate system); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, Run
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Run (`delta`) | Math | number, 0.01 to 5 | `0.75` | axis units | Horizontal distance from the tracked x to the secant's second point. |
 | Color (`color`) | Style | color | `"#ffb454"` |  | Main color of what this block draws. |
 
@@ -2191,13 +2191,13 @@ Mark the smaller angle at a vertex as its two reference points move.
 
 Shade the area from a fixed left bound to the tracked right bound, clamped to the chosen domain.
 
-- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Scalar Tracker (Tracker, required)
+- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, Left bound
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"0.35*x**2 + 0.5"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"0.35*x**2 + 0.5"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Left bound (`x_min`) | Range | number, -8 to 8 | `-2` | axis units | Fixed left end of the shaded area. |
 | Right limit (`x_max`) | Range | number, -8 to 8 | `2` | axis units | Largest x the tracked right end can reach. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -2225,7 +2225,7 @@ Attach a changing (x, y) readout to a moving point using the connected axes' sca
 
 Display the current tracker value with editable precision and position.
 
-- **Inputs:** Scalar Tracker (Tracker, required)
+- **Inputs:** Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Position, Decimal places
 
@@ -2258,13 +2258,13 @@ Connect two moving objects and label the distance between their centers in scene
 
 Redraw f(x, t) on the axes as the parameter tracker t changes.
 
-- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Scalar Tracker (Tracker, required)
+- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, x minimum
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression xt | `"0.3*x**2 + t"` |  | Function of x and the tracker value t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression xt | `"0.3*x**2 + t"` |  | Function of x and the tracker value t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | x minimum (`x_min`) | Range | number, -8 to 8 | `-2` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, -8 to 8 | `2` |  | Upper end of the x range. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -2275,7 +2275,7 @@ Redraw f(x, t) on the axes as the parameter tracker t changes.
 
 Sweep a circular arc from a fixed start to the tracked angle in radians, up to one revolution.
 
-- **Inputs:** Scalar Tracker (Tracker, required)
+- **Inputs:** Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Radius, Start angle
 
@@ -2292,14 +2292,14 @@ Sweep a circular arc from a fixed start to the tracked angle in radians, up to o
 
 Move a point using x(t) and y(t). Connect axes to use their coordinate scale.
 
-- **Inputs:** Scalar Tracker (Tracker, required); 2D Axes (Object, optional, accepts 2D axes)
+- **Inputs:** Number Tracker (Tracker, required); 2D Axes (Object, optional, accepts 2D axes)
 - **Outputs:** Object (Object)
 - **On the node card:** x(t), y(t)
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| x(t) (`x_expression`) | Math | expression t | `"2*cos(t)"` |  | x-coordinate as a function of t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| y(t) (`y_expression`) | Math | expression t | `"sin(t)"` |  | y-coordinate as a function of t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| x(t) (`x_expression`) | Math | expression t | `"2*cos(t)"` |  | x-coordinate as a function of t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| y(t) (`y_expression`) | Math | expression t | `"sin(t)"` |  | y-coordinate as a function of t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Dot size (`radius`) | Shape | number, 0.04 to 0.55 | `0.14` | units | Radius of the dot. |
 | Color (`color`) | Style | color | `"#f1c27d"` |  | Main color of what this block draws. |
 
@@ -2322,7 +2322,7 @@ Keep a directional arrow connected from one moving center to another.
 
 Use the absolute tracker value as a circle's radius, clamped from 0.05 to 8 scene units.
 
-- **Inputs:** Scalar Tracker (Tracker, required)
+- **Inputs:** Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Center
 
@@ -2337,7 +2337,7 @@ Use the absolute tracker value as a circle's radius, clamped from 0.05 to 8 scen
 
 Show a scalar's current location on a connected number line.
 
-- **Inputs:** Number Line (Object, required, accepts a Number Line); Scalar Tracker (Tracker, required)
+- **Inputs:** Number Line (Object, required, accepts a Number Line); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Dot size
 
@@ -2374,7 +2374,7 @@ Read a bounded expression in a and b. Animate the input trackers; the result upd
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Formula (`expression`) | Math | expression ab | `"a**2 + b"` |  | Formula in a (first tracker) and b (second tracker). Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Formula (`expression`) | Math | expression ab | `"a**2 + b"` |  | Formula in a (first tracker) and b (second tracker). You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 
 ### Vector From Trackers
 
@@ -2395,13 +2395,13 @@ Build a vector with independently tracked x and y components, optionally scaled 
 
 Show the local slope at the tracked x value with a centered derivative estimate.
 
-- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Scalar Tracker (Tracker, required)
+- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, Half width
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"0.35*x**2"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"0.35*x**2"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | Half width (`half_span`) | Shape | number, 0.1 to 2.5 | `0.65` | axis units | How far the tangent extends each side of the point, along x. |
 | Color (`color`) | Style | color | `"#f1c27d"` |  | Main color of what this block draws. |
 
@@ -2411,13 +2411,13 @@ Show the local slope at the tracked x value with a centered derivative estimate.
 
 Use the tracker as a rounded count of equal rectangles, from one to forty.
 
-- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Scalar Tracker (Tracker, required)
+- **Inputs:** 2D Axes (Object, required, accepts 2D axes); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Expression, x minimum
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Expression (`expression`) | Math | expression | `"0.35*x**2 + 0.5"` |  | Function of x. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Expression (`expression`) | Math | expression | `"0.35*x**2 + 0.5"` |  | Function of x. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | x minimum (`x_min`) | Range | number, -8 to 8 | `-2` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, -8 to 8 | `2` |  | Upper end of the x range. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -2444,7 +2444,7 @@ Keep a copy of an annotation at a fixed offset from a moving reference.
 
 Use a tracker from 0 to 1 to locate a point between two live endpoints.
 
-- **Inputs:** First Point or Object (Object, required); Second Point or Object (Object, required); Scalar Tracker (Tracker, required)
+- **Inputs:** First Point or Object (Object, required); Second Point or Object (Object, required); Number Tracker (Tracker, required)
 - **Outputs:** Object (Object)
 - **On the node card:** Dot size
 
@@ -2996,11 +2996,11 @@ Move an object to an x and y position.
 | Target x (`x`) | Position | number, -12 to 12 | `2` | units | Horizontal position the object's center moves to. |
 | Target y (`y`) | Position | number, -8 to 8 | `0` | units | Vertical position the object's center moves to. |
 
-### Indicate
+### Pulse
 
 `animation.indicate` · Animation · icon `emphasis`
 
-Temporarily emphasize an object.
+Make an object grow and change color for a moment, to draw attention to it.
 
 - **Inputs:** Object (Object, required)
 - **Outputs:** Animation (Animation)
@@ -3029,7 +3029,7 @@ Flash a ring around an object.
 
 No parameters.
 
-### Circumscribe
+### Outline Briefly
 
 `animation.circumscribe` · Animation · icon `emphasis`
 
@@ -3040,11 +3040,11 @@ Draw a temporary outline around an object.
 
 No parameters.
 
-### Uncreate
+### Erase
 
 `animation.uncreate` · Animation · icon `hide`
 
-Erase an object's outline from the scene.
+Take an object away by undrawing its outline. The reverse of Create.
 
 - **Inputs:** Object (Object, required)
 - **Outputs:** Animation (Animation)
@@ -3062,7 +3062,7 @@ Morph one object into another.
 
 No parameters.
 
-### Replacement Transform
+### Transform and Replace
 
 `animation.replacement_transform` · Animation · icon `transform`
 
@@ -3098,13 +3098,13 @@ Animate a bounded two-dimensional matrix across a grid and any vectors grouped w
 | --- | --- | --- | --- | --- | --- |
 | Matrix (`matrix`) | Math | matrix | `[[1, 1], [0, 1]]` |  | 2×2 matrix to apply. Its columns are where the basis vectors land. |
 
-### Animate Scalar Tracker
+### Animate Number Tracker
 
 `animation.animate_tracker` · Trackers · icon `tracker`
 
-Animate a connected ValueTracker to a bounded target value so all compiler-owned reactive objects update during playback.
+Change a connected Number Tracker to a new value over time. Everything that follows it moves along.
 
-- **Inputs:** Scalar Tracker (Tracker, required, accepts a Scalar Tracker)
+- **Inputs:** Number Tracker (Tracker, required, accepts a Number Tracker)
 - **Outputs:** Animation (Animation)
 - **On the node card:** Target value
 
@@ -3144,7 +3144,7 @@ Play distinct connected actions together in one timeline event. Children share t
 
 No parameters.
 
-### Succession
+### One After Another
 
 `animation.succession` · Sequencing · icon `sequence`
 
@@ -3155,7 +3155,7 @@ Play the connected actions one after another in wire order, sharing one timeline
 
 No parameters.
 
-### Lagged Start
+### Staggered Start
 
 `animation.lagged_start` · Sequencing · icon `sequence`
 
@@ -3247,7 +3247,7 @@ Collapse a translucent spotlight onto the connected object.
 | Color (`color`) | Style | color | `"#f1c27d"` |  | Main color of what this block draws. |
 | Opacity (`opacity`) | Style | number, 0.05 to 1 | `0.35` |  | How solid it is, from 0 (clear) to 1 (opaque). |
 
-### Show Passing Flash
+### Passing Flash
 
 `animation.show_passing_flash` · Emphasis · icon `emphasis`
 
@@ -3262,11 +3262,11 @@ Sweep a short, contrasting highlight along a copy of the connected outline.
 | Flash length (`width`) | Options | number, 0.05 to 0.9 | `0.25` | None | Fraction of the outline that is lit at any moment. |
 | Color (`color`) | Style | color | `"#f1c27d"` |  | Main color of what this block draws. |
 
-### Apply Pointwise Function
+### Warp by Formula
 
 `animation.apply_pointwise_function` · Transforms · icon `transform`
 
-Warp the points of a shape using bounded expressions in x and y.
+Move every point of a shape by a formula in x and y.
 
 - **Inputs:** Object (Object, required)
 - **Outputs:** Animation (Animation)
@@ -3274,8 +3274,8 @@ Warp the points of a shape using bounded expressions in x and y.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| New x (`x_expression`) | Math | expression2d | `"x + 0.25*y**2"` |  | New x-coordinate of each point, as a function of its x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| New y (`y_expression`) | Math | expression2d | `"y"` |  | New y-coordinate of each point, as a function of its x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| New x (`x_expression`) | Math | expression2d | `"x + 0.25*y**2"` |  | New x-coordinate of each point, as a function of its x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| New y (`y_expression`) | Math | expression2d | `"y"` |  | New y-coordinate of each point, as a function of its x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 
 ### Apply Complex Function
 
@@ -3289,7 +3289,7 @@ Treat the plane as complex coordinates and animate a map such as z squared.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Map (`expression`) | Math | expression z | `"z**2"` |  | Function of the complex number z, for example z**2. |
+| Map (`expression`) | Math | expression z | `"z**2"` |  | Function of the complex number z, for example z^2. |
 
 ### Fade Transform
 
@@ -4213,7 +4213,7 @@ Span Q1 to Q3 with a labeled brace and show their numerical difference.
 | Samples (`samples`) | Data | number list | `[-2.4, -1.5, -1.5, -0.5, 0.5, 0.5, 0.5, 2.5]` |  | Observed values. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
 
-### Tukey Box Plot
+### Box Plot
 
 `statistics.box_plot` · Summary Markers · icon `box-plot`
 
@@ -4765,9 +4765,9 @@ Trace x(t), y(t), and z(t) on connected 3D Axes over a bounded interval.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| x(t) (`x_expression`) | Math | expression t | `"cos(t)"` |  | x-coordinate as a function of t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| y(t) (`y_expression`) | Math | expression t | `"sin(t)"` |  | y-coordinate as a function of t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| z(t) (`z_expression`) | Math | expression t | `"0.35*t"` |  | z-coordinate as a function of t. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| x(t) (`x_expression`) | Math | expression t | `"cos(t)"` |  | x-coordinate as a function of t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| y(t) (`y_expression`) | Math | expression t | `"sin(t)"` |  | y-coordinate as a function of t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| z(t) (`z_expression`) | Math | expression t | `"0.35*t"` |  | z-coordinate as a function of t. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | t minimum (`t_min`) | Range | number, -12 to 12 | `0` |  | Value of the parameter where the curve starts. |
 | t maximum (`t_max`) | Range | number, -12 to 12 | `6.28` |  | Value of the parameter where the curve ends. |
 | Color (`color`) | Style | color | `"#58a6ff"` |  | Main color of what this block draws. |
@@ -4800,9 +4800,9 @@ Map u and v to three coordinate expressions on connected 3D Axes.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| x(u, v) (`x_expression`) | Math | expression uv | `"cos(u)*(1 + 0.2*v)"` |  | x-coordinate as a function of u and v. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| y(u, v) (`y_expression`) | Math | expression uv | `"sin(u)*(1 + 0.2*v)"` |  | y-coordinate as a function of u and v. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
-| z(u, v) (`z_expression`) | Math | expression uv | `"v"` |  | z-coordinate as a function of u and v. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| x(u, v) (`x_expression`) | Math | expression uv | `"cos(u)*(1 + 0.2*v)"` |  | x-coordinate as a function of u and v. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| y(u, v) (`y_expression`) | Math | expression uv | `"sin(u)*(1 + 0.2*v)"` |  | y-coordinate as a function of u and v. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
+| z(u, v) (`z_expression`) | Math | expression uv | `"v"` |  | z-coordinate as a function of u and v. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | u minimum (`u_min`) | Range | number, -8 to 8 | `-3.14` |  | Lower end of the u range. |
 | u maximum (`u_max`) | Range | number, -8 to 8 | `3.14` |  | Upper end of the u range. |
 | v minimum (`v_min`) | Range | number, -8 to 8 | `-2` |  | Lower end of the v range. |
@@ -4823,7 +4823,7 @@ Plot the graph of z = f(x,y) over a rectangular domain on connected 3D Axes.
 
 | Parameter | Group | Type | Default | Unit | Help |
 | --- | --- | --- | --- | --- | --- |
-| Height z (`expression`) | Math | expression2d | `"0.35*(x**2 - y**2)"` |  | Height as a function of x and y. Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs. |
+| Height z (`expression`) | Math | expression2d | `"0.35*(x**2 - y**2)"` |  | Height as a function of x and y. You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs. |
 | x minimum (`x_min`) | Range | number, -8 to 8 | `-2` |  | Lower end of the x range. |
 | x maximum (`x_max`) | Range | number, -8 to 8 | `2` |  | Upper end of the x range. |
 | y minimum (`y_min`) | Range | number, -8 to 8 | `-2` |  | Lower end of the y range. |

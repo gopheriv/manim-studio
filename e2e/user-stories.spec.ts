@@ -4,32 +4,37 @@
  */
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { connect, node } from './catalog-helpers';
+import { addBlock, blockItem, browseBlocks, choose, chooseQuality, connect, edges, fitGraph, menuButton, menuItems, node, openAsk, openBlocks, openCircleScene, openExample } from './catalog-helpers';
 
 const toast = (page: Page) => page.locator('.toast');
 const saveState = (page: Page) => page.locator('.save-state');
 const nodes = (page: Page) => page.locator('.react-flow__node');
 const dockTab = (page: Page, name: string) => page.locator('.dock-tab', { hasText: name });
+/** The time fields of the timeline rows, such as “Create start”. */
+const rowTimes = (page: Page, field: 'start' | 'duration') => page.locator('.timeline-rows').getByRole('spinbutton', { name: new RegExp(` ${field}$`) });
 
 async function freshStarter(page: Page, name?: string) {
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
+  await openCircleScene(page);
   await expect(page.getByLabel('Project name')).toHaveValue('Untitled Scene');
-  await expect(nodes(page)).toHaveCount(3);
   if (name) await page.getByLabel('Project name').fill(name);
 }
 
 async function saveProject(page: Page) {
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(toast(page)).toContainText('Project saved');
   await expect(saveState(page)).toHaveText('Saved');
 }
 
-async function addFromLibrary(page: Page, search: string, name: string) {
-  await page.getByPlaceholder('Find a block or lesson…').fill(search);
-  await page.locator('.library-item').filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) }).first().click();
-  await page.getByPlaceholder('Find a block or lesson…').fill('');
+/** What the graph holds, counted from what it draws. */
+async function expectGraph(page: Page, blocks: number, wires: number) {
+  await expect.soft(page.locator('.status')).toContainText(`${blocks} block${blocks === 1 ? '' : 's'}`);
+  await expect.soft(nodes(page)).toHaveCount(blocks);
+  await expect.soft(edges(page)).toHaveCount(wires);
 }
+
+/** The Properties panel shows this block. */
+const properties = (page: Page, name: string) => page.getByRole('complementary', { name: 'Properties' }).getByRole('heading', { name });
 
 const unique = (label: string) => `${label} ${Date.now().toString(36)}`;
 
@@ -50,14 +55,14 @@ async function clickEmptyCanvas(page: Page) {
 
 test('F01 F05 F06 F02 F07 F08 F09 F15: starter, rename, save, reload, new, open, recover and delete', async ({ page }) => {
   // F01: an empty library opens the starter scene as an unsaved draft.
-  await page.route('**/api/projects', (route) => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue());
+  await page.route('**/api/projects?summary=true', (route) => route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue());
   await page.goto('/');
   await expect.soft(page.getByLabel('Project name')).toHaveValue('Circle transformation');
   await expect.soft(saveState(page)).toHaveText('Not saved');
   await expect.soft(nodes(page)).toHaveCount(3);
   await dockTab(page, 'Timeline').click();
-  await expect.soft(page.getByLabel(/ start$/)).toHaveCount(2);
-  await page.unroute('**/api/projects');
+  await expect.soft(rowTimes(page, 'start')).toHaveCount(2);
+  await page.unroute('**/api/projects?summary=true');
 
   // F05, F06: name it and save with Ctrl+S while typing in the name field.
   const name = unique('Story project');
@@ -74,43 +79,46 @@ test('F01 F05 F06 F02 F07 F08 F09 F15: starter, rename, save, reload, new, open,
   await expect.soft(saveState(page)).toHaveText('Unsaved');
   await saveProject(page);
 
-  // F07: New opens an unsaved starter.
-  await page.getByRole('button', { name: 'New project' }).click();
+  // F07: New opens an unsaved, empty scene that says what to do first.
+  await choose(page, 'File', 'New project');
+  await expect.soft(nodes(page)).toHaveCount(0);
+  await expect.soft(page.getByRole('region', { name: 'Next step' })).toContainText('This scene is empty');
   await expect.soft(page.getByLabel('Project name')).toHaveValue('Untitled Scene');
   await expect.soft(saveState(page)).toHaveText('Not saved');
   await page.getByLabel('Project name').fill(unique('Draft only'));
 
   // F08: open the saved project from the list.
-  await page.getByLabel('Open project').selectOption({ label: `${name} v2` });
+  await choose(page, 'Open', `${name} v2`);
   await expect.soft(toast(page)).toHaveText(`Opened ${name} v2.`);
   await expect.soft(page.getByLabel('Project name')).toHaveValue(`${name} v2`);
 
   // F09: the unsaved draft is offered for recovery and restores.
-  const recover = page.getByLabel('Open project').locator('option', { hasText: /^Recover: Draft only/ });
-  await expect.soft(recover).toHaveCount(1);
-  if (await recover.count()) {
-    await page.getByLabel('Open project').selectOption({ label: (await recover.first().textContent())! });
-    await expect.soft(page.getByLabel('Project name')).toHaveValue(/^Draft only/);
-    await page.getByLabel('Open project').selectOption({ label: `${name} v2` });
-  }
+  await expect.soft(await menuItems(page, 'Open', /^Recover: Draft only/)).toHaveCount(1);
+  await choose(page, 'Open', /^Recover: Draft only/);
+  await expect.soft(page.getByLabel('Project name')).toHaveValue(/^Draft only/);
+  await choose(page, 'Open', `${name} v2`);
+  await expect.soft(page.getByLabel('Project name')).toHaveValue(`${name} v2`);
 
   // F15: deleting asks first; dismissing keeps the project, accepting removes it.
   page.once('dialog', (dialog) => void dialog.dismiss());
-  await page.getByRole('button', { name: 'Delete project' }).click();
+  await choose(page, 'File', 'Delete project');
   await expect.soft(page.getByLabel('Project name')).toHaveValue(`${name} v2`);
   page.once('dialog', (dialog) => void dialog.accept());
-  await page.getByRole('button', { name: 'Delete project' }).click();
+  await choose(page, 'File', 'Delete project');
   await expect.soft(toast(page)).toHaveText(`Deleted ${name} v2.`);
   await expect.soft(page.getByLabel('Project name')).toHaveValue('Untitled Scene');
-  await expect.soft(page.getByLabel('Open project').locator('option', { hasText: `${name} v2` })).toHaveCount(0);
+  await expect.soft(await menuItems(page, 'Open', `${name} v2`)).toHaveCount(0);
 });
 
 test('F08 F10: an opened example is framed on the canvas', async ({ page }) => {
   await freshStarter(page);
-  await page.getByLabel('Load example').selectOption({ label: 'Physics · Add two forces' });
+  await openExample(page, 'Physics · Add two forces');
   await expect(toast(page)).toContainText('Opened an editable copy');
   await expect(page.locator('.react-flow__node[data-id="force_b"]')).toBeVisible();
-  // Every block lies inside the visible canvas, not behind the library, inspector or minimap.
+  await choose(page, 'View', 'Graph minimap');
+  await expect.soft(page.locator('.react-flow__minimap')).toBeVisible();
+  await fitGraph(page);
+  // Every block lies inside the visible graph, not behind a panel or the minimap.
   await expect.poll(async () => page.evaluate(() => {
     const pane = document.querySelector('.react-flow__pane')!.getBoundingClientRect();
     const minimap = document.querySelector('.react-flow__minimap')?.getBoundingClientRect();
@@ -122,7 +130,7 @@ test('F08 F10: an opened example is framed on the canvas', async ({ page }) => {
     }).map((element) => element.getAttribute('data-id'));
   }), { timeout: 10_000 }).toEqual([]);
   await page.locator('.react-flow__node[data-id="force_b"]').click();
-  await expect.soft(page.locator('.selected-badge')).toBeVisible();
+  await expect.soft(properties(page, 'Force Vector')).toBeVisible();
 });
 
 test('F107: opening an example disables every control that changes the current project until the copy opens', async ({ page }) => {
@@ -136,17 +144,14 @@ test('F107: opening an example disables every control that changes the current p
     await held;
     return route.fallback();
   });
-  await page.getByLabel('Load example').selectOption({ label: 'Physics · Add two forces' });
+  await openExample(page, 'Physics · Add two forces');
   await expect(page.getByRole('status').filter({ hasText: 'Opening example…' })).toBeVisible();
-  for (const name of ['New project', 'Create scene', 'Save project', 'Compile scene', 'Render scene', 'Import project', 'Delete project']) {
-    await expect.soft(page.getByRole('button', { name, exact: true }), `${name} while an example opens`).toBeDisabled();
+  // New, Save, Import, Compile and Delete are in these menus; a menu that cannot open cannot run them.
+  for (const menu of ['File', 'Edit', 'Open', 'Scene'] as const) {
+    await expect.soft(menuButton(page, menu), `${menu} menu while an example opens`).toBeDisabled();
   }
-  for (const label of ['Load example', 'Open project']) {
-    await expect.soft(page.getByLabel(label), `${label} while an example opens`).toBeDisabled();
-  }
+  await expect.soft(page.getByRole('button', { name: 'Render scene' }), 'Render while an example opens').toBeDisabled();
   await expect.soft(page.getByLabel('Project name'), 'project name while an example opens').not.toBeEditable();
-  const scenes = page.getByLabel('Active scene');
-  if (await scenes.count()) await expect.soft(scenes, 'scene list while an example opens').toBeDisabled();
   // Keyboard shortcuts do not save or compile the project that is being replaced.
   const sideEffects: string[] = [];
   const recordSideEffect = (request: { method(): string; url(): string }) => {
@@ -168,10 +173,10 @@ test('F107: opening an example disables every control that changes the current p
   await page.route('**/api/projects', (route) => route.request().method() === 'POST'
     ? route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: crypto.randomUUID() }) })
     : route.fallback());
-  await page.getByLabel('Load example').selectOption({ label: 'Algebra · Shift a parabola' });
+  await openExample(page, 'Algebra · Shift a parabola');
   await expect.soft(toast(page)).toContainText('Created an editable copy of Algebra · Shift a parabola but could not open it:');
   await expect.soft(toast(page)).toContainText('Open it from the Open menu.');
-  await expect.soft(page.getByLabel('Load example')).toBeEnabled();
+  await expect.soft(menuButton(page, 'Open')).toBeEnabled();
   // The editor still shows the copy that did open, and an edit to it survives a reload there.
   await page.unroute('**/api/projects');
   await page.getByLabel('Project name').fill('Forces after a failed open');
@@ -191,17 +196,16 @@ test('F03 F04: API offline screen with Retry, and engine status', async ({ page,
   await expect.soft(page.getByLabel('Project name')).toBeVisible({ timeout: 30_000 });
 
   const health = await (await request.get('/api/health')).json() as { manimCE?: string; ffmpeg?: boolean; latex?: boolean };
-  await expect.soft(page.locator('.engine-status')).toHaveText(health.manimCE ? 'ManimCE ready' : 'Manim unavailable');
-  const footer = page.locator('.app-footer');
-  await expect.soft(footer).toContainText(health.manimCE ? `ManimCE ${health.manimCE}` : 'ManimCE offline');
-  await expect.soft(footer).toContainText(health.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing');
-  await expect.soft(footer).toContainText(health.latex ? 'LaTeX ready' : 'LaTeX missing');
-  await expect.soft(footer, 'a local editor says the work stays on this computer').toContainText('LOCAL WORKSPACE');
+  const engine = page.getByRole('status', { name: 'Renderer status' });
+  await expect.soft(engine).toHaveText(health.manimCE ? 'ManimCE ready' : 'Manim unavailable');
+  await expect.soft(engine).toHaveAttribute('title', [health.manimCE ? `ManimCE ${health.manimCE}` : 'ManimCE not found',
+    health.ffmpeg ? 'FFmpeg ready' : 'FFmpeg missing', health.latex ? 'LaTeX ready' : 'LaTeX missing'].join(' · '));
+  await expect.soft(page.locator('.status-workspace'), 'a local editor says the work stays on this computer').toHaveText('Local workspace');
 });
 
 test('F11 F12: export a project and import it back; reject unsupported files clearly', async ({ page }, testInfo) => {
   await freshStarter(page, 'Export story');
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export project' }).click()]);
+  const [download] = await Promise.all([page.waitForEvent('download'), choose(page, 'File', 'Export project')]);
   expect.soft(download.suggestedFilename()).toBe('export-story.json');
   const file = testInfo.outputPath('export-story.json');
   await download.saveAs(file);
@@ -211,7 +215,7 @@ test('F11 F12: export a project and import it back; reject unsupported files cle
   expect.soft(portable.project.graph.nodes).toHaveLength(3);
   await expect.soft(toast(page)).toHaveText('Exported the project with 0 embedded assets.');
 
-  await page.getByRole('button', { name: 'New project' }).click();
+  await choose(page, 'File', 'New project');
   const input = page.locator('input[type="file"][accept*="json"]');
   await input.setInputFiles(file);
   await expect.soft(toast(page)).toHaveText('Project imported. Save it to add it to your library.');
@@ -227,28 +231,26 @@ test('F11 F12: export a project and import it back; reject unsupported files cle
 test('F13 F14 F106: create, switch, rename and delete scenes', async ({ page }) => {
   const name = unique('Scenes story');
   await freshStarter(page, name);
-  await page.getByRole('button', { name: 'Create scene', exact: true }).click();
+  await choose(page, 'Scene', 'Create scene');
   await expect.soft(toast(page)).toHaveText(`Created a scene in ${name}.`);
-  const sceneSelect = page.getByLabel('Active scene');
-  await expect.soft(sceneSelect.locator('option')).toHaveCount(2);
-  const options = await sceneSelect.locator('option').allTextContents();
-  await sceneSelect.selectOption({ label: options[1] });
+  // The scenes are the items of the menu that can be ticked.
+  const scenes = async () => (await menuItems(page, 'Scene')).and(page.getByRole('menuitemcheckbox'));
+  await expect.soft(await scenes()).toHaveCount(2);
+  const options = await (await scenes()).locator('.grow').allTextContents();
+  await choose(page, 'Scene', options[0]);
   await expect.soft(toast(page)).toHaveText('Scene switched. Save the project to persist the selection.');
-  await sceneSelect.selectOption({ label: options[0] });
   await expect.soft(nodes(page)).toHaveCount(3);
 
   // F106: rename the active scene, delete one, and the last scene cannot be deleted.
-  await expect.soft(page.getByRole('button', { name: 'Rename scene' })).toBeVisible();
-  await expect.soft(page.getByRole('button', { name: 'Delete scene' })).toBeVisible();
   page.once('dialog', (prompt) => void prompt.accept('Opening'));
-  await page.getByRole('button', { name: 'Rename scene' }).click();
+  await choose(page, 'Scene', 'Rename scene');
   await expect.soft(toast(page)).toHaveText('Renamed the scene to Opening.');
-  await expect.soft(sceneSelect.locator('option', { hasText: 'Opening' })).toHaveCount(1);
+  await expect.soft(await menuItems(page, 'Scene', 'Opening')).toHaveCount(1);
   page.once('dialog', (confirm) => void confirm.accept());
-  await page.getByRole('button', { name: 'Delete scene' }).click();
+  await choose(page, 'Scene', 'Delete scene');
   await expect.soft(toast(page)).toHaveText('Deleted the scene Opening.');
-  await expect.soft(sceneSelect.locator('option')).toHaveCount(1);
-  await expect.soft(page.getByRole('button', { name: 'Delete scene' })).toBeDisabled();
+  await expect.soft(await scenes()).toHaveCount(1);
+  await expect.soft(await menuItems(page, 'Scene', 'Delete scene')).toBeDisabled();
   const saved = await (await page.request.get('/api/projects')).json() as Array<{ name: string; scenes: Array<{ name: string }> }>;
   expect.soft(saved.find((project) => project.name === name)?.scenes.map((scene) => scene.name)).toEqual([options[1]]);
 });
@@ -256,22 +258,16 @@ test('F13 F14 F106: create, switch, rename and delete scenes', async ({ page }) 
 test('F16 F17 F18 F19 F20 F24 F34 F96: library filters, search, add, drag, hints and help', async ({ page }) => {
   await freshStarter(page);
   // F16
-  const categories = page.getByRole('tablist', { name: 'Component categories' });
-  await categories.getByRole('tab', { name: 'Geometry' }).click();
-  const subcategories = page.getByRole('tablist', { name: 'Component subcategories' });
-  await expect.soft(subcategories.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
-  const firstSub = subcategories.getByRole('tab').nth(1);
-  const subName = (await firstSub.textContent())!;
-  await firstSub.click();
-  await expect.soft(page.locator('.library-item').first()).toBeVisible();
-  await categories.getByRole('tab', { name: 'All' }).click();
-  await expect.soft(subcategories.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
-  expect.soft(subName).not.toBe('All');
+  const geometry = await browseBlocks(page, 'Geometry');
+  await expect.soft(geometry.locator(blockItem(page, 'Circle'))).toBeVisible();
+  await expect.soft((await browseBlocks(page, 'Geometry', 'Paths & Constructions')).locator(blockItem(page, 'Dashed Line'))).toBeVisible();
+  await page.locator('.tree').getByRole('button', { name: /^Geometry/ }).click();
+  await expect.soft(geometry).toHaveCount(0);
 
   // F17: search, empty result, '/' focuses, Escape clears.
-  const search = page.getByPlaceholder('Find a block or lesson…');
+  const search = await openBlocks(page);
   await search.fill('zzzz-nothing');
-  await expect.soft(page.locator('.empty-list')).toHaveText('No components match “zzzz-nothing”.');
+  await expect.soft(page.getByText('No blocks match “zzzz-nothing”.')).toBeVisible();
   await clickEmptyCanvas(page);
   await page.keyboard.press('/');
   await expect.soft(search).toBeFocused();
@@ -281,38 +277,39 @@ test('F16 F17 F18 F19 F20 F24 F34 F96: library filters, search, add, drag, hints
 
   // F18: click adds a selected node; F20: required inputs are named.
   await search.fill('square');
-  const square = page.locator('.library-item').filter({ has: page.locator('strong', { hasText: /^Square$/ }) }).first();
-  await square.click();
+  await blockItem(page, 'Square').click();
   await expect.soft(nodes(page)).toHaveCount(4);
-  await expect.soft(page.locator('.selected-badge')).toBeVisible();
+  await expect.soft(properties(page, 'Square')).toBeVisible();
   await search.fill('fade in');
-  await expect.soft(page.locator('.library-item').filter({ has: page.locator('strong', { hasText: /^Fade In$/ }) }).first()).toContainText(/Needs/);
+  await expect.soft(blockItem(page, 'Fade In')).toHaveAttribute('title', /Needs/);
+  await blockItem(page, 'Fade In').hover();
+  await expect.soft(page.locator('.status')).toContainText(/Fade In: .*Needs/);
 
   // F19: drag onto the canvas.
   await search.fill('triangle');
-  const triangle = page.locator('.library-item').filter({ has: page.locator('strong', { hasText: /^Triangle$/ }) }).first();
-  await triangle.dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 200, y: 300 } });
+  await blockItem(page, 'Triangle').dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 200, y: 300 } });
   await expect.soft(nodes(page)).toHaveCount(5);
   await search.fill('');
 
   // F24, F34
   const count = (await (await page.request.get('/api/components')).json() as unknown[]).length;
-  await expect.soft(page.locator('.library-footer')).toContainText(`${count} registered blocks`);
-  await expect.soft(page.locator('.hint-chip').nth(0)).toHaveText(/SPACE\s*pan/);
-  await expect.soft(page.locator('.hint-chip').nth(1)).toHaveText(/Ctrl\s*\+\s*↵\s*compile/);
+  await expect.soft(search).toHaveAttribute('placeholder', `Search ${count} blocks`);
+  await expect.soft(await menuItems(page, 'File', 'Compile Python')).toContainText(/Ctrl\s*\+\s*Enter/);
+  await page.keyboard.press('Escape');
 
   // F96: the help button explains how to build a scene.
   await page.getByRole('button', { name: 'Component help' }).click();
   const help = page.getByRole('note', { name: 'How to build a scene' });
   await expect.soft(help).toBeVisible({ timeout: 3_000 });
-  await expect.soft(help).toContainText(/drag it onto the canvas/);
-  await expect.soft(help).toContainText(/Timeline/);
+  await expect.soft(help).toContainText(/drag it onto the graph/);
+  await expect.soft(help).toContainText(/timeline/);
   await page.getByRole('button', { name: 'Component help' }).click();
   await expect.soft(help).toBeHidden();
 });
 
 test('F21 F22 F23: save, insert and delete a reusable graph', async ({ page }) => {
   await freshStarter(page);
+  await openBlocks(page);
   await page.getByRole('button', { name: 'Save graph as reusable component' }).click();
   const dialog = page.getByRole('dialog', { name: 'Save graph to your library' });
   await expect.soft(dialog).toBeVisible();
@@ -323,6 +320,7 @@ test('F21 F22 F23: save, insert and delete a reusable graph', async ({ page }) =
   await dialog.getByLabel('Name').fill(name);
   await dialog.getByRole('button', { name: 'Save graph' }).click();
   await expect.soft(toast(page)).toHaveText(`Saved “${name}” as a reusable graph. It is now included in component retrieval.`);
+  await browseBlocks(page, 'Your blocks');
   const row = page.locator('.saved-graph-row').filter({ hasText: name });
   await expect.soft(row).toHaveCount(1);
 
@@ -338,7 +336,8 @@ test('F21 F22 F23: save, insert and delete a reusable graph', async ({ page }) =
 
 test('F25: resize panels with the keyboard; sizes persist', async ({ page }) => {
   await freshStarter(page);
-  const library = page.getByRole('separator', { name: 'Resize component library' });
+  await openBlocks(page);
+  const library = page.getByRole('separator', { name: 'Resize side panel' });
   const start = Number(await library.getAttribute('aria-valuenow'));
   await library.focus();
   await page.keyboard.press('ArrowLeft');
@@ -348,29 +347,28 @@ test('F25: resize panels with the keyboard; sizes persist', async ({ page }) => 
   for (let index = 0; index < 20; index += 1) await page.keyboard.press('Shift+ArrowRight');
   await expect.soft(library).toHaveAttribute('aria-valuenow', '300');
   await page.reload();
-  await expect.soft(page.getByRole('separator', { name: 'Resize component library' })).toHaveAttribute('aria-valuenow', '300');
+  await expect.soft(page.getByRole('separator', { name: 'Resize side panel' })).toHaveAttribute('aria-valuenow', '300');
   expect.soft(after).toBeLessThan(start);
 });
 
 test('F26 F27 F28 F29 F30 F31 F32 F33: wire, refuse, delete, select, undo, copy and empty canvas', async ({ page }) => {
   await freshStarter(page);
-  const counts = page.locator('.canvas-location small');
-  await expect.soft(counts).toHaveText(/3 nodes\s*·\s*2 connections/);
+  await expectGraph(page, 3, 2);
 
   // F26: connect the circle to a new Fade Out.
-  await addFromLibrary(page, 'fade out', 'Fade Out');
+  await addBlock(page, 'fade out', 'Fade Out');
   const fade = node(page, 'Fade Out');
   await connect(page, node(page, 'Circle').locator('.react-flow__handle.source').first(), fade.locator('.react-flow__handle.target').first());
-  await expect.soft(counts).toHaveText(/4 nodes\s*·\s*3 connections/);
+  await expectGraph(page, 4, 3);
   // F27: a second wire into the same single input is refused.
-  await addFromLibrary(page, 'square', 'Square');
+  await addBlock(page, 'square', 'Square');
   await connect(page, node(page, 'Square').locator('.react-flow__handle.source').first(), fade.locator('.react-flow__handle.target').first());
-  await expect.soft(counts).toHaveText(/5 nodes\s*·\s*3 connections/);
+  await expectGraph(page, 5, 3);
 
   // F29: select and clear.
   await node(page, 'Square').click();
-  await expect.soft(page.locator('.selected-badge')).toBeVisible();
-  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await expect.soft(properties(page, 'Square')).toBeVisible();
+  await choose(page, 'Edit', 'Clear selection');
   await expect.soft(page.getByText('Nothing selected')).toBeVisible();
   await node(page, 'Square').click();
   await clickEmptyCanvas(page);
@@ -379,27 +377,29 @@ test('F26 F27 F28 F29 F30 F31 F32 F33: wire, refuse, delete, select, undo, copy 
   // F28 + F30: delete with its wires and events, undo, redo.
   await node(page, 'Circle').click();
   await page.keyboard.press('Delete');
-  await expect.soft(counts).toHaveText(/4 nodes\s*·\s*0 connections/);
+  await expectGraph(page, 4, 0);
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.soft(counts).toHaveText(/5 nodes\s*·\s*3 connections/);
+  await expectGraph(page, 5, 3);
   await page.keyboard.press('Control+Shift+z');
-  await expect.soft(counts).toHaveText(/4 nodes\s*·\s*0 connections/);
+  await expectGraph(page, 4, 0);
   await page.keyboard.press('Control+z');
-  await expect.soft(counts).toHaveText(/5 nodes\s*·\s*3 connections/);
+  await expectGraph(page, 5, 3);
   await page.keyboard.press('Control+y');
-  await expect.soft(counts).toHaveText(/4 nodes\s*·\s*0 connections/);
+  await expectGraph(page, 4, 0);
   await page.keyboard.press('Control+z');
 
   // F31: copy, paste, duplicate.
   await node(page, 'Square').click();
   await page.keyboard.press('Control+c');
-  await expect.soft(page.getByRole('button', { name: 'Paste nodes' })).toBeEnabled();
+  await expect.soft(await menuItems(page, 'Edit', 'Paste blocks')).toBeEnabled();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Control+v');
   await expect.soft(nodes(page)).toHaveCount(6);
   await page.keyboard.press('Control+d');
   await expect.soft(nodes(page)).toHaveCount(7);
 
-  // F32 (E25): the Fit view button keeps every block clear of the minimap, and an empty canvas invites the first block.
+  // F32 (E25): Fit keeps every block clear of the minimap, and an empty graph invites the first block.
+  await choose(page, 'View', 'Graph minimap');
   const blocksUnderMinimap = () => page.evaluate(() => {
     const minimap = document.querySelector('.react-flow__minimap')!.getBoundingClientRect();
     return Array.from(document.querySelectorAll('.react-flow__node'), (block) => block.getBoundingClientRect())
@@ -407,17 +407,16 @@ test('F26 F27 F28 F29 F30 F31 F32 F33: wire, refuse, delete, select, undo, copy 
       .length;
   });
   for (let guard = 0; guard < 12 && await nodes(page).count(); guard += 1) {
-    await page.locator('.react-flow__controls-fitview').click();
-    await expect.configure({ soft: true }).poll(blocksUnderMinimap, { message: 'after Fit view no block sits under the minimap' }).toBe(0);
+    await fitGraph(page);
+    await expect.configure({ soft: true }).poll(blocksUnderMinimap, { message: 'after Fit no block sits under the minimap' }).toBe(0);
     // Pasted copies cascade 36 units over the block they copy, so click the title strip, which stays visible.
     const first = nodes(page).first();
     const clicked = await first.locator('.node-title').click({ timeout: 5_000 }).then(() => true, () => false);
-    expect.soft(clicked, 'after Fit view every block can be clicked').toBe(true);
+    expect.soft(clicked, 'after Fit every block can be clicked').toBe(true);
     if (!clicked) await first.dispatchEvent('click');
     await page.keyboard.press('Delete');
   }
-  await expect.soft(page.getByText('Start with a component')).toBeVisible();
-  await expect.soft(page.locator('.react-flow__minimap')).toBeVisible();
+  await expect.soft(page.getByText('Start with a block')).toBeVisible();
 });
 
 test('F35 F37 F38 F39: edit parameters, see ports, add to timeline, explain needs a model', async ({ page }) => {
@@ -429,66 +428,69 @@ test('F35 F37 F38 F39: edit parameters, see ports, add to timeline, explain need
   await expect.soft(node(page, 'Circle')).toContainText('2.5');
   await expect.soft(saveState(page)).toHaveText('Not saved');
   // F37
-  await expect.soft(page.locator('.properties-panel')).toContainText(/OUT/);
+  await expect.soft(page.getByRole('complementary', { name: 'Properties' })).toContainText(/Outputs/);
   // F38: a new animation is scheduled at the end; once its event is removed, Add to timeline puts it back.
-  await addFromLibrary(page, 'fade in', 'Fade In');
-  await expect.soft(page.locator('.timeline-event-brief')).toHaveText(/Timeline · starts 2\.7s · 1\.0s/);
+  await addBlock(page, 'fade in', 'Fade In');
+  await expect.soft(page.getByRole('spinbutton', { name: 'Start', exact: true })).toHaveValue('2.70');
+  await expect.soft(page.getByRole('spinbutton', { name: 'Duration', exact: true })).toHaveValue('1.00');
   await dockTab(page, 'Timeline').click();
   await page.locator('.timeline-rows > *').filter({ hasText: 'Fade In' }).getByTitle('Remove event').click();
   await node(page, 'Fade In').click();
   await page.getByRole('button', { name: 'Add to timeline' }).click();
-  await expect.soft(page.locator('.timeline-event-brief')).toHaveText(/Timeline · starts 2\.7s · 1\.0s/);
+  await expect.soft(page.getByRole('spinbutton', { name: 'Start', exact: true })).toHaveValue('2.70');
+  await expect.soft(page.getByRole('spinbutton', { name: 'Duration', exact: true })).toHaveValue('1.00');
   // F39: without a model the explanation is unavailable.
   await node(page, 'Circle').click();
-  await expect.soft(page.getByText('LLM unavailable')).toBeVisible();
+  await expect.soft(page.getByText('Needs a language model')).toBeVisible();
 });
 
 test('F41 F42 F43 F44: timeline events, limits, removal, playhead, zoom and reset', async ({ page }) => {
   await freshStarter(page);
   await dockTab(page, 'Timeline').click();
-  await addFromLibrary(page, 'fade out', 'Fade Out');
+  await addBlock(page, 'fade out', 'Fade Out');
   // F41: a new animation is scheduled at the end; after removing it, the row offers to add it again.
-  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('2.7');
+  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('2.70');
   await page.locator('.timeline-rows > *').filter({ hasText: 'Fade Out' }).getByTitle('Remove event').click();
   await page.locator('.add-event-inline').first().click();
-  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('2.7');
-  await expect.soft(page.getByLabel('Fade Out duration')).toHaveValue('1');
+  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('2.70');
+  await expect.soft(page.getByLabel('Fade Out duration')).toHaveValue('1.00');
   await page.getByLabel('Fade Out start').fill('-3');
-  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('0');
+  await page.getByLabel('Fade Out start').press('Enter');
+  await expect.soft(page.getByLabel('Fade Out start')).toHaveValue('0.00');
   await page.getByLabel('Fade Out duration').fill('0');
-  await expect.soft(page.getByLabel('Fade Out duration')).toHaveValue('0.1');
-  const easing = await page.getByLabel('Fade Out easing').locator('option').allTextContents();
-  expect.soft(easing.join(',')).toMatch(/Linear.*Smooth/);
+  await page.getByLabel('Fade Out duration').press('Tab');
+  await expect.soft(page.getByLabel('Fade Out duration')).toHaveValue('0.10');
+  await node(page, 'Fade Out').click();
+  const easings = page.getByRole('group', { name: 'Easing' }).getByRole('button');
+  expect.soft(await easings.evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')))).toEqual(['Linear', 'Smooth', 'Ease in', 'Ease out', 'Ease in/out']);
   await page.locator('.timeline-rows > *').filter({ hasText: 'Fade Out' }).getByTitle('Remove event').click();
   await expect.soft(page.getByLabel('Fade Out start')).toHaveCount(0);
   await expect.soft(page.locator('.add-event-inline')).toHaveCount(1);
   // F43: clear the timeline, then undo.
   await page.getByTitle('Clear timeline').click();
-  await expect.soft(page.getByLabel(/ start$/)).toHaveCount(0);
+  await expect.soft(rowTimes(page, 'start')).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.soft(page.getByLabel(/ start$/)).toHaveCount(2);
+  await expect.soft(rowTimes(page, 'start')).toHaveCount(2);
   // F44
   const playhead = page.getByLabel('Timeline playhead');
   await playhead.press('End');
   // The ruler is never shorter than 4 s.
   await expect.soft(playhead).toHaveValue('4');
   await page.getByLabel('Timeline zoom').fill('2');
-  await page.getByRole('button', { name: 'RESET' }).click();
+  await page.getByRole('button', { name: 'Go to start' }).click();
   await expect.soft(playhead).toHaveValue('0');
 });
 
 test('F45: projectile motion only offers linear easing', async ({ page }) => {
   await page.goto('/');
-  await page.getByLabel('Load example').selectOption({ label: 'Physics · Projectile motion' });
+  await openExample(page, 'Physics · Projectile motion');
   await expect(toast(page)).toContainText('Opened an editable copy');
   await dockTab(page, 'Timeline').click();
-  const easing = page.getByLabel(/Move Along Path easing/);
-  await expect.soft(easing).toHaveCount(1);
-  if (await easing.count()) {
-    const enabled = await easing.locator('option:not([disabled])').allTextContents();
-    expect.soft(enabled).toEqual(['Linear']);
-    await expect.soft(easing).toHaveAttribute('title', /linear easing/i);
-  }
+  await node(page, 'Move Along Path').click();
+  const easing = page.getByRole('group', { name: 'Easing' });
+  await expect.soft(easing.locator('button:not(:disabled)')).toHaveCount(1);
+  await expect.soft(easing.getByRole('button', { name: 'Linear' })).toBeEnabled();
+  await expect.soft(easing.getByRole('button', { name: 'Smooth' })).toHaveAttribute('title', /linear easing/i);
 });
 
 test('F47 F48 F49 F50 F51: compile, issues, source line, export and stale code', async ({ page }) => {
@@ -496,10 +498,33 @@ test('F47 F48 F49 F50 F51: compile, issues, source line, export and stale code',
   await clickEmptyCanvas(page);
   await page.keyboard.press('Control+Enter');
   await expect.soft(toast(page)).toHaveText('Graph validated and compiled to ManimCE Python.');
-  await expect.soft(dockTab(page, 'Code')).toHaveClass(/active/);
+  await expect.soft(dockTab(page, 'Python')).toHaveClass(/\bon\b/);
   await expect.soft(page.locator('.code-panel')).toContainText('GENERATED PYTHON');
   await node(page, 'Circle').click();
   await expect.soft(page.locator('.code-gutter')).toContainText(/Selected block · line \d+/);
+  // Compiling from a block keeps it selected.
+  const compiled = page.waitForResponse('**/api/graphs/compile');
+  await page.keyboard.press('Control+Enter');
+  await compiled;
+  await expect.soft(properties(page, 'Circle')).toBeVisible();
+  const source = page.getByRole('region', { name: 'Generated ManimCE Python source' });
+  const selected = source.locator('[aria-current="location"] code');
+  const selectedText = await selected.evaluate((line) => {
+    const region = line.closest<HTMLElement>('[role="region"]')!;
+    region.focus();
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(line);
+    region.addEventListener('copy', (event) => {
+      event.preventDefault(); // Observe native Ctrl+C without overwriting the OS clipboard.
+      region.dataset.e2eSourceCopy = selection.toString();
+    }, { once: true });
+    return line.textContent!;
+  });
+  await page.keyboard.press('Control+c');
+  await expect(source).toHaveAttribute('data-e2e-source-copy', selectedText);
+  // Editing and transport keys while reading source must not act on the canvas.
+  await source.dispatchEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true });
+  await expect(nodes(page)).toHaveCount(3);
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export Python' }).click()]);
   expect.soft(download.suggestedFilename()).toBe('compile-story.py');
   // F51
@@ -512,7 +537,7 @@ test('F47 F48 F49 F50 F51: compile, issues, source line, export and stale code',
   // F48: a broken graph lists issues that focus the block.
   await page.locator('.react-flow__edge').first().click();
   await page.keyboard.press('Delete');
-  await page.getByRole('button', { name: 'Compile scene' }).click();
+  await choose(page, 'File', 'Compile Python');
   await expect.soft(page.locator('.code-issues button').first()).toBeVisible();
 });
 
@@ -532,20 +557,17 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80 F109 F110: preview, quality, r
   await expect.soft(page.locator('.preview-controls')).toContainText(/0\.00s · \d+\.\d\ds/);
 
   // F56
-  await page.getByLabel('Render quality').selectOption('production');
-  await expect.soft(page.locator('.preview-quality')).toContainText('1080p export');
-  await page.getByLabel('Render quality').selectOption('preview');
-  await expect.soft(page.locator('.preview-quality')).toContainText('480p preview');
+  await chooseQuality(page, 'Production');
+  await expect.soft(page.getByRole('button', { name: 'Render scene' })).toHaveAttribute('title', /1080p/);
+  await chooseQuality(page, 'Preview');
+  await expect.soft(page.getByRole('button', { name: 'Render scene' })).toHaveAttribute('title', /480p/);
 
-  // F57 + F78: a started render shows its progress in the preview panel, keeps the dock tab, and can be cancelled.
+  // F57 + F78: a started render keeps the dock tab and can be cancelled from the top bar.
   await page.getByRole('button', { name: 'Render scene' }).click();
-  await expect.soft(dockTab(page, 'History')).toHaveClass(/active/);
-  const cancel = page.locator('.preview-controls').getByRole('button', { name: 'Cancel' });
-  if (await cancel.isVisible({ timeout: 10_000 }).catch(() => false)) {
-    await cancel.click();
-    await dockTab(page, 'Logs').click();
-    await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('cancelled', { timeout: 30_000 });
-  }
+  await expect.soft(dockTab(page, 'History')).toHaveClass(/\bon\b/);
+  await page.getByRole('banner').getByRole('button', { name: 'Cancel' }).click();
+  await dockTab(page, 'Log').click();
+  await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('cancelled', { timeout: 30_000 });
   await dockTab(page, 'Timeline').click();
 
   // F58, F60, F65: a full render plays, downloads and appears in history.
@@ -555,13 +577,13 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80 F109 F110: preview, quality, r
     await page.reload();
     await page.getByRole('button', { name: 'Render scene' }).click();
   }
-  await expect.soft(toast(page)).toHaveText('Render finished. MP4 artifact verified.', { timeout: 180_000 });
+  await expect.soft(toast(page)).toHaveText(/^Render finished\. MP4 artifact verified\./, { timeout: 180_000 });
   await expect.soft(page.locator('.preview-stage video')).toBeVisible();
   await expect.soft(page.getByRole('link', { name: 'Download MP4' })).toBeVisible();
   await expect.soft(page.getByRole('link', { name: 'Manifest' })).toBeVisible();
   // A finished render leaves the dock where it was; the raw console stays one click away.
-  await expect.soft(dockTab(page, 'Timeline')).toHaveClass(/active/);
-  await dockTab(page, 'Logs').click();
+  await expect.soft(dockTab(page, 'Timeline')).toHaveClass(/\bon\b/);
+  await dockTab(page, 'Log').click();
   await expect.soft(page.locator('.dock-actions .job-chip')).toHaveText('succeeded');
   await dockTab(page, 'Timeline').click();
   await page.getByLabel('Timeline playhead').fill('1.5');
@@ -578,9 +600,9 @@ test('F54 F56 F57 F58 F60 F61 F65 F67 F78 F79 F80 F109 F110: preview, quality, r
   await expect.soft(page.getByText('STALE OUTPUT')).toBeVisible();
 
   // F80: every dock tab opens its panel.
-  for (const tab of ['Timeline', 'History', 'Assets', 'Code', 'AI Search', 'Logs']) {
+  for (const tab of ['Timeline', 'Python', 'Log', 'History', 'Assets']) {
     await dockTab(page, tab).click();
-    await expect.soft(dockTab(page, tab)).toHaveClass(/active/);
+    await expect.soft(dockTab(page, tab)).toHaveClass(/\bon\b/);
   }
 
   // F110: Storage in History lists this project's MP4; F109: deleting the render frees it.
@@ -623,19 +645,20 @@ test('F68 F69: upload, download and delete an asset', async ({ page }) => {
 
 test('F72 F73 F76: AI search without a model', async ({ page }) => {
   await freshStarter(page);
-  await dockTab(page, 'AI Search').click();
-  const prompt = page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…');
+  await openAsk(page);
+  const prompt = page.getByRole('textbox', { name: 'Describe a change' });
   await prompt.fill('fade the circle in');
   await page.getByRole('button', { name: 'Suggest animations' }).click();
   const results = page.locator('.search-results > *');
   await expect.soft(results.first()).toBeVisible();
   const health = await (await page.request.get('/api/health')).json() as { llmConfigured?: boolean; semanticRetrievalConfigured?: boolean };
   if (!health.llmConfigured) {
-    await expect.soft(page.getByRole('button', { name: 'Generate graph' })).toBeDisabled();
+    await expect.soft(page.getByRole('button', { name: 'Propose the change' })).toBeDisabled();
     await expect.soft(page.getByRole('button', { name: 'Create animation' })).toBeDisabled();
   }
   if (!health.semanticRetrievalConfigured) await expect.soft(page.getByRole('button', { name: /Build search index/ })).toHaveCount(0);
   // Locally the knowledge index is yours to refresh; hosted mode hides it (e2e/hosted-lifecycle.spec.ts).
+  await page.getByText('What is sent, and the search index').click();
   await expect.soft(page.getByRole('button', { name: 'Refresh Manim docs' })).toBeVisible();
 });
 
@@ -680,9 +703,9 @@ const STORYBOARD = {
 
 async function startMockRun(page: Page) {
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await dockTab(page, 'AI Search').click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Explain the derivative of x squared');
+  await choose(page, 'File', 'New project');
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Explain the derivative of x squared');
   await page.getByRole('button', { name: 'Create animation' }).click();
   return page.getByRole('region', { name: 'AI animation pipeline' });
 }

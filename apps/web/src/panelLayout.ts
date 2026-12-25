@@ -1,7 +1,7 @@
 export type PanelSide = 'library' | 'inspector';
 export type PanelSizes = { library: number; inspector: number };
 
-export const DEFAULT_PANEL_SIZES: PanelSizes = { library: 235, inspector: 314 };
+export const DEFAULT_PANEL_SIZES: PanelSizes = { library: 236, inspector: 272 };
 const PANEL_SIZE_BOUNDS: Record<PanelSide, { min: number; max: number }> = {
   library: { min: 180, max: 300 },
   inspector: { min: 240, max: 360 },

@@ -11,8 +11,9 @@ from ..catalog.three_d import three_d_parameter_error
 from ..formula_tex import brace_error, formula_error, normalize_formula
 from ..registry import COMPONENT_BY_ID
 from ..schemas import NodeGraph
-from ..verification.safe_expression import InvalidExpression, parse_expression
+from ..verification.safe_expression import InvalidExpression
 from ..verification.safe_expression import finite_number as _finite_number
+from ..verification.written_formula import read_formula
 
 _HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 _EXPRESSION_VARS: dict[str, set[str]] = {
@@ -170,7 +171,7 @@ def _check_expression(name: str, value: Any, spec: dict[str, Any]) -> str | None
         return f"'{name}' must be a short expression string."
     variables = _EXPRESSION_VARS.get(spec["type"], {"x"})
     try:
-        parse_expression(value, variables)
+        read_formula(value, variables)
     except InvalidExpression as error:
         return str(error)
     return None
@@ -207,6 +208,16 @@ def _check_parameter(name: str, value: Any, spec: dict[str, Any]) -> str | None:
     return checker(name, value, spec) if checker is not None else None
 
 
+def _normalize_parameter(value: Any, spec: dict[str, Any]) -> Any:
+    """Spell a function of x (2x, x^2) for the restricted grammar; one that cannot be read stays as it is for its check."""
+    if spec["type"] not in _EXPRESSION_VARS or not isinstance(value, str):
+        return _normalize_tex(value, spec)
+    try:
+        return read_formula(value, _EXPRESSION_VARS[spec["type"]])
+    except InvalidExpression:
+        return value
+
+
 def _normalize_tex(value: Any, spec: dict[str, Any]) -> Any:
     """Rewrite Unicode math in parameters rendered as TeX; other values are returned unchanged."""
     if spec["type"] != "formula" and not spec.get("tex"):
@@ -238,7 +249,7 @@ def validate_node_parameters(
             issue("parameter.unknown", f"'{name}' is not a parameter of {definition['name']}.", node_id=node.id, parameters=(name,))
         values = {name: spec["default"] for name, spec in parameter_specs.items()}
         values.update(
-            (name, _normalize_tex(value, parameter_specs[name]))
+            (name, _normalize_parameter(value, parameter_specs[name]))
             for name, value in node.parameters.items()
             if name in parameter_specs
         )

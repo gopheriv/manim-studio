@@ -2,6 +2,8 @@ import { expect, test, type Browser, type BrowserContext, type Page, type TestIn
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { accountsFile, csrfHeaders, hostedAccounts, origin, required, signIn, waitOut429 } from './hosted-helpers';
+import { openAsk } from './catalog-helpers';
+import { apiPython } from './python';
 
 /*
  * The account lifecycle on a hosted deployment: operator invite, password reset, password change, sign out
@@ -109,8 +111,8 @@ test('an operator invite enrolls a new account through a single-use link', async
   expect(await redeemAgain(page, invite.token), 'an invite link works once').toBe(400);
   const editor = await signedIn(browser, info);
   // The editor says whose hosted workspace this is, and offers no control the hosted API refuses.
-  await expect(editor.locator('.app-footer')).toContainText(`HOSTED WORKSPACE · ${username}`);
-  await editor.locator('.dock-tab', { hasText: 'AI Search' }).click();
+  await expect(editor.locator('.status-workspace')).toHaveText(`Hosted workspace · ${username}`);
+  await openAsk(editor);
   await expect(editor.getByRole('button', { name: /Refresh Manim docs|Build search index/ })).toHaveCount(0);
 });
 
@@ -193,8 +195,7 @@ test('Download my data exports the account\'s own work and nothing else', async 
   const [download] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('link', { name: 'Download my data' }).click()]);
   const file = info.outputPath('export.zip');
   await download.saveAs(file);
-  const python = process.platform === 'win32' ? 'python' : 'python3';
-  const listing = JSON.parse(execFileSync(python, ['-c', [
+  const listing = JSON.parse(execFileSync(apiPython, ['-c', [
     'import json, sys, zipfile',
     'z = zipfile.ZipFile(sys.argv[1])',
     'other = sys.argv[2].encode()',

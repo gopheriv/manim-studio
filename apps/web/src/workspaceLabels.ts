@@ -3,8 +3,8 @@ export type WorkspaceOwner = { hosted: boolean; username: string | null };
 
 /** The footer label that says whose workspace is open. */
 export function workspaceLabel(owner: WorkspaceOwner): string {
-  if (!owner.hosted) return 'LOCAL WORKSPACE';
-  return owner.username ? `HOSTED WORKSPACE · ${owner.username}` : 'HOSTED WORKSPACE';
+  if (!owner.hosted) return 'Local workspace';
+  return owner.username ? `Hosted workspace · ${owner.username}` : 'Hosted workspace';
 }
 
 /** The confirmation after a save, naming where the project now lives. */

@@ -82,7 +82,7 @@ TEXT_COMPONENTS = [
           {"entries": _p("matrix", [[1, 2], [3, 4]], min_rows=1, max_rows=8, min_cols=1, max_cols=8, min_value=-999, max_value=999),
            "row": _p("integer", 0, min=0, max=7), "column": _p("integer", 0, min=0, max=7), "color": _COLOR},
           tags=["matrix", "entry", "linear algebra"]),
-    _text("typography.mobject_table", "Mobject Table", "Arrange connected visual objects into a compact table grid.", "text_mobject_table",
+    _text("typography.mobject_table", "Object Table", "Arrange connected objects in the rows and columns of a table.", "text_mobject_table",
           {"columns": _p("integer", 2, min=1, max=6)},
           [_port("objects", "Objects", "mobject", required=True, multiple=True)], ["table", "grid", "objects"]),
     _text("typography.number_line_labels", "Number Line Labels", "Draw a number line and place selected numeric labels beneath its ticks.", "text_number_line_labels",

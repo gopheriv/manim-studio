@@ -1,122 +1,85 @@
-/* The status bar already reports ManimCE, so its header chip goes before any action loses its label. 1580 px leaves the
-   project bar room for the Render button's quality tag even with Linux's wider fallback fonts (DM Sans is not bundled). */
-@media (max-width: 1580px) {
-  .engine-status {
-    display: none;
-  }
+/* Narrower windows: the drawer lies over the stage instead of squeezing it, and the bar drops what the menus repeat. */
+@media (max-width: 1260px) {
+  .modes .tab { padding: 0 11px; }
+  .brand-name { display: none; }
 }
 
-/* Action labels give way by priority: secondary ones first, then all but the icons. Every button keeps its tooltip and name. */
-@media (max-width: 1500px) {
-  .top-action-label.secondary {
-    display: none;
-  }
+@media (max-width: 1160px) {
+  .desk { grid-template-columns: 52px 0px minmax(0, 1fr) var(--props); }
+  .drawer.is-open { position: absolute; top: 0; bottom: 0; left: 53px; z-index: 8; width: var(--drawer); box-shadow: var(--shadow); }
+  .centre { grid-column: 3; }
+  .properties-panel { grid-column: 4; }
 }
 
-@media (max-width: 1300px) {
-  .top-action-label {
-    display: none;
-  }
-
-  .workspace-grid {
-    grid-template-columns: var(--library-panel-width, 215px) 9px minmax(320px, 1fr) 9px var(--inspector-panel-width, 290px);
-  }
-
-  .brand-lockup {
-    width: 194px;
-    min-width: 194px;
-  }
-
-  .topbar {
-    gap: 12px;
-  }
-
-  .engine-status {
-    display: none;
-  }
-
-  .project-crumb {
-    display: none;
-  }
-
-  .timeline-ruler,
-  .timeline-row {
-    grid-template-columns: 112px minmax(160px, 1fr) 220px;
-  }
+@media (max-width: 1040px) {
+  .bar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .brand { margin-right: 0; }
+  .status-workspace { display: none; }
 }
 
-@media (max-width: 1050px) {
-  html,
-  body,
-  #root {
-    min-width: 900px;
-  }
+@media (max-height: 760px) {
+  .m-graph .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
-  .studio-shell {
-    min-height: 0;
-    grid-template-rows: 52px minmax(300px, 1fr) 190px 20px;
-    gap: 7px;
-    padding: 0 8px 4px;
-  }
+/* Narrow panels show icons without their labels, which stay available to screen readers and as tooltips. */
+.slim-only { display: none; }
+@container dock (max-width: 880px) {
+  .slim-only { display: block; }
+  .slim-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container dock (max-width: 760px) {
+  .dock-tab { padding: 0 9px; }
+  .zoom-field .range { width: 48px; }
+}
+@container stage (max-width: 430px) {
+  .slim-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
-  .topbar {
-    gap: 8px;
-  }
+/* Phones and small tablets: one column, and the page scrolls. */
+@media (max-width: 900px) {
+  .app { display: block; height: auto; min-height: 100vh; overflow: visible; }
+  .bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; }
+  .bar-start { flex: 1 1 100%; flex-wrap: wrap; height: auto; }
+  .menus { height: auto; }
+  .doc { flex: 1 1 160px; padding: 0; }
+  .acts { flex: 1 1 auto; justify-content: flex-end; }
+  .health { flex-wrap: wrap; height: auto; min-height: 30px; padding: 3px 12px; }
+  .health-text { flex: 1 1 60%; white-space: normal; }
+  .menu-at > .pop { position: static; max-height: calc(100vh - 16px); }
+  .pop, .pop.right { position: fixed; top: 84px; right: 8px; left: 8px; max-width: none; max-height: calc(100vh - 100px); }
+  .desk, .centre, .m-split .upper, .m-graph .upper, .m-stage .upper { display: flex; flex-direction: column; gap: 1px; }
+  .rail { flex-direction: row; padding: 0; }
+  .rail-btn { flex-direction: row; gap: 8px; height: 44px; }
+  .drawer { display: none; }
+  .drawer.is-open { position: static; display: flex; width: auto; height: 70vh; box-shadow: none; }
+  .drawer > * { width: auto; }
+  .stagecol { overflow: visible; }
+  .fit { flex: none; height: calc(min(100vw - 46px, 640px) * .5625 + 78px); }
+  .graphcol { height: 380px; }
+  .m-stage .graphcol, .split { display: none; }
+  .strip, .m-stage .strip { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .m-split .cell:nth-child(odd):nth-last-child(2) { grid-column: auto; }
+  .transport { flex-wrap: wrap; height: auto; min-height: 48px; padding: 4px 8px; }
+  .dock { min-height: 260px; }
+  .dock-content { flex: none; min-height: 200px; height: 340px; }
+  .head { flex-wrap: wrap; height: auto; }
+  .dock-tab-list { overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+  .tl { --left: 172px; }
+  .tl-cols, .track { padding: 0 6px 0 8px; }
+  .row-tools { left: calc(var(--left) - 116px); }
+  .status { flex-wrap: wrap; gap: 4px 14px; min-height: 28px; padding: 4px 12px; overflow: visible; }
+  .workspace-busy { position: fixed; inset: 0; }
+  .stagecol, .dock { flex: none; }
+  .icon, .icon.mini, .btn, .btn.slim, .tab, .modes .tab { min-height: 32px; }
+}
 
-  .brand-lockup {
-    width: 140px;
-    min-width: 140px;
-  }
-
-  .brand-name small {
-    display: none;
-  }
-
-  .project-bar {
-    min-width: 100px;
-    gap: 5px;
-  }
-
-  .project-crumb {
-    display: none;
-  }
-
-  .project-bar > .project-name {
-    flex-basis: 160px;
-  }
-
-  .project-name {
-    min-width: 70px;
-  }
-
-  .top-actions {
-    gap: 4px;
-  }
-
-  .top-actions .button.compact {
-    padding: 0 7px;
-    font-size: 9px;
-  }
-
-  .top-action-label {
-    display: none;
-  }
-
-  .workspace-grid {
-    grid-template-columns: minmax(160px, min(var(--library-panel-width, 235px), 25vw)) 8px minmax(300px, 1fr) 8px minmax(220px, min(var(--inspector-panel-width, 290px), 30vw));
-  }
-
-  .panel-resizer {
-    width: 8px;
-    min-width: 8px;
-  }
-
-  .project-bar > .scene-control {
-    flex-basis: 96px;
-  }
-
-  .approximate-preview .approximate-framing {
-    bottom: auto;
-    top: 6px;
-  }
+@media (max-width: 600px) {
+  .modes .tab { padding: 0 10px; }
+  .vr { display: none; }
+  .acts { gap: 2px; }
+  .acts > .btn { min-width: 68px; }
+  /* Durations stay in the properties panel; the names need the room. */
+  .tl-cols, .track { grid-template-columns: minmax(0, 1fr) 44px; }
+  :is(.tl-cols, .track) > :nth-child(3) { display: none; }
+  .row-tools { left: calc(var(--left) - 58px); }
 }

@@ -10,8 +10,21 @@ from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, JsonValue
 
+from .bypass import active_scene
 from .registry import COMPONENT_BY_ID
-from .schemas import GraphEdge, GraphNode, GraphRequest, NodeGraph, SceneConfig, StrictModel, SymbolicClaim, TimelineEvent, ValidationIssue
+from .schemas import (
+    GraphEdge,
+    GraphNode,
+    GraphRequest,
+    NodeGraph,
+    ParameterBinding,
+    Placement2D,
+    SceneConfig,
+    StrictModel,
+    SymbolicClaim,
+    TimelineEvent,
+    ValidationIssue,
+)
 from .telemetry import stage
 from .temporal import (
     FIXED_OVERLAY_CAMERA_KINDS,
@@ -34,13 +47,11 @@ TEX_MANIM_SYMBOLS = frozenset({
     "MathTable",
     "BulletedList",
     "Title",
-    "BarChart",
 })
 TEX_KINDS = frozenset({
     "formula",
     "math_terms",
     "matrix",
-    "transform_matching_tex",
     "text_decimal_number",
     "text_integer",
     "text_brace_label",
@@ -48,14 +59,23 @@ TEX_KINDS = frozenset({
     "text_title",
     "text_math_table",
     "text_formula_substitution",
-    "text_select_tex_part",
     "text_number_line_labels",
     "text_matrix_entry_label",
     "binding_decimal_readout",
     "binding_coordinate_label",
     "binding_distance_segment",
-    "statistics_bar_chart",
 })
+# These work with a formula that another block typesets.
+_TEX_CONSUMER_KINDS = frozenset({"transform_matching_tex", "text_select_tex_part"})
+_NUMBERED_NETWORK_KINDS = frozenset({"network_graph", "network_tree", "network_directed_edges"})
+
+
+def typesets_formulas(kind: str, symbols: Iterable[str], parameters: Mapping[str, Any]) -> bool:
+    """Whether Manim calls LaTeX for this block. tests/test_preflight.py compares it with the generated code."""
+    if kind in _TEX_CONSUMER_KINDS:
+        return False
+    return (kind in TEX_KINDS or kind == "plot_number_line" or not TEX_MANIM_SYMBOLS.isdisjoint(symbols)
+            or (kind in _NUMBERED_NETWORK_KINDS and bool(parameters.get("show_vertex_numbers", True))))
 
 
 @dataclass(frozen=True)
@@ -92,10 +112,7 @@ def compute_scene_requirements(
             needs_moving_camera = True
         if kind in FIXED_OVERLAY_CAMERA_KINDS:
             needs_fixed_overlay = True
-        symbols = set(definition.get("manimSymbols", ()))
-        if kind in TEX_KINDS or bool(symbols & TEX_MANIM_SYMBOLS) or (
-            kind in {"plot_number_line", "number_line"} and bool(params.get("include_numbers", False))
-        ):
+        if typesets_formulas(kind, definition.get("manimSymbols", ()), params):
             needs_tex = True
     return SceneRequirements(
         needs_3d=needs_3d,
@@ -115,6 +132,9 @@ class IRNode(IRModel):
     component_version: str = Field(max_length=40)
     behavior: Literal["object", "animation", "scene", "control"]
     parameters: dict[str, JsonValue]
+    # Not part of the document when a block has none, so scenes from before it keep their digest.
+    placement: Placement2D | None = Field(default=None, exclude_if=lambda value: value is None)
+    bindings: dict[str, ParameterBinding] | None = Field(default=None, exclude_if=lambda value: not value)
 
 
 class IRPort(IRModel):
@@ -261,6 +281,7 @@ class IRAnalysis:
 
 def migrate_editor_scene(graph: NodeGraph, timeline: list[TimelineEvent], config: SceneConfig, *,
                          project_id: str | None = None, scene_id: str | None = None) -> IRAnalysis:
+    graph, timeline = active_scene(graph, timeline)
     with stage("ir_validation") as observation:
         validation = validate_graph(graph, timeline)
         observation["outcome"] = "ok" if validation.valid else "invalid"
@@ -275,6 +296,8 @@ def migrate_editor_scene(graph: NodeGraph, timeline: list[TimelineEvent], config
         id=node.id, component_id=node.component_id, component_version=definitions[node.id]["version"],
         behavior=definitions[node.id]["executionBehavior"],
         parameters={key: validation.parameters[node.id][key] for key in definitions[node.id]["parameters"]},
+        placement=node.placement,
+        bindings=node.bindings or None,
     ) for node in sorted(graph.nodes, key=lambda item: item.id))
 
     connections = []
@@ -377,7 +400,8 @@ def migrate_editor_scene(graph: NodeGraph, timeline: list[TimelineEvent], config
 def to_editor_scene(ir: AnimationSceneIR) -> GraphRequest:
     """Recover executable graph semantics. Canvas positions belong to the editor."""
     graph = NodeGraph(schemaVersion=ir.source_graph_version, nodes=[
-        GraphNode(id=node.id, componentId=node.component_id, parameters=node.parameters) for node in ir.nodes
+        GraphNode(id=node.id, componentId=node.component_id, parameters=node.parameters, placement=node.placement,
+                        bindings=node.bindings) for node in ir.nodes
     ], edges=[GraphEdge(id=edge.id, source=edge.source.node_id, target=edge.target.node_id,
                        sourceHandle=edge.source.handle, targetHandle=edge.target.handle)
               for edge in ir.connections])

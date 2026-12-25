@@ -16,11 +16,15 @@ from typing import Any, Literal
 from pydantic import Field
 
 from ..analytic_motion import analytic_path
+from ..bindings import live_objects
 from ..catalog.animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS
 from ..compiler import follow_anchors, lower_scene
 from ..ir import AnimationSceneIR
+from ..placement import placement_affine
 from ..registry import ANALYTIC_PATH_KINDS, COMPONENT_BY_ID
+from ..scene_evaluator import evaluate_scene, preview_support
 from ..schemas import GraphNode, GraphRequest, StrictModel, ValidationIssue, preset_pixel_dimensions
+from ..spatial_geometry import SPATIAL_SHAPES
 
 Bounds = tuple[float, float, float, float]  # left, bottom, right, top in scene units
 TwinCode = Literal["twin.offscreen", "twin.clipped", "twin.overlap", "twin.empty_frame", "twin.never_visible", "twin.too_small"]
@@ -202,6 +206,17 @@ def _base_bounds(kind: str, p: dict[str, Any], axes: Bounds | None) -> Bounds | 
     return None
 
 
+def _moved(bounds: Bounds, matrix: tuple[float, float, float, float, float, float]) -> Bounds:
+    a, b, c, d, x, y = matrix
+    corners = [(a * px + b * py + x, c * px + d * py + y) for px in (bounds[0], bounds[2]) for py in (bounds[1], bounds[3])]
+    return min(p[0] for p in corners), min(p[1] for p in corners), max(p[0] for p in corners), max(p[1] for p in corners)
+
+
+def _drawn_flat(kind: str) -> bool:
+    """Fast geometry has its size. How large a 3D block looks depends on the camera, which this check does not follow."""
+    return kind not in SPATIAL_SHAPES and preview_support(kind, "object") != "native"
+
+
 def unsized_components() -> list[str]:
     """Visual blocks whose size the twin cannot estimate from parameters; scenes using them report a coverage gap."""
     unsized = []
@@ -213,7 +228,7 @@ def unsized_components() -> list[str]:
             continue
         defaults = {name: spec["default"] for name, spec in component["parameters"].items()}
         on_axes = any(port["id"] == "axes" for port in component["inputs"])
-        if _base_bounds(kind, defaults, (-1.0, -1.0, 1.0, 1.0) if on_axes else None) is None:
+        if _base_bounds(kind, defaults, (-1.0, -1.0, 1.0, 1.0) if on_axes else None) is None and not _drawn_flat(kind):
             unsized.append(component["id"])
     return unsized
 
@@ -273,6 +288,7 @@ def _simulate(ir: AnimationSceneIR) -> _Simulation:
     kinds = {node.id: COMPONENT_BY_ID[node.component_id]["kind"] for node in ir.nodes}
     names = {node.id: COMPONENT_BY_ID[node.component_id]["name"] for node in ir.nodes}
     params = {node.id: dict(node.parameters) for node in ir.nodes}
+    placements = {node.id: node.placement for node in ir.nodes}
     behaviors = {node.id: node.behavior for node in ir.nodes}
     inputs: dict[tuple[str, str], list[str]] = {}
     for connection in sorted(ir.connections, key=lambda item: item.order):
@@ -301,9 +317,16 @@ def _simulate(ir: AnimationSceneIR) -> _Simulation:
 
     gaps: list[TwinGap] = []
     objects: dict[str, _Object] = {}
+    drawn: dict[str, Bounds] | None = None
+    live = live_objects([node.id for node in ir.nodes if node.bindings],
+                        {node_id: {item for (owner, _), items in inputs.items() if owner == node_id for item in items}
+                         for node_id in kinds if behaviors[node_id] == "object"})
     anchored: dict[str, str] = {}
     for node_id, kind in kinds.items():
         if behaviors[node_id] != "object" or kind in NON_VISUAL_KINDS:
+            continue
+        if node_id in live:
+            gaps.append(TwinGap(nodeId=node_id, reason=f"{names[node_id]}: it follows an expression, so its size and position need a rendered frame."))
             continue
         if kind in ANCHORED_LABELS and (anchor_id := source(node_id, ANCHORED_LABELS[kind][0])):
             # Placed once the anchor's position at the label's first appearance is known (below).
@@ -312,10 +335,21 @@ def _simulate(ir: AnimationSceneIR) -> _Simulation:
             continue
         axes_id = source(node_id, "axes")
         axes = _axes_box(params[axes_id]) if axes_id and kinds.get(axes_id) in {"axes", "number_plane"} else None
+        if axes is not None and placements.get(axes_id) is not None:
+            axes = _moved(axes, placement_affine(placements[axes_id], axes))
         base = _base_bounds(kind, params[node_id], axes)
+        if base is None and _drawn_flat(kind):
+            if drawn is None:
+                # What Fast geometry draws before any animation. Placements are already part of it.
+                drawn = {item.node_id: item.bounds for item in evaluate_scene(ir.model_copy(update={"events": ()}), 0).objects}
+            if node_id in drawn:
+                objects[node_id] = _Object(node_id, kind, names[node_id], drawn[node_id], kind in TEXT_KINDS)
+                continue
         if base is None:
             gaps.append(TwinGap(nodeId=node_id, reason=f"{names[node_id]}: size and position need a rendered frame."))
             continue
+        if placements.get(node_id) is not None:
+            base = _moved(base, placement_affine(placements[node_id], base))
         objects[node_id] = _Object(node_id, kind, names[node_id], base, kind in TEXT_KINDS)
 
     used = {source_id for window in windows for key, sources in inputs.items() if key[0] == window.node_id
@@ -426,6 +460,7 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
 
     empty_since: float | None = None
     seen_any = False
+    previous_visible: list[tuple[_Object, Bounds]] | None = None
     for time in times:
         visible = [(obj, obj.bounds_at(time)) for obj in objects.values() if obj.visible_at(time)]
         if visible:
@@ -437,6 +472,12 @@ def run_twin(ir: AnimationSceneIR) -> TwinReport:
             empty_since = None
         elif seen_any and empty_since is None:
             empty_since = time
+        # Geometry findings keep the first offending sample. A held frame cannot add
+        # one, but its time still matters to the empty-stretch logic above. Include
+        # object identity and order so coincident reveals and removals are not skipped.
+        if visible == previous_visible:
+            continue
+        previous_visible = visible
         for obj, (left, bottom, right, top) in visible:
             height = top - bottom
             outside = right < -half_w or left > half_w or top < -half_h or bottom > half_h

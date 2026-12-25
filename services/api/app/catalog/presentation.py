@@ -50,7 +50,7 @@ CAPABILITY_LABELS = {
     "coordinate_system": "a coordinate system", "two_dimensional_axes": "2D axes", "three_dimensional_axes": "3D Axes",
     "polar_coordinate_system": "a Polar Plane", "complex_coordinate_system": "a Complex Plane", "number_line": "a Number Line",
     "network_graph": "a network", "undirected_network": "an undirected network", "matchable_equation": "Matchable Math Terms",
-    "function_graph": "a Function Graph", "mutable_tracker": "a Scalar Tracker", "groupable_animation": "an animation",
+    "function_graph": "a Function Graph", "mutable_tracker": "a Number Tracker", "groupable_animation": "an animation",
     "straight_arrow": "a straight arrow", "three_dimensional_point": "a 3D Point", "three_dimensional_vector": "a 3D Vector",
     "three_dimensional_curve": "a 3D curve", "height_surface": "a Height Surface",
 }
@@ -72,7 +72,7 @@ ICONS = frozenset({
 
 U = "units"          # Manim scene units
 AX = "axis units"    # data units of the connected axes
-_FUNCTIONS = "Use + - * / ** and sin, cos, tan, exp, log, sqrt, abs."
+_FUNCTIONS = "You can use + - * / ^, pi, e, sin, cos, tan, exp, ln, sqrt and abs."
 
 
 def _g(label: str, help: str, group: str, **meta: Any) -> dict[str, Any]:
@@ -159,7 +159,7 @@ GLOSSARY: dict[str, dict[str, Any]] = {
     "expression:expression2d": _g("Expression", f"Function of x and y. {_FUNCTIONS}", "Math"),
     "expression:expression_ab": _g("Formula", f"Formula in a (first tracker) and b (second tracker). {_FUNCTIONS}", "Math"),
     "expression:expression_xt": _g("Expression", f"Function of x and the tracker value t. {_FUNCTIONS}", "Math"),
-    "expression:expression_z": _g("Map", "Function of the complex number z, for example z**2.", "Math"),
+    "expression:expression_z": _g("Map", "Function of the complex number z, for example z^2.", "Math"),
     "extent": _g("Extent", "How far it reaches each side of the center.", "Shape"),
     "factor": _g("Scale factor", "Size multiplier; 1 keeps the current size.", "Shape"),
     "fill_opacity": _g("Fill opacity", "How solid the fill is, from 0 (clear) to 1 (opaque).", "Style", widget="slider"),
@@ -513,6 +513,48 @@ def _port(port: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     return {**resolved, **override}
 
 
+# Everyday words that lead to a block although its name, description and tags do not have them. Only the editor's search
+# reads them. A block is always found by its Manim name as well, because that is in its ID.
+SEARCH_WORDS: dict[str, tuple[str, ...]] = {
+    "geometry.function_graph": ("sine wave", "sin cos cosine tangent", "exponential", "logarithm", "line graph", "curve", "quadratic", "draw a formula"),
+    "geometry.triangle": ("right triangle", "pythagoras"),
+    "geometry.right_angle_marker": ("right triangle", "square corner", "pythagoras"),
+    "geometry.regular_polygon": ("pentagon", "hexagon", "octagon"),
+    "geometry.boolean_intersection": ("venn diagram",),
+    "geometry.ellipse": ("oval",),
+    "geometry.square": ("box",),
+    "geometry.rectangle": ("box",),
+    "typography.text": ("word", "sentence", "heading", "emoji", "write words"),
+    "typography.formula": ("fraction", "square root", "power", "symbol", "write math"),
+    "typography.decimal_number": ("counter", "digits"),
+    "typography.integer": ("counter", "digits"),
+    "reactive.decimal_readout": ("counter", "count up", "timer", "clock"),
+    "reactive.scalar_tracker": ("counter", "timer", "clock", "variable", "slider", "changing number", "count up"),
+    "animation.animate_tracker": ("counter", "timer", "clock", "count up", "change a number"),
+    "animation.create": ("show", "appear", "reveal"),
+    "animation.write": ("show", "appear", "handwriting"),
+    "animation.fade_in": ("show",),
+    "animation.fade_out": ("hide", "remove", "vanish"),
+    "animation.uncreate": ("hide", "remove", "vanish"),
+    "animation.scale": ("bigger", "smaller", "grow", "shrink", "size", "zoom"),
+    "animation.shift": ("slide",),
+    "animation.move_to": ("slide",),
+    "animation.rotate": ("spin",),
+    "animation.indicate": ("blink", "attention"),
+    "animation.flash": ("blink", "attention"),
+    "scene.configure_camera": ("zoom",),
+    "layout.set_fill": ("colour",),
+    "layout.set_color": ("colour",),
+    "layout.set_stroke": ("colour", "border", "line width"),
+    "scene.set_background": ("colour",),
+    "statistics.bar_chart": ("bar graph", "column chart"),
+    "statistics.histogram": ("bar graph",),
+    "statistics.line_plot": ("line graph",),
+    "statistics.center_marker": ("average",),
+    "three_d.cone": ("pyramid",),
+}
+
+
 def build_presentation(component: dict[str, Any], override: dict[str, Any] | None = None) -> dict[str, Any]:
     override = override or {}
     parameter_overrides = override.get("parameters", {})
@@ -524,6 +566,7 @@ def build_presentation(component: dict[str, Any], override: dict[str, Any] | Non
         "icon": (override.get("icon") or ICON_BY_ID.get(component["id"]) or ICON_BY_SUBCATEGORY.get(component["subcategory"])
                  or ICON_BY_CATEGORY.get(component["category"]) or ""),
         "summary": list(override["summary"]) if "summary" in override else _summary(component, parameters),
+        "searchWords": list(SEARCH_WORDS.get(component["id"], ())),
         "groups": [group for group in GROUPS if group in used],
         "parameters": parameters,
         "ports": {

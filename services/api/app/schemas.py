@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# "latex" needs a LaTeX installation where Manim runs; "builtin" is this studio's own typesetter.
+FormulaEngine = Literal["latex", "builtin"]
 
 
 class StrictModel(BaseModel):
@@ -16,11 +19,45 @@ class Position(StrictModel):
     y: float = 0
 
 
+class Placement2D(StrictModel):
+    """Where a free 2D block goes, how large it is and how far it is turned (see placement.py)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    position: tuple[Annotated[float, Field(ge=-100, le=100)], Annotated[float, Field(ge=-100, le=100)]] | None = None
+    rotation: float = Field(default=0, ge=-3600, le=3600)
+    scale: float = Field(default=1, ge=.01, le=100)
+    pivot: Literal["center", "left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"] = "center"
+
+
+class BindingSource(StrictModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    node_id: str = Field(alias="nodeId", min_length=1, max_length=200)
+    property: Literal["value", "x", "y", "left", "right", "bottom", "top", "width", "height"] = "value"
+
+
+class ParameterBinding(StrictModel):
+    """A parameter that follows other blocks: an expression over their values, each under a name (see bindings.py)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    expression: str = Field(min_length=1, max_length=300)
+    sources: dict[Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")], BindingSource] = Field(min_length=1, max_length=8)
+    # For a colour parameter: the expression mixes these, from 0 to 1.
+    colors: tuple[Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")], Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+
+
 class GraphNode(StrictModel):
     id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
     component_id: str = Field(alias="componentId", min_length=1, max_length=100)
     parameters: dict[str, Any] = Field(default_factory=dict)
     position: Position = Field(default_factory=Position)
+    # Left out of the video for now, or the only thing in it. Not written when it is not set (see bypass.py).
+    bypass: Literal["mute", "solo"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    placement: Placement2D | None = Field(default=None, exclude_if=lambda value: value is None)
+    bindings: dict[str, ParameterBinding] | None = Field(default=None, max_length=32, exclude_if=lambda value: not value)
 
 
 class GraphEdge(StrictModel):
@@ -88,12 +125,59 @@ class AudioClip(StrictModel):
         return normalized
 
 
+class MacroParameter(StrictModel):
+    """A parameter of an inner block that a reusable block shows under its own label."""
+
+    node_id: str = Field(alias="nodeId", min_length=1, max_length=200)
+    name: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=80)
+    default: Any = None
+
+
+class MacroPort(StrictModel):
+    """An input or output of an inner block that wires from outside connect to."""
+
+    node_id: str = Field(alias="nodeId", min_length=1, max_length=200)
+    handle: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=80)
+
+
+class Macro(StrictModel):
+    """What makes a group of blocks a reusable block. The inner blocks stay what is compiled, so an error names one of them."""
+
+    source_id: str | None = Field(default=None, alias="sourceId", max_length=80)
+    parameters: list[MacroParameter] = Field(default_factory=list, max_length=60)
+    inputs: list[MacroPort] = Field(default_factory=list, max_length=24)
+    outputs: list[MacroPort] = Field(default_factory=list, max_length=24)
+
+    def node_ids(self) -> set[str]:
+        return {item.node_id for item in (*self.parameters, *self.inputs, *self.outputs)}
+
+
+class Chapter(StrictModel):
+    """A named group of blocks. It organises the editor and never changes what is compiled or rendered."""
+
+    id: str = Field(default_factory=lambda: str(uuid4()), min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    color: str = Field(default="#7ea6cf", pattern=r"^#[0-9a-fA-F]{6}$")
+    node_ids: list[str] = Field(default_factory=list, alias="nodeIds", max_length=1000)
+    macro: Macro | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("name")
+    @classmethod
+    def chapter_name_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Chapter name cannot be blank")
+        return value.strip()
+
+
 class SceneDocument(StrictModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     name: str = Field(min_length=1, max_length=120)
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
     audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
+    chapters: list[Chapter] = Field(default_factory=list, max_length=60)
     renderer_config: SceneConfig = Field(default_factory=SceneConfig, alias="rendererConfig")
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="createdAt")
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC), alias="updatedAt")
@@ -131,6 +215,7 @@ class SavedComponentCreate(StrictModel):
     tags: list[str] = Field(default_factory=list, max_length=20)
     graph: NodeGraph
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
+    macro: Macro | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("name", "description")
     @classmethod
@@ -154,6 +239,8 @@ class SavedComponentCreate(StrictModel):
     def saved_graph_must_contain_nodes(self) -> SavedComponentCreate:
         if not self.graph.nodes:
             raise ValueError("A saved component must contain at least one graph node")
+        if self.macro and not self.macro.node_ids() <= {node.id for node in self.graph.nodes}:
+            raise ValueError("A reusable block can only show parameters and ports of its own blocks")
         return self
 
 
@@ -166,11 +253,19 @@ class SavedComponentSummary(StrictModel):
     component_ids: list[str] = Field(alias="componentIds")
     created_at: datetime = Field(alias="createdAt")
     updated_at: datetime = Field(alias="updatedAt")
+    macro: Macro | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SavedComponentDocument(SavedComponentSummary):
     graph: NodeGraph
     timeline: list[TimelineEvent]
+
+
+class ProjectSummary(StrictModel):
+    id: str
+    name: str
+    updated_at: datetime = Field(alias="updatedAt")
+    scene_count: int = Field(alias="sceneCount", ge=1)
 
 
 class ProjectDocument(StrictModel):
@@ -180,6 +275,7 @@ class ProjectDocument(StrictModel):
     graph: NodeGraph = Field(default_factory=NodeGraph)
     timeline: list[TimelineEvent] = Field(default_factory=list, max_length=300)
     audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
+    chapters: list[Chapter] = Field(default_factory=list, max_length=60)
     scene: SceneConfig = Field(default_factory=SceneConfig)
     scenes: list[SceneDocument] = Field(default_factory=list, max_length=100)
     active_scene_id: str | None = Field(default=None, alias="activeSceneId")
@@ -209,7 +305,8 @@ class SceneCompileRequest(GraphRequest):
 
 class PreviewFrameRequest(GraphRequest):
     time: float = Field(default=0, ge=0, le=3600)
-    renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
+    renderer_backend: Literal["auto", "cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
+    formulas: FormulaEngine | None = None
 
 
 class ValidationIssue(StrictModel):
@@ -271,10 +368,28 @@ class MathFinding(StrictModel):
     override: bool = False
 
 
+class SceneComplexity(StrictModel):
+    animations: int | None = None  # None: the number depends on values that are only known while rendering.
+    seconds: float
+    frames: int
+    estimated_cairo_seconds: float = Field(alias="estimatedCairoSeconds")
+
+
+class SceneRequirementsReport(StrictModel):
+    """What the renderer of this scene must be able to do, and which blocks ask for it."""
+    needs3d: bool = False
+    needs_moving_camera: bool = Field(default=False, alias="needsMovingCamera")
+    needs_tex: bool = Field(default=False, alias="needsTex")
+    tex_node_ids: list[str] = Field(default_factory=list, alias="texNodeIds")
+    unsupported_opengl_node_ids: list[str] = Field(default_factory=list, alias="unsupportedOpenglNodeIds")
+    complexity: SceneComplexity | None = None
+
+
 class ValidationResult(StrictModel):
     valid: bool
     issues: list[ValidationIssue]
     math_findings: list[MathFinding] = Field(default_factory=list, alias="mathFindings")
+    requirements: SceneRequirementsReport | None = None
 
 
 class SourceMapEntry(StrictModel):
@@ -297,9 +412,24 @@ class CompileResult(StrictModel):
     ir_digest: str | None = Field(default=None, alias="irDigest")
     compiler_version: str | None = Field(default=None, alias="compilerVersion")
     render_profile: SceneConfig | None = Field(default=None, alias="renderProfile")
+    requirements: SceneRequirementsReport | None = None
+
+
+class RenderRange(StrictModel):
+    """A part of the scene, in seconds on its timeline."""
+
+    start: float = Field(ge=0, le=36_000)
+    end: float = Field(gt=0, le=36_000)
+
+    @model_validator(mode="after")
+    def in_order(self) -> RenderRange:
+        if self.end <= self.start:
+            raise ValueError("A render range must end after it starts.")
+        return self
 
 
 class RenderRequest(StrictModel):
+    force_rerender: bool = Field(default=False, alias="forceRerender")  # Draw again even if nothing changed.
     project_id: str | None = Field(default=None, alias="projectId")
     scene_id: str | None = Field(default=None, alias="sceneId", max_length=160)
     revision: str | None = Field(default=None, max_length=128)
@@ -309,11 +439,35 @@ class RenderRequest(StrictModel):
     timeline: list[TimelineEvent] = Field(default_factory=list)
     scene: SceneConfig = Field(default_factory=SceneConfig)
     audio_tracks: list[AudioClip] = Field(default_factory=list, alias="audioTracks", max_length=64)
-    renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
+    renderer_backend: Literal["auto", "cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
+    formulas: FormulaEngine | None = None
+    render_range: RenderRange | None = Field(default=None, alias="renderRange")  # Draw only these seconds.
+
+    @model_validator(mode="after")
+    def export_is_complete(self) -> RenderRequest:
+        if self.approved_run_id is not None and self.render_range is not None:
+            raise ValueError("An approved export always renders the whole scene.")
+        return self
 
 
 ActiveRenderStage = Literal["preparing", "running", "encoding", "verifying"]
 RenderStage = Literal[ActiveRenderStage, "queued", "completed", "failed", "cancelled"]
+
+
+class RenderProgress(StrictModel):
+    """How far a running render is. The last value stays on a finished job, so it also tells what was reused."""
+
+    percent: float | None = Field(default=None, ge=0, le=100)
+    completed_animations: int = Field(default=0, alias="completedAnimations", ge=0)
+    total_animations: int | None = Field(default=None, alias="totalAnimations", ge=0)
+    current_label: str | None = Field(default=None, alias="currentLabel", max_length=160)
+    current_node_id: str | None = Field(default=None, alias="currentNodeId", max_length=80)
+    eta_seconds: float | None = Field(default=None, alias="etaSeconds", ge=0)
+    frames_per_second: float | None = Field(default=None, alias="framesPerSecond", ge=0)
+    cache_reused_animations: int = Field(default=0, alias="cacheReusedAnimations", ge=0)
+
+
+RenderReuse = Literal["composition", "visual"]
 
 
 class RenderJobResponse(StrictModel):
@@ -338,11 +492,19 @@ class RenderJobResponse(StrictModel):
     budget_deadline: datetime | None = Field(default=None, alias="budgetDeadline")
     has_audio: bool = Field(default=False, alias="hasAudio")
     subtitles_url: str | None = Field(default=None, alias="subtitlesUrl")
+    progress: RenderProgress | None = None
+    reused: RenderReuse | None = None  # A finished video of the same inputs was used instead of drawing it again.
+    renderer_backend: Literal["cairo", "opengl"] | None = Field(default=None, alias="rendererBackend")
+    formulas: FormulaEngine | None = None
+    render_range: RenderRange | None = Field(default=None, alias="renderRange")  # The video shows only these seconds.
+    limit_seconds: int | None = Field(default=None, alias="limitSeconds", ge=1)  # The longest that Manim may draw.
+    renderer_name: str | None = Field(default=None, alias="rendererName")  # Set when another computer renders it.
 
 
 class RendererConfigUpdateRequest(StrictModel):
     queue_mode: Literal["local", "remote"] = Field(alias="queueMode")
-    default_backend: Literal["cairo", "opengl"] = Field(default="cairo", alias="defaultBackend")
+    default_backend: Literal["auto", "cairo", "opengl"] = Field(default="cairo", alias="defaultBackend")
+    default_formulas: FormulaEngine | None = Field(default=None, alias="defaultFormulas")  # None: unchanged.
     url: str | None = Field(default=None, max_length=300)
     name: str | None = Field(default=None, max_length=60)
     token: str | None = Field(default=None, max_length=512)

@@ -1,6 +1,8 @@
 # Manim Studio Google Colab Notebooks
 
-Turnkey nbformat v4.5 notebooks for offloading TeX/ManimCE rendering, full MathTex & catalog test runs, and GPU AI/RAG benchmarking from a Windows development host to Google Colab.
+Turnkey nbformat v4.5 notebooks for offloading TeX/ManimCE rendering, full MathTex & catalog test runs, and GPU AI/RAG benchmarking from a Windows development host to Google Colab. They are experimental: they are not run in a live Colab session for each release.
+
+The notebooks fetch the code at `GIT_REF`. For the remote renderer it must be the commit your editor runs (`git rev-parse HEAD`), or upload your working tree with `SYNC_MODE = "upload_tarball"`.
 
 See [docs/COLAB_GUIDE.md](../docs/COLAB_GUIDE.md) for `google-colab-cli` installation, OAuth2 / Google ADC login, `colab-mcp` setup, and the full GPU/TPU architecture roadmap.
 

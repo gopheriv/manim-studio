@@ -39,19 +39,6 @@ export type NodeExplanation = {
   evidence: RetrievalEvidence[];
 };
 
-export type GeneratedGraphResponse = {
-  graph: ProjectDocument['graph'];
-  timeline: TimelineEvent[];
-  summary: string;
-  retrievedComponents: SearchResult[];
-};
-
-export type GraphRepairResponse = {
-  graph: ProjectDocument['graph'];
-  timeline: TimelineEvent[];
-  summary: string;
-};
-
 export type GraphPatchOperation =
   | { op: 'add_node'; node: ProjectGraph['nodes'][number] }
   | { op: 'remove_node'; node_id: string }

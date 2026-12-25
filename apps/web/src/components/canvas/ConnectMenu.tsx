@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentDefinition } from '../../types';
 import { accentClass } from '../../blockVisuals';
+import { useBlockActions } from '../../blockActions';
 import { BlockIcon } from '../BlockIcon';
+import { BlockBadges } from '../library/BlockBadges';
 import { suggestBlocks, type BlockSuggestion, type PendingLink } from '../../connectionSuggestions';
 
 /** Shown where a wire was dropped on empty canvas: pick a block to add there, already connected. */
@@ -11,6 +13,7 @@ export function ConnectMenu({ components, pending, left, top, onPick, onClose }:
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const texMissing = useBlockActions()?.texMissing ?? false;
   const root = useRef<HTMLDivElement>(null);
   const suggestions = useMemo(() => suggestBlocks(components, pending, query), [components, pending, query]);
   useEffect(() => { setActive(0); }, [query]);
@@ -45,6 +48,7 @@ export function ConnectMenu({ components, pending, left, top, onPick, onClose }:
             <BlockIcon token={suggestion.component.presentation?.icon} category={suggestion.component.category} size={12} />
           </span>
           <span className="connect-menu-name">{suggestion.component.name}</span>
+          <BlockBadges component={suggestion.component} texMissing={texMissing} />
           <small>{suggestion.port.label}</small>
         </button>
       ))}

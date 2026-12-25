@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.ir import migrate_editor_scene
-from app.pipeline.visual_twin import auto_fix, run_twin, to_issues
+from app.pipeline.visual_twin import auto_fix, run_twin, to_issues, unsized_components
 from app.registry import COMPONENTS
 from app.schemas import GraphRequest
 
@@ -63,6 +63,31 @@ def test_overlapping_labels_are_separated():
     assert not [item for item in twin(fixed).findings if item.code == "twin.overlap"]
 
 
+def test_held_labels_check_overlap_once_without_losing_new_arrivals(monkeypatch):
+    from app.pipeline import visual_twin
+
+    calls = []
+    overlap = visual_twin._overlap
+
+    def counted(left, right):
+        calls.append((left, right))
+        return overlap(left, right)
+
+    monkeypatch.setattr(visual_twin, "_overlap", counted)
+    nodes, edges, timeline = [], [], []
+    for index, name in enumerate(("first", "second", "third")):
+        w, e = write(f"w{index}", name)
+        nodes.extend((text(name), w))
+        edges.append(e)
+        timeline.append({"nodeId": w["id"], "start": index * 2, "duration": 2})
+    report = twin(scene(nodes, edges, timeline))
+    assert report.samples > 20
+    assert [(f.node_id, f.related_node_id, f.time) for f in report.findings] == [
+        ("second", "first", 2), ("third", "first", 4), ("third", "second", 4)]
+    # Only the reveal frames need collision tests: one pair, then three pairs.
+    assert len(calls) == 4
+
+
 def test_empty_stretch_and_unused_object_are_reported():
     request = scene([
         {"id": "circle", "componentId": "geometry.circle"},
@@ -91,19 +116,28 @@ def test_moving_an_object_off_frame_is_caught_mid_animation():
         {"id": "b", "source": "circle", "target": "move", "sourceHandle": "object", "targetHandle": "object"},
     ], [{"nodeId": "draw", "start": 0, "duration": 1}, {"nodeId": "move", "start": 1, "duration": 2}])
     findings = twin(request).findings
-    assert any(item.code == "twin.offscreen" and item.node_id == "circle" and item.time > 1 for item in findings)
+    # Held geometry before the move must not mask the first crossing during motion.
+    assert [(f.code, f.time, f.bounds) for f in findings if f.node_id == "circle"] == [
+        ("twin.offscreen", 2.5, (8.5, -0.5, 9.5, 0.5)), ("twin.clipped", 2.25, (7.0, -0.5, 8.0, 0.5))]
 
 
 def test_blocks_it_cannot_size_are_coverage_gaps_not_passes():
-    handled = {"text", "formula", "math_terms", "text_bullet_list", "text_title", "text_callout", "circle", "dot", "ellipse",
-               "square", "rectangle", "polygon", "line", "axes", "number_plane", "scalar_tracker"}
-    component = next(item for item in COMPONENTS if item["executionBehavior"] == "object" and item["kind"] not in handled
-                     and not any(port["required"] for port in item["inputs"]))
+    unsized = set(unsized_components())
+    component = next(item for item in COMPONENTS if item["id"] in unsized and not any(port["required"] for port in item["inputs"]))
     request = scene([{"id": "thing", "componentId": component["id"]}, {"id": "draw", "componentId": "animation.create"}],
                     [{"id": "a", "source": "thing", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
                     [{"nodeId": "draw", "start": 0, "duration": 1}])
     report = twin(request)
     assert [gap.node_id for gap in report.gaps] == ["thing"]
+
+
+def test_a_block_it_has_no_rule_for_takes_its_size_from_fast_geometry():
+    request = scene([{"id": "thing", "componentId": "geometry.star", "parameters": {"outer_radius": 5}}, {"id": "draw", "componentId": "animation.create"}],
+                    [{"id": "a", "source": "thing", "target": "draw", "sourceHandle": "object", "targetHandle": "object"}],
+                    [{"nodeId": "draw", "start": 0, "duration": 1}])
+    report = twin(request)
+    assert not report.gaps
+    assert [item.node_id for item in report.findings] == ["thing"], report.findings
 
 
 def test_transform_targets_are_not_reported_as_never_shown():

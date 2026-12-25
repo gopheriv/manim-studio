@@ -1,4 +1,4 @@
-import type { AudioClip } from '../types';
+import type { AudioClip, TimeRange } from '../types';
 
 /**
  * One playback clock for the whole editor. In live mode (Fast geometry, or no rendered video) it advances the playhead
@@ -6,7 +6,7 @@ import type { AudioClip } from '../types';
  * its audio muxed) using `requestVideoFrameCallback`, falling back to `timeupdate`. Loop in/out, frame stepping,
  * playback rate and narration markers work the same in both modes.
  *
- * The playhead time is reported through `setTimeListener` rather than the subscribed snapshot, so components that
+ * The playhead has a separate external store from the controls snapshot, so components that
  * only show play state do not re-render every frame.
  */
 
@@ -157,14 +157,17 @@ export class StudioTransport {
     markers: [],
   };
   private time = 0;
+  private sceneEnd = 0;
   private readonly listeners = new Set<() => void>();
-  private timeListener: ((time: number) => void) | null = null;
+  private readonly timeListeners = new Set<() => void>();
   private readonly clock: TransportClock;
   private audio: TransportAudio | null;
   private clips: ReadonlyArray<AudioClip> = [];
   private frameHandle: number | null = null;
   private lastNow = 0;
   private media: TransportMedia | null = null;
+  /** The seconds of the timeline the media shows, when it does not show all of it. */
+  private part: TimeRange | null = null;
   private mediaFrameHandle: number | null = null;
   private readonly mediaListeners: Array<[string, () => void]> = [];
 
@@ -180,13 +183,12 @@ export class StudioTransport {
 
   getSnapshot = (): TransportSnapshot => this.snapshot;
 
-  getTime(): number {
-    return this.time;
-  }
+  getTime = (): number => this.time;
 
-  setTimeListener(listener: ((time: number) => void) | null): void {
-    this.timeListener = listener;
-  }
+  subscribeTime = (listener: () => void): (() => void) => {
+    this.timeListeners.add(listener);
+    return () => { this.timeListeners.delete(listener); };
+  };
 
   setAudio(audio: TransportAudio | null): void {
     if (this.audio === audio) return;
@@ -204,8 +206,9 @@ export class StudioTransport {
   }
 
   private emitTime(time: number): void {
+    if (this.time === time) return;
     this.time = time;
-    this.timeListener?.(time);
+    for (const listener of this.timeListeners) listener();
   }
 
   private loopUntil(): number | null {
@@ -256,14 +259,18 @@ export class StudioTransport {
     const { loop, duration } = this.snapshot;
     if (activeLoop(loop) && (this.time < loop.in - TIME_EPSILON || this.time >= loop.out - TIME_EPSILON)) {
       this.emitTime(loop.in);
-    } else if (!activeLoop(loop) && this.time >= duration - TIME_EPSILON) {
+    } else if (!activeLoop(loop) && this.time >= (this.media ? duration : this.sceneEnd) - TIME_EPSILON) {
       this.emitTime(0);
     }
+    if (this.media && this.outsidePart(this.time)) this.leaveMedia();
     if (this.media) {
-      this.media.currentTime = this.time;
-      this.media.playbackRate = this.snapshot.playbackRate;
+      const media = this.media;
+      media.currentTime = this.toMedia(this.time);
+      media.playbackRate = this.snapshot.playbackRate;
       this.update({ playing: true });
-      void Promise.resolve(this.media.play()).catch(() => this.update({ playing: false }));
+      void Promise.resolve(media.play()).catch(() => {
+        if (this.media === media && media.paused) this.update({ playing: false });
+      });
       this.watchMediaFrames();
       return;
     }
@@ -285,25 +292,20 @@ export class StudioTransport {
     else this.play();
   }
 
-  seek(time: number): void {
+  seek = (time: number): void => {
     const target = round(clampTime(time, this.snapshot.duration));
-    if (this.media) this.media.currentTime = target;
+    if (this.media && this.outsidePart(target)) {
+      this.emitTime(target);
+      this.attachMedia(null);
+      return;
+    }
+    if (this.media) this.media.currentTime = this.toMedia(target);
     this.emitTime(target);
     if (this.snapshot.playing && !this.media) {
       this.lastNow = this.clock.now();
       this.restartAudio();
     }
-  }
-
-  /** Follows a playhead change made elsewhere (scrubbing, a diagnostic jump) when it differs by over half a frame. */
-  syncTime(time: number): void {
-    if (Math.abs(time - this.time) <= 0.5 / Math.max(1, this.snapshot.frameRate)) return;
-    if (this.snapshot.playing) {
-      this.seek(time);
-      return;
-    }
-    this.time = round(Math.max(0, time));
-  }
+  };
 
   stepFrames(frames: number): void {
     this.pause();
@@ -319,7 +321,9 @@ export class StudioTransport {
     this.restartAudio();
   }
 
-  setDuration(duration: number): void {
+  /** `end`: when the scene is over, if the timeline shows more than that. Play starts again from there on. */
+  setDuration(duration: number, end = duration): void {
+    this.sceneEnd = end > 0 ? Math.min(end, duration) : duration;
     const next = Math.max(0, Number.isFinite(duration) ? duration : 0);
     const { loop } = this.snapshot;
     const clampedLoop = loop.out > next ? { ...loop, out: next, in: Math.min(loop.in, next) } : loop;
@@ -379,13 +383,38 @@ export class StudioTransport {
     this.restartAudio();
   }
 
-  /** Makes a rendered video the clock (or returns to live mode with null). */
-  attachMedia(media: TransportMedia | null): void {
+  private toMedia(time: number): number {
+    return Math.max(0, round(time - (this.part?.start ?? 0)));
+  }
+
+  private fromMedia(time: number): number {
+    return time + (this.part?.start ?? 0);
+  }
+
+  private outsidePart(time: number): boolean {
+    const slack = 0.5 / Math.max(1, this.snapshot.frameRate);
+    return this.part !== null && (time < this.part.start - slack || time > this.part.end + slack);
+  }
+
+  private leaveMedia(): void {
+    this.detachMedia();
+    this.update({ mode: 'live' });
+  }
+
+  /**
+   * Makes a rendered video the clock (or returns to live mode with null). A video of only a part of the timeline is
+   * the clock inside that part; outside it the transport goes on by itself.
+   */
+  attachMedia(media: TransportMedia | null, part: TimeRange | null = null): void {
     if (media === this.media) return;
     const wasPlaying = this.snapshot.playing;
+    // Starting playback on a still may mount the MP4 for the first time, and a change of view removes it. Transfer
+    // the play intent instead of adopting a new element's paused state or stopping.
+    const handOff = wasPlaying && (this.media === null || media === null);
     if (wasPlaying) this.pause();
     this.detachMedia();
     this.media = media;
+    this.part = media ? part : null;
     if (media) {
       const syncPlay = () => {
         if (this.media !== media) return;
@@ -398,13 +427,17 @@ export class StudioTransport {
       };
       const syncTime = () => {
         if (this.media !== media) return;
-        this.onMediaTime(media.currentTime);
+        this.onMediaTime(this.fromMedia(media.currentTime));
       };
-      this.mediaListeners.push(['play', syncPlay], ['pause', syncPause], ['ended', syncPause], ['timeupdate', syncTime]);
+      const syncEnd = () => {
+        if (this.media === media) this.onMediaEnd();
+      };
+      this.mediaListeners.push(['play', syncPlay], ['pause', syncPause], ['ended', syncEnd], ['timeupdate', syncTime]);
       for (const [type, listener] of this.mediaListeners) media.addEventListener(type, listener);
       media.playbackRate = this.snapshot.playbackRate;
     }
     this.update({ mode: media ? 'media' : 'live', playing: media ? !media.paused : false });
+    if (handOff && !this.snapshot.playing) this.play();
   }
 
   private detachMedia(): void {
@@ -415,6 +448,7 @@ export class StudioTransport {
     for (const [type, listener] of this.mediaListeners) media.removeEventListener(type, listener);
     this.mediaListeners.length = 0;
     this.media = null;
+    this.part = null;
   }
 
   private watchMediaFrames(): void {
@@ -423,7 +457,7 @@ export class StudioTransport {
     const onFrame: VideoFrameCallback = (_now, metadata) => {
       this.mediaFrameHandle = null;
       if (this.media !== media) return;
-      this.onMediaTime(metadata.mediaTime ?? media.currentTime);
+      this.onMediaTime(this.fromMedia(metadata.mediaTime ?? media.currentTime));
       if (!media.paused) this.mediaFrameHandle = media.requestVideoFrameCallback!(onFrame);
     };
     this.mediaFrameHandle = media.requestVideoFrameCallback(onFrame);
@@ -434,11 +468,27 @@ export class StudioTransport {
     if (!media) return;
     const { loop } = this.snapshot;
     if (activeLoop(loop) && !media.paused && time >= loop.out - TIME_EPSILON && this.time < loop.out) {
-      media.currentTime = loop.in;
-      this.emitTime(loop.in);
+      this.seek(loop.in);
       return;
     }
     if (Math.abs(time - this.time) > TIME_EPSILON) this.emitTime(round(time));
+  }
+
+  /** The last frame was shown: go round the loop, go on after the part the video shows, or stop. */
+  private onMediaEnd(): void {
+    const { loop, duration, frameRate } = this.snapshot;
+    const frame = 1 / Math.max(1, frameRate);
+    const length = this.media?.duration;
+    const end = this.part?.end ?? (length !== undefined && Number.isFinite(length) ? length : duration);
+    this.update({ playing: false });
+    if (activeLoop(loop) && this.time >= loop.in && loop.out > end - frame && loop.out <= end + frame) {
+      this.seek(loop.in);
+      this.play();
+    } else if (this.part && end < duration - frame) {
+      this.emitTime(round(end));
+      this.leaveMedia();
+      this.play();
+    }
   }
 
   /** Stops playback and releases audio and media. The transport stays usable (React may mount it again). */

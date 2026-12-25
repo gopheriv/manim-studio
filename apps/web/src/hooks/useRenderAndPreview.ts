@@ -1,37 +1,46 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../api';
+import { bypassedNodes } from '../bypass';
 import { formatBytes } from '../components/dock/AssetsPanel';
+import { inPart, smallerPart } from '../renderPart';
+import { recoveries, renderNeeds, resolveBackend, reuseText, slowChoice, type Recovery } from '../renderRecovery';
 import { useElapsedSeconds } from '../renderStatus';
-import { sceneOutputKey, updateSceneOutputMap, type SceneOutput } from '../sceneOutputs';
-import { compositionRevision, sameSceneRevision, sceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
+import { sceneOutputKey, updateSceneOutputMap, withJob, withoutPart, type SceneOutput } from '../sceneOutputs';
+import { compositionRevision, resolveHistoricalSceneIdentity, sameSceneRevision, sceneRevision, type SceneContentGraph, type SceneRevisionIdentity } from '../sceneRevision';
 import { toProjectDocument, useStudio } from '../store';
 import type {
   AudioClip,
+  BackendChoice,
+  ComponentDefinition,
+  FormulaEngine,
   ProjectDocument,
   ProjectGraph,
   RenderBackend,
   RenderJob,
   SceneConfig,
   SceneDocument,
+  TimeRange,
   TwinReport,
   ValidationIssue,
   VisualFinding,
 } from '../types';
-import { apiGraph, captureSceneIdentity, sceneIdForDraft } from '../workspace/projectDocuments';
+import { apiGraph, captureProposalIdentity, captureSceneIdentity, sceneIdForDraft } from '../workspace/projectDocuments';
 import { exportCompiledPython } from '../workspace/projectTransfer';
 import {
   queryKeys,
   useStudioQueriesRenders,
   useStudioQueryAccountStorage,
+  useStudioQueryComponents,
   useStudioQueryHealth,
-  useStudioQueryRenderHistory,
   useStudioQueryRenderer,
 } from '../workspace/queries';
+import type { StudioTransport } from '../transport/studioTransport';
 import type { BusyAction, DockTab, WorkspaceMessage } from '../workspace/types';
 
 const EMPTY_SCENES: SceneDocument[] = [];
 const EMPTY_ISSUES: ValidationIssue[] = [];
+const EMPTY_COMPONENTS: ComponentDefinition[] = [];
 
 export type PipelineApproval = { runId: string; identity: SceneRevisionIdentity };
 
@@ -42,10 +51,24 @@ type PreviewFrameSnapshot = {
   durationMs: number;
   identity: SceneRevisionIdentity;
   backend: RenderBackend;
+  formulas: FormulaEngine;
 };
+
+/** Settings for one attempt that differ from the ones in use, after a failed one. */
+type AttemptOptions = { backend?: BackendChoice; formulas?: FormulaEngine };
+
+/** Problems of the renderer or of a run, which the stage explains; the Python tab lists the graph's own. */
+const rendererIssues = (error: unknown) => error instanceof ApiError && error.issues.some((issue) => issue.code.startsWith('render.'));
+
+const clearRefusal = (output: SceneOutput): SceneOutput => output.refused ? { ...output, refused: undefined } : output;
+
+/** The blocks at fault keep their badge on the graph; the compiled Python stays as it is. */
+const refuse = (output: SceneOutput, identity: SceneRevisionIdentity, issues: ValidationIssue[], still: boolean, quality?: SceneConfig['quality'], range?: TimeRange): SceneOutput =>
+  ({ ...output, refused: { identity, issues, still, quality, range } });
 
 export function useRenderAndPreview({
   currentGraph,
+  contentGraph,
   currentIdentity,
   otherQualityIdentity,
   audioTracks,
@@ -53,8 +76,7 @@ export function useRenderAndPreview({
   activeDraftKeyRef,
   latestDraftProjectRef,
   projectNameRef,
-  playheadTime,
-  setPlayheadTime,
+  transport,
   setBusy,
   setMessage,
   setDockTab,
@@ -62,6 +84,7 @@ export function useRenderAndPreview({
   onRenderSucceeded,
 }: {
   currentGraph: ProjectGraph;
+  contentGraph: SceneContentGraph;
   currentIdentity: SceneRevisionIdentity;
   otherQualityIdentity: SceneRevisionIdentity;
   /** The audio mix muxed into renders; part of the composition identity that decides render staleness. */
@@ -70,8 +93,7 @@ export function useRenderAndPreview({
   activeDraftKeyRef: RefObject<string | null>;
   latestDraftProjectRef: RefObject<ProjectDocument | null>;
   projectNameRef: RefObject<string>;
-  playheadTime: number;
-  setPlayheadTime: (next: number | ((current: number) => number)) => void;
+  transport: StudioTransport;
   setBusy: (next: BusyAction | ((current: BusyAction) => BusyAction)) => void;
   setMessage: (message: WorkspaceMessage | null) => void;
   setDockTab: (tab: DockTab) => void;
@@ -87,10 +109,9 @@ export function useRenderAndPreview({
   const projectScenes = useStudio((state) => state.project?.scenes ?? EMPTY_SCENES);
   const setNodeIssues = useStudio((state) => state.setNodeIssues);
 
-  const renderHistoryQuery = useStudioQueryRenderHistory(currentProject?.id);
   const storageQuery = useStudioQueryAccountStorage();
 
-  const [previewMode, setPreviewMode] = useState<'manim' | 'approximate'>('manim');
+  const [previewMode, setPreviewMode] = useState<'manim' | 'approximate'>('approximate');
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [previewFrame, setPreviewFrame] = useState<PreviewFrameSnapshot | null>(null);
   // The still being rendered: its playhead time and when the request started, for the elapsed-time readout.
@@ -105,32 +126,52 @@ export function useRenderAndPreview({
   const [sceneOutputs, setSceneOutputs] = useState<Record<string, SceneOutput>>({});
   const [renderClock, setRenderClock] = useState<{ jobId: string; startedAt: number } | null>(null);
   const [exportQualities, setExportQualities] = useState<Record<string, SceneConfig['quality']>>({});
-  const [logs, setLogs] = useState('Render output will appear here.');
+  const [renderLog, setRenderLog] = useState<{ id: string; text: string } | null>(null);
+  const setJobLogs = useCallback((id: string, text: string) => setRenderLog({ id, text }), []);
   const [deletingRenderId, setDeletingRenderId] = useState<string | null>(null);
   const [twinCheck, setTwinCheck] = useState<{ identity: SceneRevisionIdentity; report: TwinReport } | null>(null);
   const [twinChecking, setTwinChecking] = useState(false);
-  const [backendOverride, setBackendOverride] = useState<RenderBackend | null>(null);
-  const rendererBackend: RenderBackend = backendOverride ?? rendererQuery.data?.defaultBackend ?? 'cairo';
+  const componentsQuery = useStudioQueryComponents();
+  const [backendOverride, setBackendOverride] = useState<BackendChoice | null>(null);
+  const [formulasOverride, setFormulasOverride] = useState<FormulaEngine | null>(null);
+  const bypassed = useStudio((state) => bypassedNodes(state.nodes, state.edges));
+  const needs = useMemo(
+    () => renderNeeds(contentGraph.nodes.filter((node) => !bypassed.has(node.id)), componentsQuery.data ?? EMPTY_COMPONENTS),
+    [bypassed, componentsQuery.data, contentGraph.nodes],
+  );
+  const capabilities = rendererQuery.data?.backends;
+  const backendChoice: BackendChoice = backendOverride ?? rendererQuery.data?.defaultBackend ?? 'cairo';
+  const rendererBackend = resolveBackend(backendChoice, needs, capabilities);
+  const formulaChoice: FormulaEngine = formulasOverride ?? rendererQuery.data?.defaultFormulas ?? 'latex';
+  const formulas: FormulaEngine = needs.tex ? formulaChoice : 'latex';
+  // Sent as chosen, or left to the server while its default is not known here yet.
+  const requestedFormulas = formulasOverride ?? rendererQuery.data?.defaultFormulas;
+  // A finished video takes over the stage by itself, unless the stage was in use while it rendered.
+  const stageTouchedRef = useRef(false);
+  const noteStageUse = useCallback(() => { stageTouchedRef.current = true; }, []);
+  const [readyJobId, setReadyJobId] = useState<string | null>(null);
+  const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
 
   // What a rendered MP4 depends on beyond the graph revision: the audio mix and the render backend.
   const compositionIdentity = useMemo<SceneRevisionIdentity>(() => ({
     ...currentIdentity,
     revision: compositionRevision(
-      currentIdentity.projectId, currentIdentity.sceneId, currentGraph, timeline, scene, audioTracks, rendererBackend,
+      currentIdentity.projectId, currentIdentity.sceneId, contentGraph, timeline, scene, audioTracks, rendererBackend, formulas,
     ),
-  }), [audioTracks, currentGraph, currentIdentity, rendererBackend, scene, timeline]);
+  }), [audioTracks, contentGraph, currentIdentity, formulas, rendererBackend, scene, timeline]);
   const otherQualityCompositionIdentity = useMemo<SceneRevisionIdentity>(() => ({
     ...currentIdentity,
     revision: compositionRevision(
       currentIdentity.projectId,
       currentIdentity.sceneId,
-      currentGraph,
+      contentGraph,
       timeline,
       { ...scene, quality: scene.quality === 'production' ? 'preview' : 'production' },
       audioTracks,
       rendererBackend,
+      formulas,
     ),
-  }), [audioTracks, currentGraph, currentIdentity, rendererBackend, scene, timeline]);
+  }), [audioTracks, contentGraph, currentIdentity, formulas, rendererBackend, scene, timeline]);
 
   const currentOutputKey = sceneOutputKey({
     projectId: currentIdentity.projectId,
@@ -140,6 +181,12 @@ export function useRenderAndPreview({
   const compiledCode = currentOutput?.compiledCode ?? '';
   const compileIssues = currentOutput?.compileIssues ?? EMPTY_ISSUES;
   const job = currentOutput?.job ?? null;
+  const visibleJobId = useRef<string | null>(null);
+  useEffect(() => { visibleJobId.current = job?.id ?? null; }, [job?.id]);
+  const applyVisibleLogs = useCallback((id: string, text: string) => {
+    if (id === visibleJobId.current) setJobLogs(id, text);
+  }, [setJobLogs]);
+  const logs = renderLog && renderLog.id === job?.id ? renderLog.text : 'Render output will appear here.';
   const renderActive = job?.status === 'queued' || job?.status === 'running';
   const renderElapsed = useElapsedSeconds(renderActive && renderClock?.jobId === job?.id ? renderClock.startedAt : null);
 
@@ -161,11 +208,11 @@ export function useRenderAndPreview({
   const mathFindings = currentOutput?.mathIdentity && sameSceneRevision(currentOutput.mathIdentity, currentIdentity)
     ? currentOutput.mathFindings
     : undefined;
-  const previewFrameCurrent = Boolean(
+  const previewFrameMatchesScene = Boolean(
     previewFrame
     && sameSceneRevision(previewFrame.identity, currentIdentity)
     && previewFrame.backend === rendererBackend
-    && Math.abs(previewFrame.time - playheadTime) < 0.02,
+    && previewFrame.formulas === formulas,
   );
 
   const updateSceneOutput = useCallback((identity: SceneRevisionIdentity, update: (previous: SceneOutput) => SceneOutput) => {
@@ -190,23 +237,36 @@ export function useRenderAndPreview({
     return captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
   }, [activeDraftKeyRef, latestDraftProjectRef]);
 
-  // Node cards show a badge for problems from the last compile, until the scene changes.
+  // Node cards show a badge for problems from the last compile, still or render, until the scene changes.
+  const refusedNow = currentOutput?.refused && sameSceneRevision(currentOutput.refused.identity, currentIdentity) ? currentOutput.refused.issues : EMPTY_ISSUES;
+  const failedNow = job && !renderActive && !renderStale ? job.diagnostics ?? EMPTY_ISSUES : EMPTY_ISSUES;
   useEffect(() => {
     const byNode: Record<string, string[]> = {};
-    if (!compiledStale) {
-      for (const issue of compileIssues) {
-        if (issue.nodeId) (byNode[issue.nodeId] ??= []).push(issue.message);
-      }
+    for (const issue of [...(compiledStale ? EMPTY_ISSUES : compileIssues), ...refusedNow, ...failedNow]) {
+      if (issue.nodeId) (byNode[issue.nodeId] ??= []).push(issue.message);
     }
     setNodeIssues(byNode);
-  }, [compileIssues, compiledStale, setNodeIssues]);
+  }, [compileIssues, compiledStale, failedNow, refusedNow, setNodeIssues]);
 
   const activeRenderEntries = useMemo(
     () => Object.entries(sceneOutputs).filter(([, output]) => output.job?.status === 'queued' || output.job?.status === 'running'),
     [sceneOutputs],
   );
-  const renderQueries = useStudioQueriesRenders(activeRenderEntries.map(([, output]) => output.job!.id));
+  const renderQueries = useStudioQueriesRenders(activeRenderEntries.map(([, output]) => output.job!.id), job?.id ?? null, applyVisibleLogs);
   const handledTerminalJobsRef = useRef(new Set<string>());
+
+  const showFinishedRender = useCallback((finished: RenderJob, stale: boolean) => {
+    // Show the finished video instead of an older still captured at the same playhead.
+    setPreviewFrame(null);
+    const part = finished.renderRange;
+    if (stale || stageTouchedRef.current || transport.getSnapshot().playing) setReadyJobId(finished.id);
+    else {
+      setPreviewMode('manim');
+      if (part && !inPart(transport.getTime(), part)) transport.seek(part.start);
+    }
+    if (!part) onRenderSucceeded?.(finished);
+    setMessage({ kind: 'success', text: ['Render finished. MP4 artifact verified.', reuseText(finished)].filter(Boolean).join(' ') });
+  }, [onRenderSucceeded, setMessage, transport]);
 
   useEffect(() => {
     renderQueries.forEach((query, index) => {
@@ -217,20 +277,13 @@ export function useRenderAndPreview({
       const identity = output.renderIdentity;
       if (!identity) return;
       updateSceneOutput(identity, (previous) => {
-        if (
-          previous.job?.id === data.id
-          && previous.job.status === data.status
-          && previous.job.stage === data.stage
-          && previous.job.updatedAt === data.updatedAt
-        ) {
-          return previous;
-        }
-        return { ...previous, job: data };
+        // The query cache keeps the same object until something in it changes, progress included.
+        return previous.job === data ? previous : { ...previous, job: data };
       });
       if (!['succeeded', 'failed', 'cancelled'].includes(data.status) || handledTerminalJobsRef.current.has(data.id)) return;
       handledTerminalJobsRef.current.add(data.id);
       void api.logs(data.id).then((result) => {
-        if (scope === currentOutputKey) setLogs(result.logs);
+        applyVisibleLogs(data.id, result.logs);
       }).catch(() => undefined);
       if (identity.projectId === currentProject?.id) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.renderHistory(currentProject?.id) });
@@ -242,11 +295,7 @@ export function useRenderAndPreview({
       if (scope === currentOutputKey) {
         setBusy(null);
         // Show the finished video instead of an older still captured at the same playhead.
-        if (data.status === 'succeeded') {
-          setPreviewFrame(null);
-          onRenderSucceeded?.(data);
-          setMessage({ kind: 'success', text: 'Render finished. MP4 artifact verified.' });
-        }
+        if (data.status === 'succeeded') showFinishedRender(data, renderStale);
         // Only a failure opens the raw render console; a finished MP4 speaks for itself in the preview.
         if (data.status === 'failed') {
           setMessage({ kind: 'error', text: data.message ?? 'Render failed.' });
@@ -256,24 +305,18 @@ export function useRenderAndPreview({
     });
   }, [
     activeRenderEntries,
+    applyVisibleLogs,
     currentOutputKey,
     currentProject?.id,
-    onRenderSucceeded,
     queryClient,
     renderQueries,
+    renderStale,
     setBusy,
     setDockTab,
     setMessage,
+    showFinishedRender,
     updateSceneOutput,
   ]);
-
-  useEffect(() => {
-    const video = previewVideoRef.current;
-    if (!video || !Number.isFinite(video.duration)) return;
-    const targetTime = Math.min(playheadTime, video.duration);
-    const tolerance = video.paused ? 0.005 : 0.12;
-    if (Math.abs(video.currentTime - targetTime) > tolerance) video.currentTime = targetTime;
-  }, [job?.id, job?.status, playheadTime]);
 
   const compile = useCallback(async () => {
     setBusy('compile');
@@ -313,24 +356,34 @@ export function useRenderAndPreview({
     }
   }, [activeDraftKeyRef, currentSceneId, getLatestIdentity, setBusy, setDockTab, setMessage, updateSceneOutput]);
 
-  const previewFrameAtPlayhead = useCallback(async (time = playheadTime) => {
+  const previewFrameAtPlayhead = useCallback(async (time = transport.getTime(), options: AttemptOptions = {}) => {
+    const backend = options.backend ?? backendChoice;
+    const engine = options.formulas ?? formulas;
     setPreviewMode('manim');
     const requestId = ++previewFrameRequestRef.current;
     const identity = currentIdentity;
-    setPlayheadTime(time);
+    if (transport.getTime() !== time) transport.seek(time);
+    const requestedPlayhead = transport.getTime();
     setPreviewFrameRequest({ time, startedAt: Date.now() });
     setPreviewFrameError(null);
+    updateSceneOutput(identity, clearRefusal);
     try {
-      const result = await api.previewFrame(currentGraph, timeline, scene, time, rendererBackend);
+      const result = await api.previewFrame(currentGraph, timeline, scene, time, backend, options.formulas ?? requestedFormulas);
       if (requestId !== previewFrameRequestRef.current) return;
       setManimWarm(true);
       if (!sameSceneRevision(identity, getLatestIdentity())) return;
       const url = URL.createObjectURL(result.blob);
-      setPreviewFrame({ blob: result.blob, url, time: result.time, durationMs: result.durationMs, identity, backend: rendererBackend });
-      setPlayheadTime((current) => current === time ? result.time : current);
+      setPreviewFrame({ blob: result.blob, url, time: result.time, durationMs: result.durationMs, identity,
+        backend: resolveBackend(backend, needs, capabilities), formulas: engine });
+      // Respect a scrub or playback advance made while the still was rendering.
+      if (transport.getTime() === requestedPlayhead && requestedPlayhead !== result.time) transport.seek(result.time);
       onPreviewFrameReady?.(result.time);
     } catch (error) {
       if (requestId === previewFrameRequestRef.current && sameSceneRevision(identity, getLatestIdentity())) {
+        if (error instanceof ApiError && rendererIssues(error)) {
+          updateSceneOutput(identity, (previous) => refuse(previous, identity, error.issues, true));
+          return;
+        }
         setPreviewFrameError(error instanceof Error ? error.message : 'Could not render a still frame.');
         if (error instanceof ApiError && error.issues.length) {
           updateSceneOutput(identity, (previous) => ({
@@ -347,15 +400,18 @@ export function useRenderAndPreview({
       if (requestId === previewFrameRequestRef.current) setPreviewFrameRequest(null);
     }
   }, [
+    backendChoice,
+    capabilities,
     currentGraph,
     currentIdentity,
+    formulas,
     getLatestIdentity,
+    needs,
     onPreviewFrameReady,
-    playheadTime,
-    rendererBackend,
+    requestedFormulas,
     scene,
     setDockTab,
-    setPlayheadTime,
+    transport,
     timeline,
     updateSceneOutput,
   ]);
@@ -364,8 +420,16 @@ export function useRenderAndPreview({
    * Render the current scene to MP4. `quality` exports once at another render quality (a final 1080p MP4) without
    * changing the scene's own setting, which drafts keep using. An approved AI lesson is always exported as approved.
    */
-  const render = useCallback(async ({ approval, quality }: { approval?: PipelineApproval; quality?: SceneConfig['quality'] } = {}) => {
+  const render = useCallback(async ({ approval, quality, range, ...options }: {
+    approval?: PipelineApproval; quality?: SceneConfig['quality'];
+    /** Draw only these seconds of the scene. */
+    range?: TimeRange;
+  } & AttemptOptions = {}) => {
     const startedAt = Date.now();
+    const backend = options.backend ?? backendChoice;
+    const engine = options.formulas ?? formulas;
+    stageTouchedRef.current = false;
+    setReadyJobId(null);
     setBusy('render');
     setMessage(null);
     let requestIdentity: SceneRevisionIdentity | null = null;
@@ -373,7 +437,9 @@ export function useRenderAndPreview({
       const state = useStudio.getState();
       const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
       requestIdentity = identity;
-      if (approval && !sameSceneRevision(approval.identity, identity)) {
+      updateSceneOutput(identity, clearRefusal);
+      // Approved graph edits are bound to the exact reviewed graph, including its canvas coordinates.
+      if (approval && !sameSceneRevision(approval.identity, captureProposalIdentity(state, activeDraftKeyRef.current, currentSceneId))) {
         setMessage({ kind: 'error', text: 'Review the current scene before exporting the lesson.' });
         return;
       }
@@ -401,8 +467,11 @@ export function useRenderAndPreview({
       const sceneName = projectScenes.find((item) => item.id === identity.sceneId)?.name
         ?? latestDraftProjectRef.current?.name
         ?? projectNameRef.current;
-      if (approval && !sameSceneRevision(identity, getLatestIdentity())) {
-        return;
+      if (approval) {
+        // Validation is asynchronous; a scene switch or a drag since approval must still cancel this export.
+        const latestSceneId = sceneIdForDraft(latestDraftProjectRef.current, activeDraftKeyRef.current);
+        const latest = captureProposalIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
+        if (!sameSceneRevision(approval.identity, latest)) return;
       }
       const requestScene = !approval && quality && quality !== state.scene.quality ? { ...state.scene, quality } : state.scene;
       // The job records the revision of what it rendered, so a one-off export at another quality has its own.
@@ -412,7 +481,8 @@ export function useRenderAndPreview({
       const renderComposition: SceneRevisionIdentity = {
         ...identity,
         revision: compositionRevision(
-          identity.projectId, identity.sceneId, requestGraph, state.timeline, requestScene, state.audioTracks, rendererBackend,
+          identity.projectId, identity.sceneId, requestGraph, state.timeline, requestScene, state.audioTracks,
+          resolveBackend(backend, needs, capabilities), engine,
         ),
       };
       const result = await api.render(
@@ -426,18 +496,26 @@ export function useRenderAndPreview({
         approval?.runId,
         {
           audioTracks: state.audioTracks,
-          rendererBackend,
+          rendererBackend: backend,
+          formulas: options.formulas ?? requestedFormulas,
+          renderRange: approval ? undefined : range,
         },
       );
-      updateSceneOutput(identity, (previous) => ({ ...previous, job: result, renderIdentity, renderComposition }));
-      if (result.status === 'succeeded') onRenderSucceeded?.(result);
+      updateSceneOutput(identity, (previous) => withJob(previous, result, renderIdentity, renderComposition));
+      if (result.status === 'succeeded') showFinishedRender(result, false);
       setRenderClock({ jobId: result.id, startedAt });
       // An approved lesson is compiled for a 1080p final export whatever the scene's quality says.
       setExportQualities((current) => ({ ...current, [result.id]: approval ? 'production' : requestScene.quality }));
       // Progress shows in the preview panel; the dock stays where the user left it (a failure opens Logs).
-      if (sameSceneRevision(identity, getLatestIdentity())) setLogs(`Render ${result.status}: ${result.message ?? 'queued'}\n`);
+      if (sameSceneRevision(identity, getLatestIdentity())) setJobLogs(result.id, `Render ${result.status}: ${result.message ?? 'queued'}\n`);
     } catch (error) {
       if (requestIdentity && sameSceneRevision(requestIdentity, getLatestIdentity())) {
+        if (error instanceof ApiError && rendererIssues(error)) {
+          const identity = requestIdentity;
+          updateSceneOutput(identity, (previous) => refuse(previous, identity, error.issues, false, quality, range));
+          setMessage({ kind: 'error', text: 'This scene cannot be rendered yet. The reasons are under the stage.' });
+          return;
+        }
         setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not start render.' });
         if (error instanceof ApiError && error.status === 429 && /storage is full/i.test(error.message)) {
           setDockTab('History');
@@ -449,17 +527,22 @@ export function useRenderAndPreview({
     }
   }, [
     activeDraftKeyRef,
+    backendChoice,
+    capabilities,
     currentSceneId,
+    formulas,
     getLatestIdentity,
     latestDraftProjectRef,
-    onRenderSucceeded,
+    needs,
     projectNameRef,
     projectScenes,
     queryClient,
-    rendererBackend,
+    requestedFormulas,
+    setJobLogs,
     setBusy,
     setDockTab,
     setMessage,
+    showFinishedRender,
     updateSceneOutput,
   ]);
 
@@ -470,12 +553,12 @@ export function useRenderAndPreview({
       updateSceneOutput(currentOutput.renderIdentity, (previous) => ({ ...previous, job: cancelled }));
       if (['succeeded', 'failed', 'cancelled'].includes(cancelled.status)) {
         setMessage({ kind: 'success', text: 'Render cancelled.' });
-        void api.logs(cancelled.id).then((result) => setLogs(result.logs)).catch(() => undefined);
+        void api.logs(cancelled.id).then((result) => applyVisibleLogs(cancelled.id, result.logs)).catch(() => undefined);
       }
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not cancel render.' });
     }
-  }, [currentOutput?.renderIdentity, job, setMessage, updateSceneOutput]);
+  }, [applyVisibleLogs, currentOutput?.renderIdentity, job, setMessage, updateSceneOutput]);
 
   const selectHistoricalJob = useCallback((selected: RenderJob) => {
     const identity: SceneRevisionIdentity = {
@@ -483,9 +566,14 @@ export function useRenderAndPreview({
       sceneId: selected.sceneId ?? currentSceneId,
       revision: selected.revision ?? '',
     };
-    updateSceneOutput(identity, (previous) => ({ ...previous, job: selected, renderIdentity: identity, renderComposition: undefined }));
-    setPlayheadTime(0);
-  }, [currentIdentity.projectId, currentSceneId, setPlayheadTime, updateSceneOutput]);
+    const matched = resolveHistoricalSceneIdentity(identity, currentIdentity, otherQualityIdentity, currentGraph, timeline, scene);
+    updateSceneOutput(identity, (previous) => withJob(previous, selected, matched));
+    if (selected.status === 'succeeded') {
+      setPreviewFrame(null);
+      setPreviewMode('manim');
+    }
+    transport.seek(selected.renderRange?.start ?? 0);
+  }, [currentGraph, currentIdentity, currentSceneId, otherQualityIdentity, scene, timeline, transport, updateSceneOutput]);
 
   const deleteRender = useCallback(async (target: { id: string; label: string; sizeBytes?: number }) => {
     if (!window.confirm(`Delete the render from ${target.label}? Its MP4, manifest and logs are removed. This cannot be undone.`)) {
@@ -497,7 +585,7 @@ export function useRenderAndPreview({
       const shown = useStudio.getState();
       const identity = captureSceneIdentity(shown, activeDraftKeyRef.current, currentSceneId);
       if (job?.id === target.id && currentOutput?.renderIdentity) {
-        updateSceneOutput(currentOutput.renderIdentity, (previous) => previous.job?.id === target.id ? { ...previous, job: null } : previous);
+        updateSceneOutput(currentOutput.renderIdentity, (previous) => previous.job?.id !== target.id ? previous : previous.job.renderRange ? withoutPart(previous) : { ...previous, job: null });
       } else if (job?.id === target.id) {
         updateSceneOutput(identity, (previous) => previous.job?.id === target.id ? { ...previous, job: null } : previous);
       }
@@ -528,10 +616,10 @@ export function useRenderAndPreview({
   const showHistoricalLogs = useCallback((selected: RenderJob) => {
     selectHistoricalJob(selected);
     void api.logs(selected.id).then((result) => {
-      if (selected.projectId === currentProject?.id || !selected.projectId) setLogs(result.logs);
+      if (selected.projectId === currentProject?.id || !selected.projectId) applyVisibleLogs(selected.id, result.logs);
     });
     setDockTab('Logs');
-  }, [currentProject?.id, selectHistoricalJob, setDockTab]);
+  }, [applyVisibleLogs, currentProject?.id, selectHistoricalJob, setDockTab]);
 
   const checkLayout = useCallback(async () => {
     const identity = currentIdentity;
@@ -558,7 +646,7 @@ export function useRenderAndPreview({
   ) => {
     setPreviewMode('manim');
     setPreviewFrame(null);
-    setPlayheadTime(finding.time);
+    transport.seek(finding.time);
     const video = previewVideoRef.current;
     if (video && Number.isFinite(video.duration)) {
       video.pause();
@@ -567,7 +655,7 @@ export function useRenderAndPreview({
     if (finding.nodeId && !renderStale) {
       focusValidationIssue({ code: finding.code, message: finding.message, nodeId: finding.nodeId });
     }
-  }, [renderStale, setPlayheadTime]);
+  }, [renderStale, transport]);
 
   const resetPreviewForExample = useCallback(() => {
     setPreviewFrame(null);
@@ -585,12 +673,85 @@ export function useRenderAndPreview({
     return quality === 'preview' || quality === 'production' ? quality : undefined;
   }, [exportQualities, storageQuery.data?.renders]);
 
+  // Why the last attempt at this scene did not work, until it is dismissed, changed or tried again.
+  const jobQuality = job ? qualityOf(job.id) : undefined;
+  const refused = currentOutput?.refused;
+  const renderFailure = useMemo(() => {
+    const context = { backend: rendererBackend, threeD: needs.threeD, opengl: Boolean(capabilities?.opengl) && !needs.cairoOnly };
+    if (refused && sameSceneRevision(refused.identity, currentIdentity)) {
+      const { issues, still, quality, range } = refused;
+      return { title: still ? 'This frame could not be rendered' : 'This scene cannot be rendered yet', issues, still, quality, range, hasLog: false,
+        actions: recoveries(issues, { ...context, part: still || Boolean(range), production: (quality ?? scene.quality) === 'production' }) };
+    }
+    if (!job || job.id === dismissedJobId) return null;
+    const range = job.renderRange ?? undefined;
+    if (job.status === 'succeeded' && job.diagnostics?.length && !renderStale) {
+      return { title: 'The MP4 is finished, but not everything can be seen', issues: job.diagnostics, still: false, quality: jobQuality, range, hasLog: true,
+        warning: true, actions: [] };
+    }
+    if (job.status !== 'failed') return null;
+    const issues = job.diagnostics?.length ? job.diagnostics : [{ code: 'render.failed', message: job.message ?? 'The render failed.' }];
+    return { title: 'Render failed', issues, still: false, quality: jobQuality, range, hasLog: true,
+      actions: recoveries(issues, { ...context, part: Boolean(range), backend: job.rendererBackend ?? rendererBackend, production: jobQuality === 'production' }) };
+  }, [capabilities?.opengl, currentIdentity, dismissedJobId, job, jobQuality, needs, refused, rendererBackend, renderStale, scene.quality]);
+
+  const dismissRenderFailure = useCallback(() => {
+    if (refused) updateSceneOutput(refused.identity, clearRefusal);
+    else if (job) setDismissedJobId(job.id);
+  }, [job, refused, updateSceneOutput]);
+
+  const recoverRender = useCallback((action: Recovery) => {
+    const options: AttemptOptions & { range?: TimeRange } = { range: renderFailure?.range };
+    if (action === 'smaller-part') {
+      const { timeline: events, chapters } = useStudio.getState();
+      options.range = smallerPart(transport.getTime(), transport.getSnapshot().loop, chapters, events);
+    }
+    if (action === 'builtin-formulas') setFormulasOverride(options.formulas = 'builtin');
+    if (action === 'use-cairo') setBackendOverride(options.backend = 'cairo');
+    if (action === 'use-opengl') setBackendOverride(options.backend = 'opengl');
+    if (renderFailure?.still) void previewFrameAtPlayhead(undefined, options);
+    else void render({ quality: action === 'preview-quality' ? 'preview' : renderFailure?.quality, ...options });
+  }, [previewFrameAtPlayhead, render, renderFailure, transport]);
+
+  // Said while it renders, because that is when the wait is noticed.
+  const slowBackend = renderActive && slowChoice(needs, job?.rendererBackend ?? rendererBackend, jobQuality, capabilities);
+  const switchToGraphicsCard = useCallback(async () => {
+    const range = job?.renderRange ?? undefined;
+    await cancelRender();
+    setBackendOverride('opengl');
+    await render({ backend: 'opengl', quality: jobQuality, range });
+  }, [cancelRender, job?.renderRange, jobQuality, render]);
+
+  const showWholeScene = useCallback(() => {
+    if (!currentOutput?.renderIdentity) return;
+    updateSceneOutput(currentOutput.renderIdentity, withoutPart);
+  }, [currentOutput?.renderIdentity, updateSceneOutput]);
+
+  const changePreviewMode = useCallback((next: 'manim' | 'approximate') => {
+    setReadyJobId(null);
+    setPreviewMode(next);
+    const part = job?.id === readyJobId ? job?.renderRange : null;
+    if (next === 'manim' && part && !inPart(transport.getTime(), part)) transport.seek(part.start);
+  }, [job?.id, job?.renderRange, readyJobId, transport]);
+
   return {
     healthQuery,
     rendererQuery,
     rendererBackend,
+    backendChoice,
+    formulas,
+    formulaChoice,
     setRendererBackend: setBackendOverride,
-    renderHistoryQuery,
+    setFormulas: setFormulasOverride,
+    noteStageUse,
+    renderReady: job?.status === 'succeeded' && job.id === readyJobId && previewMode === 'approximate',
+    dismissRenderReady: () => setReadyJobId(null),
+    renderFailure,
+    dismissRenderFailure,
+    recoverRender,
+    slowBackend,
+    switchToGraphicsCard,
+    showWholeScene,
     storageQuery,
     currentOutput,
     compiledCode,
@@ -603,11 +764,11 @@ export function useRenderAndPreview({
     renderStale,
     compositionIdentity,
     previewMode,
-    setPreviewMode,
+    setPreviewMode: changePreviewMode,
     previewVideoRef,
     previewFrame,
     previewFrameUrl: previewFrame?.url ?? null,
-    previewFrameCurrent,
+    previewFrameMatchesScene,
     previewFrameRequest,
     previewFrameLoading,
     previewFrameElapsed,

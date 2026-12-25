@@ -3,8 +3,8 @@ import { DEFAULT_PANEL_SIZES, clampPanelSize, parsePanelSizes, resizePanel } fro
 
 describe('resizable panel layout', () => {
   it('resizes each panel in the direction its divider moves', () => {
-    expect(resizePanel(DEFAULT_PANEL_SIZES, 'library', 24)).toEqual({ library: 259, inspector: 314 });
-    expect(resizePanel(DEFAULT_PANEL_SIZES, 'inspector', -24)).toEqual({ library: 235, inspector: 338 });
+    expect(resizePanel(DEFAULT_PANEL_SIZES, 'library', 24)).toEqual({ library: 260, inspector: 272 });
+    expect(resizePanel(DEFAULT_PANEL_SIZES, 'inspector', -24)).toEqual({ library: 236, inspector: 296 });
   });
 
   it('keeps side panels within the canvas-safe width range', () => {

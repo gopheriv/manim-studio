@@ -6,6 +6,8 @@
 
 Native preview entries use a content-addressed identity containing the canonical IR digest, Python source hash, compiler fingerprint, effective render profile, dependency versions, and renderer environment fingerprint. The compiler fingerprint conservatively covers the API's Python implementation. The environment includes patched Manim sources, its user configuration, tool binaries and versions, font selections and configuration, and TeX sources, fonts, and formats when those operations occur in emitted code.
 
+Python runs with a fixed hash seed (`PYTHONHASHSEED=0`), because Manim's order of sub-objects otherwise differs between processes. Fonts are identified without command-line tools: on Windows from the installed font files and the registry, elsewhere from Fontconfig when it answers. A scene with ordinary text therefore stays cacheable on both systems.
+
 The current compilers emit no project asset references, so `assetHashes` is empty. An asset-emitting compiler must resolve and hash its referenced files as part of this identity.
 
 Resource fingerprints cache file content hashes against native change timestamps. Windows directory notifications allow unchanged resource groups to reuse their digest without scanning every file. The directory identity distinguishes a replaced tree from the one originally watched. The initial Windows scan uses enumeration metadata and overlaps file reads for large groups. POSIX systems check file metadata, including change time. Output MP4s are hashed directly before reuse. A regression edits a resource while restoring its size and modification time and checks that its fingerprint changes.
@@ -17,6 +19,30 @@ If a dependency inventory cannot be established, preview uses a fresh native wor
 An OS file lock serializes each preview key across managers and processes. A completed video receives a unique filename, then an atomic manifest publication makes it available for reuse. Lookup checks the identity, completed verification, environment comparison, filename, size, and content hash. Corrupt or incomplete entries are rebuilt. Pruning after a successful request retains eight entries where locks allow.
 
 The working directory for an unchanged, fully fingerprinted identity retains Manim's native media cache. Its completed play calls can be reused after interruption or when rebuilding a damaged outer MP4. Inspection of ManimCE 0.21.0 confirmed that its scene writer indexes partial movie files by animation hash and joins them after encoding. Integration coverage corrupts the outer preview video, requests the same frame, and checks both the repaired image and Manim's cache-use log.
+
+## Reuse between renders
+
+A render job looks for finished work in three places, from the most to the least complete (`app/rendering/reuse.py`):
+
+1. **Composition.** An earlier job of the same account with the same picture, sound and captions. Its published MP4 is used as it is. The job reports `reused: "composition"`.
+2. **Visual.** The verified silent MP4 of the same picture. Only sound and captions are added, so a change of volume, trim or caption text does not start ManimCE. The job reports `reused: "visual"`.
+3. **Animations.** Cairo drafts of one scene keep Manim's partial movie files. An edit in one place draws the animations it changed. `progress.cacheReusedAnimations` counts the others. An animation that adds up over time, such as a traced path, is always drawn again, and so is everything in production exports and in the renders that judge an AI proposal.
+
+Every layer is found by content identity, which includes the renderer, the formula engine and the rendered seconds, and its file is checked by SHA-256 before use. Folders are separate for each account, hold at most eight entries and 2 GiB, and are cleared by the retention job. `forceRerender` in the render request skips all of them.
+
+## Rendering a part of a scene
+
+`renderRange` in a render request draws only some seconds. Everything before them is still played, but not drawn: Manim moves each animation to its end in one step, so the first frame shows the state that the complete video has at that time. Animations that depend on every frame are played frame by frame. Sound and captions are cut to the same seconds. Partial animations have cache names of their own and are never used for a complete render. An approved AI export and the hosted sandbox always render complete scenes.
+
+Each animation ends on the frame that its place in the timeline asks for. Manim rounds every animation on its own, which made long scenes run away from their narration.
+
+## Progress and time limits
+
+The render process writes `progress.json` next to its output, and the worker publishes it at most once a second. The time limit has three parts:
+
+- **No progress:** a render that draws no frame for `MANIM_STUDIO_RENDER_STALL_SECONDS` (90) is stopped. The first frame may take twice as long, and at least 180 seconds.
+- **Expected work:** the total limit grows with the number of frames, their size and 3D content. It is never below `MANIM_STUDIO_RENDER_TIMEOUT_SECONDS` (240).
+- **Ceiling:** `MANIM_STUDIO_RENDER_MAX_SECONDS`, 900 by default on a personal computer. With a queue, a sandbox or hosted access it equals the timeout unless it is set.
 
 ## Still-frame extraction
 

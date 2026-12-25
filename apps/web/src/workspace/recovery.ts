@@ -1,11 +1,11 @@
 import { newDraftKey, projectDraftKey, type WorkspaceDraft } from '../drafts';
-import type { ComponentDefinition, ProjectAsset, ProjectDocument } from '../types';
-import { makeStarterGraph, projectFromApi } from './projectDocuments';
+import type { ComponentDefinition, ProjectAsset, ProjectDocument, ProjectSummary } from '../types';
+import { makeStarterGraph } from './projectDocuments';
 
 export type WorkspaceRecoveryMessage = { kind: 'error' | 'success'; text: string };
 
 export type WorkspaceLoadDependencies = {
-  projects?: ProjectDocument[];
+  projects?: Pick<ProjectSummary, 'id' | 'name'>[];
   loadProject: (project: ProjectDocument) => void;
   setProjectState: (patch: { project?: ProjectDocument | null; dirty?: boolean }) => void;
   getLoadedProject: () => ProjectDocument | null;
@@ -64,9 +64,16 @@ export type BootWorkspaceResult = {
   message: WorkspaceRecoveryMessage | null;
 };
 
-export function bootWorkspaceWithRecovery(options: {
+// A picker row is never a project document. Fetch only the selected document, and
+// check the navigation/account again after the network boundary, before touching the store.
+type ProjectReader = {
+  readProject: (id: string) => Promise<ProjectDocument>;
+  assertCurrent: () => void;
+};
+
+export async function bootWorkspaceWithRecovery(options: ProjectReader & {
   components: ComponentDefinition[];
-  projects: ProjectDocument[];
+  projects: Pick<ProjectSummary, 'id' | 'name'>[];
   selectedDraftKey: string | null;
   selectedDraft: WorkspaceDraft | null;
   restoreDraft: (draft: WorkspaceDraft) => RestoredDraftResult;
@@ -75,132 +82,51 @@ export function bootWorkspaceWithRecovery(options: {
   deleteDraft: (key: string) => void;
   setActiveDraft: (key: string | null) => void;
   newId: () => string;
-}): BootWorkspaceResult {
-  const {
-    components,
-    projects,
-    selectedDraftKey,
-    selectedDraft,
-    restoreDraft,
-    loadProject,
-    setProjectState,
-    deleteDraft,
-    setActiveDraft,
-    newId,
-  } = options;
-
-  const openStarter = (): { key: string; starter: ProjectDocument } => {
-    const starter = makeStarterGraph(components);
-    const key = newDraftKey(newId());
-    loadProject(starter);
-    setActiveDraft(key);
-    setProjectState({ project: null, dirty: false });
-    return { key, starter };
-  };
-
-  const openFallbackProjectOrStarter = (reasonPrefix: string): BootWorkspaceResult => {
-    if (projects.length) {
-      const selected = projects.find((project) => projectDraftKey(project.id) === selectedDraftKey);
-      const opened = projectFromApi(selected ?? projects[0]);
-      const key = projectDraftKey(opened.id);
-      try {
-        loadProject(opened);
-        setActiveDraft(key);
-        return {
-          activeDraftKey: key,
-          latestProject: opened,
-          projectName: opened.name,
-          message: { kind: 'error', text: reasonPrefix },
-        };
-      } catch {
-        // Fall through to starter graph if the saved project also fails to load.
-      }
-    }
-    try {
-      const { key, starter } = openStarter();
-      return {
-        activeDraftKey: key,
-        latestProject: starter,
-        projectName: starter.name,
-        message: { kind: 'error', text: reasonPrefix },
-      };
-    } catch {
-      return {
-        activeDraftKey: null,
-        latestProject: null,
-        projectName: 'Untitled Scene',
-        message: { kind: 'error', text: reasonPrefix },
-      };
-    }
-  };
-
+}): Promise<BootWorkspaceResult> {
+  const { components, projects, selectedDraftKey, selectedDraft, restoreDraft, loadProject,
+    setProjectState, deleteDraft, setActiveDraft, newId, readProject, assertCurrent } = options;
+  assertCurrent();
+  let message: WorkspaceRecoveryMessage | null = null;
   if (selectedDraft) {
     try {
       const restored = restoreDraft(selectedDraft);
       return {
-        activeDraftKey: restored.draft.key,
-        latestProject: restored.loadedProject,
+        activeDraftKey: restored.draft.key, latestProject: restored.loadedProject,
         projectName: restored.draft.projectName,
         message: restored.recoveryMessage ? { kind: 'success', text: restored.recoveryMessage } : null,
       };
     } catch (error) {
       deleteDraft(selectedDraft.key);
-      setActiveDraft(null);
+      // Keep the last selection until a replacement really opens. A transient network
+      // error must not silently replace a saved project with a new blank workspace.
       const reason = error instanceof Error ? error.message : 'The saved draft could not be loaded.';
-      return openFallbackProjectOrStarter(`Discarded corrupt draft "${selectedDraft.projectName}": ${reason}`);
+      message = { kind: 'error', text: `Discarded corrupt draft "${selectedDraft.projectName}": ${reason}` };
     }
   }
-
-  if (projects.length) {
-    const selected = projects.find((project) => projectDraftKey(project.id) === selectedDraftKey);
-    const opened = projectFromApi(selected ?? projects[0]);
-    const key = projectDraftKey(opened.id);
+  const selected = projects.find((row) => projectDraftKey(row.id) === selectedDraftKey) ?? projects[0];
+  if (selected) {
+    const opened = await readProject(selected.id);
+    assertCurrent();
     try {
       loadProject(opened);
+      const key = projectDraftKey(opened.id);
       setActiveDraft(key);
-      return {
-        activeDraftKey: key,
-        latestProject: opened,
-        projectName: opened.name,
-        message: null,
-      };
+      return { activeDraftKey: key, latestProject: opened, projectName: opened.name, message };
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Could not open project.';
-      try {
-        const { key: starterKey, starter } = openStarter();
-        return {
-          activeDraftKey: starterKey,
-          latestProject: starter,
-          projectName: starter.name,
-          message: { kind: 'error', text: `Could not open "${opened.name}": ${reason}` },
-        };
-      } catch {
-        return {
-          activeDraftKey: null,
-          latestProject: null,
-          projectName: 'Untitled Scene',
-          message: { kind: 'error', text: `Could not open "${opened.name}": ${reason}` },
-        };
-      }
+      message ??= { kind: 'error', text: `Could not open "${selected.name}": ${reason}` };
     }
   }
-
   try {
-    const { key, starter } = openStarter();
-    return {
-      activeDraftKey: key,
-      latestProject: starter,
-      projectName: starter.name,
-      message: null,
-    };
+    const starter = makeStarterGraph(components);
+    const key = newDraftKey(newId());
+    loadProject(starter);
+    setProjectState({ project: null, dirty: false });
+    setActiveDraft(key);
+    return { activeDraftKey: key, latestProject: starter, projectName: starter.name, message };
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'Could not initialize starter scene.';
-    return {
-      activeDraftKey: null,
-      latestProject: null,
-      projectName: 'Untitled Scene',
-      message: { kind: 'error', text: reason },
-    };
+    return { activeDraftKey: null, latestProject: null, projectName: 'Untitled Scene',
+      message: message ?? { kind: 'error', text: error instanceof Error ? error.message : 'Could not initialize starter scene.' } };
   }
 }
 
@@ -213,10 +139,10 @@ export type OpenProjectResult = {
   message: WorkspaceRecoveryMessage;
 };
 
-export function openProjectWithRecovery(
+export async function openProjectWithRecovery(
   id: string,
-  options: {
-    projects?: ProjectDocument[];
+  options: ProjectReader & {
+    projects?: Pick<ProjectSummary, 'id' | 'name'>[];
     readDraft: (key: string) => WorkspaceDraft | null;
     restoreDraft: (draft: WorkspaceDraft) => RestoredDraftResult;
     loadProject: (project: ProjectDocument) => void;
@@ -224,7 +150,8 @@ export function openProjectWithRecovery(
     deleteDraft: (key: string) => void;
     setActiveDraft: (key: string | null) => void;
   },
-): OpenProjectResult | null {
+): Promise<OpenProjectResult | null> {
+  options.assertCurrent();
   const { projects, readDraft, restoreDraft, loadProject, setProjectState, deleteDraft, setActiveDraft } = options;
   if (id.startsWith('draft:')) {
     const key = decodeURIComponent(id.slice('draft:'.length));
@@ -250,9 +177,10 @@ export function openProjectWithRecovery(
     }
   }
 
-  const opened = projects?.find((item) => item.id === id);
-  if (!opened) return null;
-  const key = projectDraftKey(opened.id);
+  const row = projects?.find((item) => item.id === id);
+  if (!row) return null;
+  const key = projectDraftKey(row.id);
+  let corruptDraftReason: string | null = null;
   const draft = readDraft(key);
   if (draft) {
     try {
@@ -265,35 +193,17 @@ export function openProjectWithRecovery(
         latestProject: draft.project,
         projectName: draft.project.name,
         assets: draft.project.assets ?? [],
-        message: { kind: 'success', text: `Recovered unsaved changes in ${opened.name}.` },
+        message: { kind: 'success', text: `Recovered unsaved changes in ${row.name}.` },
       };
     } catch (draftError) {
       deleteDraft(key);
-      const reason = draftError instanceof Error ? draftError.message : 'The saved draft could not be loaded.';
-      try {
-        loadProject(opened);
-        setActiveDraft(key);
-        return {
-          loaded: true,
-          activeDraftKey: key,
-          latestProject: opened,
-          projectName: opened.name,
-          assets: opened.assets ?? [],
-          message: { kind: 'error', text: `Discarded corrupt draft for "${opened.name}" and opened the saved version: ${reason}` },
-        };
-      } catch (projectError) {
-        return {
-          loaded: false,
-          message: {
-            kind: 'error',
-            text: projectError instanceof Error ? projectError.message : `Could not open "${opened.name}".`,
-          },
-        };
-      }
+      corruptDraftReason = draftError instanceof Error ? draftError.message : 'The saved draft could not be loaded.';
     }
   }
 
   try {
+    const opened = await options.readProject(row.id);
+    options.assertCurrent();
     loadProject(opened);
     setActiveDraft(key);
     return {
@@ -302,14 +212,16 @@ export function openProjectWithRecovery(
       latestProject: opened,
       projectName: opened.name,
       assets: opened.assets ?? [],
-      message: { kind: 'success', text: `Opened ${opened.name}.` },
+      message: corruptDraftReason
+        ? { kind: 'error', text: `Discarded corrupt draft for "${row.name}" and opened the saved version: ${corruptDraftReason}` }
+        : { kind: 'success', text: `Opened ${opened.name}.` },
     };
   } catch (error) {
     return {
       loaded: false,
       message: {
         kind: 'error',
-        text: error instanceof Error ? error.message : `Could not open "${opened.name}".`,
+        text: `Could not open "${row.name}": ${error instanceof Error ? error.message : 'request failed'}. Select it again to retry.`,
       },
     };
   }

@@ -1,25 +1,43 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+import { choose, menuButton, openExample } from './catalog-helpers';
+
+test('shows a new user the way to the first lesson, and not again after hiding it', async ({ page }) => {
+  // Other tests may have saved projects on this server; someone new has none.
+  await page.route(/\/api\/projects(\?summary=true)?$/, (route) => (route.request().method() === 'GET' ? route.fulfill({ json: [] }) : route.continue()));
+  await page.goto('/');
+  const welcome = page.getByRole('region', { name: 'Getting started' });
+  await welcome.getByRole('button', { name: 'Start the first lesson' }).click();
+  await expect(page.getByRole('region', { name: 'Lesson step 1 of 3' })).toBeVisible();
+  await expect(welcome).toHaveCount(0);
+
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await welcome.getByRole('button', { name: 'Hide getting started' }).click();
+  await expect(welcome).toHaveCount(0);
+  await page.reload();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await expect(welcome).toHaveCount(0);
+});
 
 test('edits and saves the parabola example, reloads it, then downloads a decodable MP4', async ({ page, request }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
   await page.goto('/');
-  const examplePicker = page.getByLabel('Load example');
-  await expect(examplePicker).toBeEnabled();
-  await examplePicker.selectOption({ label: 'Algebra · Shift a parabola' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Algebra · Shift a parabola');
   await expect(page.getByRole('region', { name: 'Lesson step 1 of 3' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Select Shift block' }).click();
-  await expect(page.getByRole('region', { name: 'Lesson step 1 of 3' })).toContainText('change the Shift block');
+  await expect(page.getByRole('region', { name: 'Lesson step 1 of 3' })).toContainText('In Properties, change Shift y');
   const shiftValue = page.getByLabel('Shift y', { exact: true });
   await expect(shiftValue).toHaveValue('2');
   await shiftValue.fill('3');
   await expect(page.getByRole('region', { name: 'Lesson step 2 of 3' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const savedProjectName = await page.getByLabel('Project name').inputValue();
   const savedProjectsResponse = await request.get('/api/projects');
@@ -37,7 +55,8 @@ test('edits and saves the parabola example, reloads it, then downloads a decodab
   await expect(page.getByLabel('Project name')).toHaveValue(savedProjectName);
   const shiftNode = page.locator('.react-flow__node').filter({ hasText: /^Shift/ });
   await expect(shiftNode).toHaveCount(1);
-  await expect(shiftNode).toContainText('3');
+  await shiftNode.click();
+  await expect(page.getByLabel('Shift y', { exact: true })).toHaveValue('3');
 
   const submissions: Array<{ key: string; jobId: string }> = [];
   await page.route('**/api/renders', async (route) => {

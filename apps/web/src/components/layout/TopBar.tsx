@@ -1,23 +1,14 @@
 import { useRef, type ChangeEvent, type ReactNode } from 'react';
-import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  ChevronDown,
-  Code2,
-  FilePlus2,
-  FolderOpen,
-  Pencil,
-  Play,
-  Plus,
-  Save,
-  Settings2,
-  Shapes,
-  Trash2,
-  X,
-} from 'lucide-react';
-import type { WorkspaceDraft } from '../../drafts';
-import type { HealthStatus, ProjectDocument, RenderBackend, RendererStatus, SceneDocument } from '../../types';
+import { Redo2, Undo2 } from 'lucide-react';
+import type { WorkspaceDraftSummary } from '../../drafts';
+import type { LayoutMode } from '../../hooks/useWorkbench';
+import type { ProjectDocument, ProjectSummary, RenderJob, SceneConfig, SceneDocument } from '../../types';
+import { IS_MAC } from '../../workspace/projectDocuments';
 import type { BusyAction } from '../../workspace/types';
+import { MenuBar, PickMenu, type Menu, type MenuItem } from './MenuBar';
+
+const COMMAND = IS_MAC ? '⌘' : 'Ctrl+';
+const MODES: Array<[LayoutMode, string]> = [['stage', 'Stage'], ['split', 'Split'], ['graph', 'Graph']];
 
 export type TopBarProps = {
   projectName: string;
@@ -29,16 +20,24 @@ export type TopBarProps = {
   busy: BusyAction;
   openingExample: boolean;
   renderActive: boolean;
+  renderJob: RenderJob | null;
   renderUnavailable: string | null;
   sceneExport: { label: string; detail: string };
-  rendererBackend: RenderBackend;
-  remoteRenderer: RendererStatus | null;
-  health: HealthStatus | undefined;
+  quality: SceneConfig['quality'];
+  qualityDetails: Record<SceneConfig['quality'], { label: string; detail: string }>;
   examples: ProjectDocument[];
-  projects: ProjectDocument[];
+  projects: ProjectSummary[];
   projectsWithDrafts: ReadonlySet<string | null>;
-  recoverableStandaloneDrafts: WorkspaceDraft[];
+  recoverableStandaloneDrafts: WorkspaceDraftSummary[];
   sessionControl?: ReactNode;
+  mode: LayoutMode;
+  canUndo: boolean;
+  canRedo: boolean;
+  editItems: MenuItem[];
+  viewItems: MenuItem[];
+  onModeChange: (mode: LayoutMode) => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onSwitchScene: (sceneId: string) => void;
   onRenameScene: () => void;
   onDeleteScene: () => void;
@@ -51,280 +50,113 @@ export type TopBarProps = {
   onImportProject: (event: ChangeEvent<HTMLInputElement>) => void;
   onSave: () => void;
   onCompile: () => void;
+  onExportCode?: () => void;
   onRender: () => void;
+  onCancelRender: () => void;
+  onQualityChange: (quality: SceneConfig['quality']) => void;
   onOpenRendererSettings: () => void;
 };
 
-export function TopBar({
-  projectName,
-  onProjectNameChange,
-  currentProject,
-  projectScenes,
-  activeSceneId,
-  saveLabel,
-  busy,
-  openingExample,
-  renderActive,
-  renderUnavailable,
-  sceneExport,
-  rendererBackend,
-  remoteRenderer,
-  health,
-  examples,
-  projects,
-  projectsWithDrafts,
-  recoverableStandaloneDrafts,
-  sessionControl,
-  onSwitchScene,
-  onRenameScene,
-  onDeleteScene,
-  onDeleteProject,
-  onNewProject,
-  onCreateScene,
-  onOpenExample,
-  onOpenProject,
-  onExportProject,
-  onImportProject,
-  onSave,
-  onCompile,
-  onRender,
-  onOpenRendererSettings,
-}: TopBarProps) {
+export function TopBar(props: TopBarProps) {
+  const {
+    projectName, currentProject, projectScenes, activeSceneId, saveLabel, busy, openingExample, renderActive, renderUnavailable,
+    sceneExport, quality, qualityDetails, examples, projects, projectsWithDrafts, recoverableStandaloneDrafts, mode,
+  } = props;
   const importRef = useRef<HTMLInputElement>(null);
+  const locked = busy !== null || openingExample;
+
+  const names = projects.map((item) => item.name);
+  const savedAt = (item: ProjectSummary) => new Date(item.updatedAt).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const open: MenuItem[] = [
+    ...projects.map((item): MenuItem => ({
+      label: `${item.name}${projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}`,
+      checked: item.id === currentProject?.id, run: () => props.onOpenProject(item.id), title: `Last saved ${savedAt(item)}`,
+      // Projects with the same name are told apart by when they were saved.
+      keys: names.indexOf(item.name) !== names.lastIndexOf(item.name) ? savedAt(item) : undefined,
+    })),
+    ...recoverableStandaloneDrafts.map((item): MenuItem => ({
+      label: `Recover: ${item.projectName}`, run: () => props.onOpenProject(`draft:${encodeURIComponent(item.key)}`),
+    })),
+  ];
+  const menus: Menu[] = [
+    { id: 'file', label: 'File', items: [
+      { label: 'New project', run: props.onNewProject },
+      { label: busy === 'save' ? 'Saving' : 'Save project', keys: `${COMMAND}S`, run: props.onSave, disabled: busy === 'save' },
+      { label: 'Import project', run: () => importRef.current?.click() },
+      { label: 'Export project', run: props.onExportProject },
+      { rule: true },
+      { label: 'Compile Python', keys: `${COMMAND}Enter`, run: props.onCompile, disabled: busy === 'compile' },
+      { label: 'Export Python', run: () => props.onExportCode?.(), disabled: !props.onExportCode },
+      { label: 'Render scene', run: props.onRender, disabled: busy === 'render' || renderActive || renderUnavailable !== null, title: renderUnavailable ?? undefined },
+      { label: 'Renderer and GPU settings', run: props.onOpenRendererSettings },
+      { rule: true },
+      { label: 'Delete project', run: props.onDeleteProject, disabled: !currentProject || locked, danger: true },
+    ] },
+    { id: 'edit', label: 'Edit', items: props.editItems },
+    { id: 'view', label: 'View', items: props.viewItems },
+    { id: 'open', label: 'Open', items: [
+      ...(open.length ? [{ heading: 'Your projects' }, ...open, { rule: true } as const] : []),
+      { heading: 'Examples' },
+      ...examples.map((example): MenuItem => ({ label: example.name, run: () => props.onOpenExample(example.id) })),
+    ] },
+  ];
+  const sceneMenu: Menu = { id: 'scene', label: 'Scene', items: [
+    ...projectScenes.map((scene): MenuItem => ({ label: scene.name, checked: scene.id === activeSceneId, run: () => { if (scene.id !== activeSceneId) props.onSwitchScene(scene.id); } })),
+    ...(projectScenes.length ? [{ rule: true } as const] : []),
+    { label: 'Create scene', run: props.onCreateScene, disabled: busy === 'save' },
+    { label: 'Rename scene', run: props.onRenameScene, disabled: locked || !projectScenes.length },
+    { label: 'Delete scene', run: props.onDeleteScene, disabled: locked || projectScenes.length < 2, danger: true,
+      title: projectScenes.length < 2 ? 'A project needs at least one scene' : undefined },
+  ] };
 
   return (
-    <header className="topbar">
-      <div className="brand-lockup">
-        <div className="brand-mark"><Shapes size={18} strokeWidth={2.2} /></div>
-        <div className="brand-name">manim<span>studio</span><small>EARLY ACCESS</small></div>
+    <header className="bar">
+      <div className="bar-start">
+      <span className="brand" data-weight="brand">
+        <svg className="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <circle cx="12" cy="12" r="9.5" /><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
+          <path className="mark-wave" d="M6 13.5c2 -7 4 -7 6 -1.5s4 5.5 6 -1.5" />
+        </svg>
+        <span className="brand-name">Manim Studio</span>
+      </span>
+      <MenuBar menus={[...menus, sceneMenu]} disabled={openingExample} />
+      <div className="doc">
+        <input aria-label="Project name" className="name" value={projectName} readOnly={openingExample} spellCheck={false}
+          onChange={(event) => props.onProjectNameChange(event.target.value)} />
+        {projectScenes.length > 1 && <span className="scene-name cut dim">{projectScenes.find((scene) => scene.id === activeSceneId)?.name}</span>}
+        <span className={`save-state${saveLabel === 'Saved' ? '' : ' unsaved'}`}
+          title={currentProject ? undefined : 'This project is not in your library yet. Save to keep it.'}>{saveLabel}</span>
       </div>
-
-      <div className="project-bar">
-        <div className="project-crumb">WORKSPACE <span>/</span></div>
-        <input
-          aria-label="Project name"
-          className="project-name"
-          value={projectName}
-          readOnly={openingExample}
-          onChange={(event) => onProjectNameChange(event.target.value)}
-        />
-        {projectScenes.length > 0 && (
-          <div className="open-control scene-control">
-            <select
-              aria-label="Active scene"
-              value={activeSceneId}
-              disabled={openingExample}
-              onChange={(event) => onSwitchScene(event.target.value)}
-            >
-              {projectScenes.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
-              ))}
-            </select>
-            <ChevronDown size={12} />
-          </div>
-        )}
-        {projectScenes.length > 0 && (
-          <div className="scene-actions">
-            <button
-              className="icon-button"
-              onClick={onRenameScene}
-              disabled={busy !== null || openingExample}
-              aria-label="Rename scene"
-              title="Rename this scene"
-            >
-              <Pencil size={12} />
-            </button>
-            <button
-              className="icon-button"
-              onClick={onDeleteScene}
-              disabled={busy !== null || openingExample || projectScenes.length < 2}
-              aria-label="Delete scene"
-              title={projectScenes.length < 2 ? 'A project needs at least one scene' : 'Delete this scene'}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
-        <span
-          className={`save-state ${saveLabel === 'Saved' ? '' : 'unsaved'}`}
-          title={currentProject ? undefined : 'This project is not in your library yet. Save to keep it.'}
-        >
-          <span />{saveLabel}
-        </span>
-        {currentProject && (
-          <button
-            className="icon-button"
-            onClick={onDeleteProject}
-            disabled={busy !== null || openingExample}
-            aria-label="Delete project"
-            title="Delete project from your library"
-          >
-            <Trash2 size={13} />
-          </button>
-        )}
       </div>
-
-      <div className="top-actions">
-        <div className="engine-status-group">
-          {/* The status is a live region with stable wording; the adjacent button opens Renderer & GPU Settings. */}
-          {remoteRenderer ? (
-            <div
-              className={`engine-status ${remoteRenderer.available ? 'online' : 'offline'}`}
-              role="status"
-              aria-label="Renderer status"
-              title={
-                remoteRenderer.available
-                  ? `Renders on ${remoteRenderer.name} (ManimCE ${remoteRenderer.manimCE}, ${remoteRenderer.sandbox === 'container' ? 'sandboxed' : 'unsandboxed'}, ${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'})`
-                  : renderUnavailable ?? undefined
-              }
-            >
-              <span className="status-dot" />
-              {remoteRenderer.available ? 'Renderer online' : remoteRenderer.configured ? 'Renderer offline' : 'No renderer'}
-            </div>
-          ) : (
-            <div
-              className={`engine-status ${health?.manimCE ? 'online' : 'offline'}`}
-              role="status"
-              aria-label="Renderer status"
-              title={health?.manimCE
-                ? `ManimCE ${health.manimCE} (${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'})`
-                : 'ManimCE not detected'}
-            >
-              <span className="status-dot" />
-              {health?.manimCE ? 'ManimCE ready' : 'Manim unavailable'}
-            </div>
-          )}
-          <button
-            type="button"
-            className="engine-settings-button"
-            aria-label="Open renderer and GPU settings"
-            title={`Renderer & GPU settings · ${rendererBackend === 'opengl' ? 'OpenGL GPU' : 'Cairo CPU'}${remoteRenderer?.name ? ` · ${remoteRenderer.name}` : ''}`}
-            onClick={onOpenRendererSettings}
-          >
-            <Settings2 size={12} aria-hidden="true" />
-            <span className="engine-backend-tag">{rendererBackend === 'opengl' ? 'GPU' : 'CPU'}</span>
-          </button>
-        </div>
-
-        <button
-          className="button button-quiet compact"
-          onClick={onNewProject}
-          title="New project"
-          aria-label="New project"
-          disabled={openingExample}
-        >
-          <FilePlus2 size={15} />
-          <span className="top-action-label secondary">New</span>
-        </button>
-
-        <button
-          className="button button-quiet compact"
-          onClick={onCreateScene}
-          title="Create scene"
-          aria-label="Create scene"
-          disabled={busy === 'save' || openingExample}
-        >
-          <Plus size={15} />
-          <span className="top-action-label secondary">Scene</span>
-        </button>
-
-        <div className="open-control example-control">
-          <Shapes size={14} />
-          <select
-            aria-label="Load example"
-            value=""
-            disabled={openingExample || !examples.length}
-            onChange={(event) => onOpenExample(event.target.value)}
-          >
-            <option value="">{openingExample ? 'Opening' : 'Examples'}</option>
-            {examples.map((example) => (
-              <option key={example.id} value={example.id}>{example.name}</option>
-            ))}
-          </select>
-          <ChevronDown size={12} />
-        </div>
-
-        <div className="open-control">
-          <FolderOpen size={15} />
-          <select
-            aria-label="Open project"
-            value=""
-            disabled={openingExample}
-            onChange={(event) => onOpenProject(event.target.value)}
-          >
-            <option value="">Open</option>
-            {projects.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}{projectsWithDrafts.has(item.id) ? ' · unsaved changes' : ''}
-              </option>
-            ))}
-            {recoverableStandaloneDrafts.map((item) => (
-              <option key={item.key} value={`draft:${encodeURIComponent(item.key)}`}>
-                Recover: {item.projectName}
-              </option>
-            ))}
-          </select>
-          <ChevronDown size={12} />
-        </div>
-
-        <button className="button button-quiet compact" onClick={onExportProject} aria-label="Export project">
-          <ArrowDownToLine size={15} />
-          <span className="top-action-label secondary">Export</span>
-        </button>
-
-        <button
-          className="button button-outline compact"
-          onClick={() => importRef.current?.click()}
-          aria-label="Import project"
-          disabled={openingExample}
-        >
-          <ArrowUpFromLine size={15} />
-          <span className="top-action-label secondary">Import</span>
-        </button>
-        <input
-          ref={importRef}
-          type="file"
-          accept="application/json,.json"
-          hidden
-          onChange={onImportProject}
-        />
-
-        <button
-          className="button button-save compact"
-          onClick={onSave}
-          aria-label={busy === 'save' ? 'Saving project' : 'Save project'}
-          disabled={busy === 'save' || openingExample}
-        >
-          <Save size={15} />
-          <span className="top-action-label">{busy === 'save' ? 'Saving' : 'Save'}</span>
-        </button>
-
-        {sessionControl}
-
-        <span className="top-separator" />
-
-        <button
-          className="button button-compile compact"
-          onClick={onCompile}
-          aria-label={busy === 'compile' ? 'Compiling scene' : 'Compile scene'}
-          disabled={busy === 'compile' || openingExample}
-        >
-          <Code2 size={15} />
-          <span className="top-action-label">{busy === 'compile' ? 'Compiling' : 'Compile'}</span>
-        </button>
-
-        <button
-          className="button button-render compact"
-          onClick={onRender}
-          aria-label={busy === 'render' ? 'Starting render' : 'Render scene'}
-          disabled={busy === 'render' || openingExample || renderActive || renderUnavailable !== null}
-          title={renderUnavailable ?? `Render an MP4 at ${sceneExport.label} (${sceneExport.detail}). Change it with Render quality under the preview.`}
-        >
-          <Play size={14} fill="currentColor" />
-          <span className="top-action-label">{busy === 'render' ? 'Starting' : renderActive ? 'Rendering' : 'Render'}</span>
-          <span className="render-quality-tag">{sceneExport.label}</span>
-        </button>
+      <div className="modes" role="group" aria-label="Layout">
+        {MODES.map(([id, label], index) => (
+          <button key={id} type="button" className={`tab${mode === id ? ' on' : ''}`} aria-pressed={mode === id} title={`${label} (${index + 1})`}
+            onClick={() => props.onModeChange(id)}>{label}</button>
+        ))}
       </div>
+      <div className="acts">
+        {props.sessionControl}
+        <button type="button" className="icon" aria-label="Undo" title={`Undo (${COMMAND}Z)`} disabled={!props.canUndo} onClick={props.onUndo}><Undo2 size={16} /></button>
+        <button type="button" className="icon" aria-label="Redo" title={`Redo (${COMMAND}Y)`} disabled={!props.canRedo} onClick={props.onRedo}><Redo2 size={16} /></button>
+        <span className="vr" />
+        <PickMenu label="Render quality" disabled={renderActive || openingExample} items={(['preview', 'production'] as const).map((value) => ({
+          label: value === 'preview' ? 'Preview' : 'Production', keys: `${qualityDetails[value].label} · ${qualityDetails[value].detail}`, checked: quality === value,
+          run: () => props.onQualityChange(value),
+        }))}><span className="mono">{sceneExport.label}</span></PickMenu>
+        {/* The panel under the stage announces the progress; this repeats it where Render was. */}
+        {renderActive && props.renderJob?.progress?.percent != null && <span className="bar-progress" aria-hidden="true">
+          <span className="meter"><span className="fill" style={{ width: `${props.renderJob.progress.percent}%` }} /></span>
+          <span className="mono">{Math.floor(props.renderJob.progress.percent)}%</span>
+        </span>}
+        {renderActive
+          ? <button type="button" className="btn" onClick={props.onCancelRender}>Cancel</button>
+          : <button type="button" className="btn primary" aria-label={busy === 'render' ? 'Starting render' : 'Render scene'}
+              title={renderUnavailable ?? `Render an MP4 at ${sceneExport.label} (${sceneExport.detail})`}
+              disabled={busy === 'render' || openingExample || renderUnavailable !== null} onClick={props.onRender}>
+              {busy === 'render' ? 'Starting' : 'Render'}
+            </button>}
+      </div>
+      <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={props.onImportProject} />
     </header>
   );
 }

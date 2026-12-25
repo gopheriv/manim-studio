@@ -5,10 +5,11 @@ import math
 import os
 import subprocess
 import sys
+from concurrent.futures import Future
 from fractions import Fraction
 from functools import cache, lru_cache
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -22,12 +23,20 @@ _FINDINGS = TypeAdapter(list[MathFinding])
 _WORKER_SLOTS = BoundedSemaphore(2)
 MAX_SYMBOLIC_CLAIMS = 8
 _WORKER_TIMEOUT_SECONDS = 45 if sys.platform == "win32" else 15
+# A worker needs a few seconds to start on Windows, so a check that has to wait gets that long.
+_SLOT_SECONDS = 15 if sys.platform == "win32" else 5
+_running: dict[bytes, Future[tuple[MathFinding, ...]]] = {}
+_running_lock = Lock()
+
+
+class _Busy(TimeoutError):
+    """No worker was free, which says nothing about the claim."""
 
 
 @lru_cache(maxsize=128)
 def _verify_payload(payload: bytes) -> tuple[MathFinding, ...]:
-    if not _WORKER_SLOTS.acquire(timeout=1):
-        raise TimeoutError("The symbolic workers are busy. Try verification again.")
+    if not _WORKER_SLOTS.acquire(timeout=_SLOT_SECONDS):
+        raise _Busy
     try:
         environment = {key: value for key, value in os.environ.items() if key.upper() in {
             "SYSTEMROOT", "WINDIR", "PATH", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
@@ -41,22 +50,45 @@ def _verify_payload(payload: bytes) -> tuple[MathFinding, ...]:
         _WORKER_SLOTS.release()
 
 
+def _verify_once(payload: bytes) -> tuple[MathFinding, ...]:
+    """The editor validates, evaluates and compiles a scene at the same time. They share one proof of its claims."""
+    with _running_lock:
+        shared = _running.get(payload)
+        if shared is None:
+            own = _running[payload] = Future()
+    if shared is not None:
+        return shared.result(timeout=_SLOT_SECONDS + _WORKER_TIMEOUT_SECONDS)
+    try:
+        result = _verify_payload(payload)
+        own.set_result(result)
+        return result
+    except BaseException as error:
+        own.set_exception(error)
+        raise
+    finally:
+        with _running_lock:
+            del _running[payload]
+
+
 def verify_symbolic_claims(claims: list[SymbolicClaim | TangentClaim]) -> list[MathFinding]:
     if not claims:
         return []
     if len(claims) > MAX_SYMBOLIC_CLAIMS:
         raise ValueError(f"At most {MAX_SYMBOLIC_CLAIMS} symbolic claims can be verified together.")
+    message = "Symbolic verification could not finish within its worker limits."
     try:
-        results = _verify_payload(_CLAIMS.dump_json(claims))
+        results = _verify_once(_CLAIMS.dump_json(claims))
         if len(results) == len(claims):
             return [result.model_copy(deep=True) for result in results]
+    except _Busy:
+        message = "Other symbolic checks are still running. Check this scene again in a moment."
     except (subprocess.SubprocessError, OSError, ValidationError):
         pass
     return [
         MathFinding(status="error", property="tangent_alignment" if isinstance(claim, TangentClaim) else claim.operation,
                     expression=claim.expression,
                     expected=f"A tangent segment at x = {claim.at_x:g}" if isinstance(claim, TangentClaim) else claim.expected,
-                    method="verification", assumptions=[], message="Symbolic verification could not finish within its worker limits.")
+                    method="verification", assumptions=[], message=message)
         for claim in claims
     ]
 

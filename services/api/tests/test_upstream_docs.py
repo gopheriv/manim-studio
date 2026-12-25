@@ -164,6 +164,7 @@ class UpstreamDocsTests(unittest.TestCase):
         self.assertEqual(load_cached_upstream_docs("0.20.0"), [])
 
     def test_cached_official_records_are_loaded_into_hybrid_component_evidence(self) -> None:
+        from app.db import dispose_engines
         from app.retrieval.knowledge import KnowledgeIndex
 
         with tempfile.TemporaryDirectory() as data_dir, patch.dict("os.environ", {"MANIM_STUDIO_DATA_DIR": data_dir}):
@@ -190,6 +191,7 @@ class UpstreamDocsTests(unittest.TestCase):
             save_upstream_docs_cache(result)
             with patch("app.retrieval.knowledge.installed_manim_version", return_value=self.version):
                 index = KnowledgeIndex()
+            dispose_engines()  # Windows cannot remove a database that is still open.
 
         results = index.search_components("official circle radius measured in scene units", limit=5, manim_version=self.version)
         circle = next(result for result in results if result["component"]["id"] == "geometry.circle")

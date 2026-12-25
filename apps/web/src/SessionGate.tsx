@@ -1,11 +1,12 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { lazyPanel } from './lazyPanel';
 import { readAccountLink, type AccountLink } from './accountLinks';
 import { api, setBrowserSession, type BrowserSession } from './api';
 import { queryKeys, useStudioQuerySession } from './workspace/queries';
 
-const App = lazy(() => import('./App'));
-const AccountDialog = lazy(() => import('./components/account/AccountDialog').then((module) => ({ default: module.AccountDialog })));
+const App = lazyPanel(() => import('./App'));
+const AccountDialog = lazyPanel(() => import('./components/account/AccountDialog').then((module) => ({ default: module.AccountDialog })));
 
 const sessionChangeKey = 'manim-studio.session-change';
 

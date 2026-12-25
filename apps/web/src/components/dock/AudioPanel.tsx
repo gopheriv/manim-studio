@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
-  AudioLines,
   Captions,
   Download,
   LoaderCircle,
@@ -11,7 +10,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { usePlayheadTime, type PlayheadSource } from '../../hooks/usePlayheadTime';
 import { api } from '../../api';
+import { heldSeconds } from '../../audioHold';
+import { useStudio } from '../../store';
 import type { AudioClip, AudioClipKind, ProjectAsset } from '../../types';
 import { fileSlug } from '../../workspace/projectDocuments';
 import { useStudioQueryAudioCapabilities } from '../../workspace/queries';
@@ -23,7 +25,7 @@ export type AudioPanelProps = {
   projectName: string;
   assets: ProjectAsset[];
   audioTracks: AudioClip[];
-  playheadTime: number;
+  transport: PlayheadSource;
   onAddClip: (clip: AudioClip) => void;
   onUpdateClip: (clipId: string, patch: Partial<AudioClip>) => void;
   onRemoveClip: (clipId: string) => void;
@@ -35,12 +37,26 @@ function isAudioAsset(asset: ProjectAsset): boolean {
   return asset.mediaType.startsWith('audio/') || /\.(wav|mp3|ogg|m4a|flac|aac|webm)$/i.test(asset.name);
 }
 
+function UsePlayheadButton({ transport, onUse }: { transport: PlayheadSource; onUse: (time: number) => void }) {
+  const time = usePlayheadTime(transport);
+  return (
+    <button
+      type="button"
+      className="text-button"
+      onClick={() => onUse(Number(transport.getTime().toFixed(2)))}
+      title="Set start to current timeline playhead"
+    >
+      Use playhead ({time.toFixed(1)}s)
+    </button>
+  );
+}
+
 export function AudioPanel({
   projectId,
   projectName,
   assets,
   audioTracks,
-  playheadTime,
+  transport,
   onAddClip,
   onUpdateClip,
   onRemoveClip,
@@ -64,6 +80,7 @@ export function AudioPanel({
   const [failedProbeIds, setFailedProbeIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadKind = useRef<AudioClipKind>('voiceover');
 
   const audioAssets = useMemo(() => assets.filter(isAudioAsset), [assets]);
 
@@ -78,6 +95,9 @@ export function AudioPanel({
     if (!capabilities || !effectiveProvider) return [];
     return capabilities.providers[effectiveProvider].voices;
   }, [capabilities, effectiveProvider]);
+
+  const timeline = useStudio((state) => state.timeline);
+  const held = useMemo(() => heldSeconds(timeline, audioTracks), [audioTracks, timeline]);
 
   const activeVoice = availableVoices.includes(selectedVoice) ? selectedVoice : (availableVoices[0] ?? '');
 
@@ -170,12 +190,14 @@ export function AudioPanel({
 
   const handleUploadAudioFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    const kind = uploadKind.current;
     event.target.value = '';
     if (!file) return;
     if (!projectId) {
       onMessage({ kind: 'error', text: 'Save the project before uploading audio files.' });
       return;
     }
+    const playheadTime = transport.getTime();
     setUploadingAudio(true);
     onMessage(null);
     try {
@@ -186,14 +208,15 @@ export function AudioPanel({
       const clip: AudioClip = {
         id: crypto.randomUUID(),
         label: uploaded.name.replace(/\.[^.]+$/, ''),
-        kind: 'music',
+        kind,
         assetId: uploaded.id,
         start: Number(Math.max(0, playheadTime).toFixed(2)),
         trimStart: 0,
         duration: Number(probe.duration.toFixed(3)),
-        volume: 0.7,
-        fadeIn: 0.2,
-        fadeOut: 0.4,
+        // Music sits under a voice; a narration plays as it was recorded.
+        volume: kind === 'music' ? 0.7 : 1,
+        fadeIn: kind === 'music' ? 0.2 : 0,
+        fadeOut: kind === 'music' ? 0.4 : 0,
         muted: false,
         captionText: null,
       };
@@ -213,6 +236,7 @@ export function AudioPanel({
     if (!projectId || !attachingAssetId) return;
     const asset = audioAssets.find((item) => item.id === attachingAssetId);
     if (!asset) return;
+    const playheadTime = transport.getTime();
     setUploadingAudio(true);
     try {
       const probe = await api.probeAudioAsset(projectId, asset.id);
@@ -251,13 +275,11 @@ export function AudioPanel({
     <div className="audio-panel">
       <div className="audio-studio-column">
         <div className="audio-section-head">
-          <strong><Mic size={13} /> Voiceover Studio (TTS)</strong>
-          <span className="audio-cap-pill">
-            {capabilities?.providers.local.available
-              ? `Local voice (${capabilities.providers.local.engine ?? 'ready'})`
-              : capabilities?.providers.openai.available
-                ? 'OpenAI TTS'
-                : 'No TTS engine'}
+          <strong>Voice from text</strong>
+          <span className="dim">
+            {effectiveProvider === 'local' ? 'Made on the computer that runs the API, free of charge'
+              : effectiveProvider === 'openai' ? 'The text is sent to OpenAI, which charges for each voiceover'
+                : capabilities ? 'No voice engine found' : ''}
           </span>
         </div>
 
@@ -274,7 +296,7 @@ export function AudioPanel({
             maxLength={2000}
             value={scriptText}
             onChange={(event) => setScriptText(event.target.value)}
-            placeholder="Write narration to synthesize into an audio clip and auto-generate captions…"
+            placeholder="Write what the voice should say"
           />
 
           <div className="audio-tts-controls">
@@ -300,14 +322,7 @@ export function AudioPanel({
                   value={startTime}
                   onChange={(event) => setStartTime(Math.max(0, Number(event.target.value) || 0))}
                 />
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => setStartTime(Number(playheadTime.toFixed(2)))}
-                  title="Set start to current timeline playhead"
-                >
-                  Use playhead ({playheadTime.toFixed(1)}s)
-                </button>
+                <UsePlayheadButton transport={transport} onUse={setStartTime} />
               </div>
             </label>
 
@@ -341,7 +356,7 @@ export function AudioPanel({
                     <option key={voice} value={voice}>{voice}</option>
                   ))
                 ) : (
-                  <option value="">Unavailable</option>
+                  <option value="">{capabilitiesQuery.isLoading ? 'Loading…' : 'Unavailable'}</option>
                 )}
               </select>
             </label>
@@ -350,6 +365,7 @@ export function AudioPanel({
               <span>Speed {speed.toFixed(2)}×</span>
               <input
                 aria-label="Speech speed"
+                className="range"
                 type="range"
                 min={0.5}
                 max={2.0}
@@ -366,7 +382,7 @@ export function AudioPanel({
               onClick={() => void handleSynthesize()}
             >
               {synthesizing ? <LoaderCircle size={13} className="spin" /> : <Mic size={13} />}
-              {synthesizing ? 'Synthesizing…' : 'Generate voiceover'}
+              {synthesizing ? 'Making the voice' : 'Make voiceover'}
             </button>
           </div>
         </div>
@@ -377,10 +393,18 @@ export function AudioPanel({
               type="button"
               className="button button-outline compact"
               disabled={!projectId || uploadingAudio}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => { uploadKind.current = 'voiceover'; fileInputRef.current?.click(); }}
             >
               {uploadingAudio ? <LoaderCircle size={13} className="spin" /> : <Upload size={13} />}
-              Upload audio
+              Upload narration
+            </button>
+            <button
+              type="button"
+              className="button button-outline compact"
+              disabled={!projectId || uploadingAudio}
+              onClick={() => { uploadKind.current = 'music'; fileInputRef.current?.click(); }}
+            >
+              Upload music
             </button>
             <input
               ref={fileInputRef}
@@ -397,7 +421,7 @@ export function AudioPanel({
                   value={attachingAssetId}
                   onChange={(event) => setAttachingAssetId(event.target.value)}
                 >
-                  <option value="">Attach existing audio…</option>
+                  <option value="">Add an uploaded file</option>
                   {audioAssets.map((asset) => (
                     <option key={asset.id} value={asset.id}>{asset.name}</option>
                   ))}
@@ -439,9 +463,10 @@ export function AudioPanel({
 
       <div className="audio-mixer-column">
         <div className="audio-section-head">
-          <strong><AudioLines size={13} /> Audio Tracks ({sortedClips.length})</strong>
-          <small>Muxed into MP4 with FFmpeg AAC during render</small>
+          <strong>Tracks</strong>
+          <span className="dim">Mixed into the MP4 when you render</span>
         </div>
+        {held > 0 && <p className="audio-hold dim" role="note">The sound is about {held.toFixed(1)} s longer than the animation. The MP4 holds the last picture until it ends.</p>}
 
         {sortedClips.length === 0 ? (
           <div className="audio-empty">
@@ -519,14 +544,15 @@ export function AudioPanel({
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() => onUpdateClip(clip.id, { start: Number(playheadTime.toFixed(2)) })}
-                      title="Snap clip start to playhead"
+                      onClick={() => onUpdateClip(clip.id, { start: Number(transport.getTime().toFixed(2)) })}
+                      title="Start this track at the time cursor"
                     >
-                      Snap
+                      To cursor
                     </button>
                     <label className="audio-vol-field">
                       Vol {Math.round(clip.volume * 100)}%
                       <input
+                        className="range"
                         type="range"
                         min={0}
                         max={2}
@@ -563,7 +589,7 @@ export function AudioPanel({
                     <input
                       aria-label={`Caption text for ${clip.label}`}
                       className="audio-caption-input"
-                      placeholder="Optional caption text for SRT/VTT subtitles…"
+                      placeholder="What is said. Gives subtitles and words to snap to"
                       value={clip.captionText ?? ''}
                       onChange={(event) => onUpdateClip(clip.id, { captionText: event.target.value || null })}
                     />

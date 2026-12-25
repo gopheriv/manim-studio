@@ -26,7 +26,16 @@ class ArtifactStore(Protocol):
     def local_path(self, location: str) -> Path | None: ...
     def open(self, location: str) -> BinaryIO: ...
     def read_text(self, location: str) -> str: ...
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None: ...
     def delete(self, location: str) -> None: ...
+
+
+def _local_tail(path: Path, limit: int) -> tuple[int, bytes]:
+    with path.open("rb") as stream:
+        end = stream.seek(0, 2)
+        start = max(0, end - limit)
+        stream.seek(start)
+        return start, stream.read(end - start)
 
 
 class LocalArtifactStore:
@@ -73,6 +82,10 @@ class LocalArtifactStore:
         if path is None:
             raise ValueError("An S3 artifact cannot be read by the local store.")
         return path.read_text(encoding="utf-8", errors="replace")
+
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None:
+        path = self.local_path(location)
+        return _local_tail(path, limit) if path is not None else None
 
     def delete(self, location: str) -> None:
         path = self.local_path(location)
@@ -135,6 +148,29 @@ class S3ArtifactStore:
             return body.read().decode("utf-8", errors="replace")
         finally:
             body.close()
+
+    def read_tail(self, location: str, limit: int) -> tuple[int, bytes] | None:
+        path = self.local_path(location)
+        if path is not None:
+            return _local_tail(path, limit)
+        bucket, key = self._location_parts(location)
+        # A missing/rotating log must not break status updates. Never fetch an entire object as a fallback.
+        try:
+            response = self.client.get_object(Bucket=bucket, Key=key, Range=f"bytes=-{limit}")
+            body = response["Body"]
+            try:
+                span = response.get("ContentRange", "")
+                if span.startswith("bytes "):
+                    start = int(span.removeprefix("bytes ").split("-", 1)[0])
+                elif 0 <= response.get("ContentLength", -1) <= limit:
+                    start = 0
+                else:
+                    return None
+                return start, body.read(limit)
+            finally:
+                body.close()
+        except Exception:
+            return None
 
     def delete(self, location: str) -> None:
         bucket, key = self._location_parts(location)

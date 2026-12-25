@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..catalog.animation_compiler import MOTION_INTRODUCERS, MOTION_TARGETS
 from ..registry import COMPONENT_BY_ID
-from ..schemas import SceneConfig
+from ..schemas import ParameterBinding, Placement2D, SceneConfig
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,8 @@ class ObjectIR:
     kind: str
     parameters: dict[str, Any]
     inputs: dict[str, str | list[str]]
+    placement: Placement2D | None = None
+    bindings: dict[str, ParameterBinding] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

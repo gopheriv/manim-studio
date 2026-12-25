@@ -67,7 +67,7 @@ export function ParabolaLessonCard({
 
   return (
     <section className="lesson-card" aria-label={`Lesson step ${stepNumber} of 3`}>
-      <div className="lesson-eyebrow">FIRST LESSON · PARABOLA</div>
+      <div className="lesson-eyebrow">First lesson</div>
       {lesson.step === 'select-shift' && (
         <>
           <strong>1. Change the vertical shift</strong>
@@ -78,7 +78,7 @@ export function ParabolaLessonCard({
       {lesson.step === 'change-shift' && (
         <>
           <strong>1. Change the vertical shift</strong>
-          <p>In Properties, change the Shift block’s <code>y</code> value. Positive values move the parabola up.</p>
+          <p>In Properties, change <code>Shift y</code>. Positive values move the parabola up.</p>
         </>
       )}
       {lesson.step === 'preview' && (

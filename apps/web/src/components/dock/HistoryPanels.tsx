@@ -1,7 +1,8 @@
 import { AlertCircle, ArrowDownToLine, HardDrive, History as HistoryIcon, LoaderCircle, Terminal, Trash2 } from 'lucide-react';
+import { partText } from '../../renderPart';
 import { renderStageLabel } from '../../sceneOutputs';
 import type { AccountStorage, RenderJob, StoredRender } from '../../types';
-import { useStudioQuerySceneRevisions } from '../../workspace/queries';
+import { useStudioQueryRenderHistory, useStudioQuerySceneRevisions } from '../../workspace/queries';
 import { formatBytes } from './AssetsPanel';
 
 export function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projectId: string; sceneId: string; updatedAt: string }) {
@@ -18,22 +19,29 @@ export function SceneRevisionHistory({ projectId, sceneId, updatedAt }: { projec
 
 const renderInProgress = (job: RenderJob) => job.status === 'queued' || job.status === 'running';
 
-export function RenderHistoryPanel({ projectId, jobs, loading, failed, selectedJobId, deletingJobId, onSelect, onLogs, onDelete }: { projectId: string | null; jobs: RenderJob[]; loading: boolean; failed: boolean; selectedJobId: string | null; deletingJobId: string | null; onSelect: (job: RenderJob) => void; onLogs: (job: RenderJob) => void; onDelete: (job: RenderJob) => void }) {
+export function RenderHistoryPanel({ projectId, selectedJobId, deletingJobId, onSelect, onLogs, onDelete }: { projectId: string | null; selectedJobId: string | null; deletingJobId: string | null; onSelect: (job: RenderJob) => void; onLogs: (job: RenderJob) => void; onDelete: (job: RenderJob) => void }) {
+  // Observing this query here keeps the editor from loading render history before the dock opens.
+  const query = useStudioQueryRenderHistory(projectId);
+  const jobs = query.data?.pages.flatMap(page => page.jobs) ?? [];
   if (!projectId) return <div className="history-empty"><HistoryIcon size={18} /><strong>Save this project to keep render history</strong><span>Renders from saved projects remain available when you reopen them.</span></div>;
-  if (loading && jobs.length === 0) return <div className="history-empty"><LoaderCircle className="spin" size={17} /><strong>Loading render history</strong></div>;
-  if (failed && jobs.length === 0) return <div className="history-empty"><AlertCircle size={17} /><strong>Could not load render history</strong><span>Refresh history to try again.</span></div>;
+  if (query.isLoading && jobs.length === 0) return <div className="history-empty"><LoaderCircle className="spin" size={17} /><strong>Loading render history</strong></div>;
+  if (query.isError && jobs.length === 0) return <div className="history-empty"><AlertCircle size={17} /><strong>Could not load render history</strong><span>Refresh history to try again.</span></div>;
   if (jobs.length === 0) return <div className="history-empty"><HistoryIcon size={18} /><strong>No renders for this project yet</strong><span>Render the active scene to create the first history entry.</span></div>;
   return <div className="render-history-list">{jobs.map((item) => <div className={`render-history-row ${selectedJobId === item.id ? 'history-row-selected' : ''}`} key={item.id}>
     <button className="render-history-main" onClick={() => onSelect(item)} aria-pressed={selectedJobId === item.id}>
       <span className={`job-chip job-${item.status}`}>{renderStageLabel(item)}</span>
-      <span className="render-history-copy"><strong>{new Date(item.createdAt).toLocaleString()}</strong><small>{item.message || (item.artifactUrl ? 'Verified MP4 is ready to preview.' : 'Open logs for render details.')}</small></span>
+      <span className="render-history-copy"><strong>{new Date(item.createdAt).toLocaleString()}{item.renderRange ? ` · only ${partText(item.renderRange)}` : ''}</strong><small>{item.message || (item.artifactUrl ? 'Verified MP4 is ready to preview.' : 'Open logs for render details.')}</small></span>
     </button>
     <div className="render-history-actions">{item.artifactUrl && <a className="text-button" href={item.artifactUrl} download={`manim-studio-${item.id}.mp4`}><ArrowDownToLine size={12} /> MP4</a>}{item.manifestUrl && <a className="text-button" href={item.manifestUrl} target="_blank" rel="noreferrer">Manifest</a>}<button className="text-button" onClick={() => onLogs(item)}><Terminal size={12} /> Logs</button>
       {!renderInProgress(item) && <button className="text-button danger-text" onClick={() => onDelete(item)} disabled={deletingJobId === item.id}
         aria-label={`Delete render from ${new Date(item.createdAt).toLocaleString()}`} title={item.artifactUrl ? 'Delete this MP4 and its logs to free storage' : 'Delete this render and its logs'}>
         {deletingJobId === item.id ? <LoaderCircle className="spin" size={12} /> : <Trash2 size={12} />} Delete</button>}
     </div>
-  </div>)}</div>;
+  </div>)}
+    {query.isFetchNextPageError && <p role="alert">Could not load older renders. Try again.</p>}
+    {query.hasNextPage && <button type="button" className="text-button" disabled={query.isFetching}
+      onClick={() => { void query.fetchNextPage({ cancelRefetch: false }); }}>Load older renders</button>}
+  </div>;
 }
 
 export function storedRenderLabel(item: StoredRender) {

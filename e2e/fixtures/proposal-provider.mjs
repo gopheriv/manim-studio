@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { setTimeout } from 'node:timers/promises';
 
-createServer(async (request, response) => {
+const server = createServer(async (request, response) => {
   response.setHeader('Content-Type', 'application/json');
   if (request.url === '/health') {
     response.end('{}');
@@ -99,4 +99,8 @@ createServer(async (request, response) => {
     response.writeHead(422).end(JSON.stringify({ error: { message: error.message } }));
   }
 // A disposable hosted stack runs this fixture in its own container on the private Compose network.
-}).listen(Number(process.argv[2]), process.argv[3] ?? '127.0.0.1');
+});
+// Node closes an idle connection after five seconds. The API keeps its connections, and a request sent at that very
+// moment is reset. Real providers wait much longer.
+server.keepAliveTimeout = 0;
+server.listen(Number(process.argv[2]), process.argv[3] ?? '127.0.0.1');

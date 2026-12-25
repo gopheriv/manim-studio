@@ -1,82 +1,101 @@
+/* Values from DESIGN.md. Colours outside this file are a mistake, except the colours of objects and chapters. */
 :root {
   color-scheme: dark;
-  font-family: var(--sans);
-  color: var(--text);
-  background: var(--bg);
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
 
-  /* Core surfaces */
-  --bg: #090d14;
-  --surface-input: #0c131a;
-  --surface-deep: #0b1118;
-  --panel: #101720;
-  --panel-2: #131c27;
-  --panel-3: #172230;
-  --surface-hover: #141f29;
-  --surface-hover-alt: #1a2531;
+  --gap: #07090b;
+  --panel: #12171b;
+  --head: #161c21;
+  --view: #0b0f12;
+  --field: #0c1013;
+  --hover: #1f272d;
+  --sel: #16332f;
+  --line: #1c242a;
+  --border: #27313a;
+  --strong: #3f4c57;
+  --text: #e6e4dc;
+  --second: #98a4ac;
+  --accent: #46b8a7;
+  --fill: #1b7468;
+  --fill-hover: #1f7e71;
+  --on-fill: #ffffff;
+  --now: #ff7a55;
+  --ivory: #ece7da;
+  --wire: #46535d;
+  --mesh: #121920;
+  --mesh2: #19222a;
+  --good: #5cb98a;
+  --good-bg: #14291f;
+  --warn: #d8a548;
+  --warn-bg: #2e2514;
+  --bad: #f07f78;
+  --bad-bg: #3a1d1e;
+  --pop: #182026;
+  --shadow: 0 6px 16px #0009;
+  --scrim: #07090bb8;
+  /* Python source */
+  --str: #c9a26d;
+  --num: #7fb2dd;
+  --key: #c08fc9;
+  --type: #6fbfb2;
 
-  /* Borders */
-  --border: #202c39;
-  --border-soft: #1a2531;
-  --border-subtle: #1d2935;
-  --border-strong: #2a3744;
-  --border-focus: #428c82;
-
-  /* Text hierarchy */
-  --text: #dbe2ea;
-  --text-strong: #e4edf2;
-  --text-secondary: #a4b1bf;
-  --muted: #7b8a9b;
-  --muted-alt: #718193;
-  --faint: #526171;
-
-  /* Brand & semantic accents */
-  --teal: #62d4c4;
-  --teal-deep: #1d9187;
-  --amber: #e3aa70;
-  --purple: #b89ce9;
-  --red: #f08181;
-  --danger-bg: #2b1a1d;
-  --danger-border: #703d42;
-  --danger-text: #ffc0b6;
-  --success-bg: #16241f;
-  --success-border: #315d4d;
-  --success-text: #b6e5d1;
-
-  /* Radii */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 9px;
-  --radius-panel: 11px;
-
-  /* Typography */
-  --mono: 'DM Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
-  --sans: 'DM Sans', Inter, ui-sans-serif, system-ui, sans-serif;
-  --display: 'Space Grotesk', 'DM Sans', sans-serif;
+  --sans: 'IBM Plex Sans', 'Segoe UI', Arial, sans-serif;
+  --mono: 'JetBrains Mono', Consolas, monospace;
+  --math: 'STIX Two Text', Georgia, serif;
 }
 
-/* One accent per block category (see blockVisuals.ts). The key is used because category names are not valid class names. */
-.accent-default { --accent: #9aa8b6; --accent-bg: #1f2a35; }
-.accent-scene { --accent: #8ec2ec; --accent-bg: #1b3040; }
-.accent-geometry { --accent: #69d5c5; --accent-bg: #14352f; }
-.accent-plotting { --accent: #7fd68a; --accent-bg: #173524; }
-.accent-text { --accent: #ba9dec; --accent-bg: #2a2340; }
-.accent-algebra { --accent: #d9a1e6; --accent-bg: #35223c; }
-.accent-trackers { --accent: #e3cf78; --accent-bg: #37321b; }
-.accent-physics { --accent: #8eaeeb; --accent-bg: #1d2b47; }
-.accent-animation { --accent: #e4ad75; --accent-bg: #38281b; }
-.accent-control { --accent: #e394b0; --accent-bg: #382331; }
-.accent-layout { --accent: #a4b6c9; --accent-bg: #232f3c; }
-.accent-statistics { --accent: #f09a7a; --accent-bg: #3a241c; }
-.accent-networks { --accent: #6fc3e8; --accent-bg: #17303d; }
-.accent-three-d { --accent: #a5a8f2; --accent-bg: #26274b; }
-
-[class*="accent-"] {
-  color: var(--accent);
-  background: var(--accent-bg);
+:root[data-theme='light'] {
+  color-scheme: light;
+  --gap: #a9b4ba;
+  --panel: #f6f8f8;
+  --head: #e8edee;
+  --view: #e9eef0;
+  --field: #ffffff;
+  --hover: #e0e4e7;
+  --sel: #c9e4e0;
+  --line: #dce0e3;
+  --border: #c5cbd0;
+  --strong: #8f989f;
+  --text: #1a1e22;
+  --second: #505a63;
+  --accent: #14756a;
+  --fill: #14695f;
+  --fill-hover: #0f574e;
+  --now: #c93d16;
+  --ivory: #1f2a30;
+  --wire: #8b99a2;
+  --mesh: #dfe5e8;
+  --mesh2: #ced7db;
+  --good: #1b7a4b;
+  --good-bg: #d9ece1;
+  --warn: #8a5a0c;
+  --warn-bg: #f3e6cb;
+  --bad: #b3261e;
+  --bad-bg: #f6dcda;
+  --pop: #fafbfb;
+  --shadow: 0 6px 16px #0003;
+  --scrim: #1a1e2259;
+  --str: #8a5316;
+  --num: #1c5f99;
+  --key: #80398c;
+  --type: #14695f;
 }
 
-.node-accent[class*="accent-"] {
-  background: var(--accent);
-}
+/* One tint per block category, for blocks that have no colour of their own (see blockVisuals.ts). */
+.accent-default { --tint: #9aa8b6; }
+.accent-scene { --tint: #8ec2ec; }
+.accent-geometry { --tint: #69d5c5; }
+.accent-plotting { --tint: #7fd68a; }
+.accent-text { --tint: #ba9dec; }
+.accent-algebra { --tint: #d9a1e6; }
+.accent-trackers { --tint: #e3cf78; }
+.accent-physics { --tint: #8eaeeb; }
+.accent-animation { --tint: #e4ad75; }
+.accent-control { --tint: #e394b0; }
+.accent-layout { --tint: #a4b6c9; }
+.accent-statistics { --tint: #f09a7a; }
+.accent-networks { --tint: #6fc3e8; }
+.accent-three-d { --tint: #a5a8f2; }
+
+[class*='accent-'] { color: var(--tint); }
+:root[data-theme='light'] [class*='accent-']:not(.studio-node) { color: color-mix(in srgb, var(--tint) 45%, #0c1418); }

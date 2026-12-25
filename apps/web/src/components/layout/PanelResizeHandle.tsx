@@ -1,9 +1,9 @@
-import { useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from 'react';
+import { useRef, type KeyboardEvent as ReactKeyboardEvent, type CSSProperties, type PointerEvent } from 'react';
 import type { PanelSide } from '../../panelLayout';
 
-export function PanelResizeHandle({ side, value, onResize }: { side: PanelSide; value: number; onResize: (side: PanelSide, value: number) => void }) {
+export function PanelResizeHandle({ side, value, style, onResize }: { side: PanelSide; value: number; style?: CSSProperties; onResize: (side: PanelSide, value: number) => void }) {
   const drag = useRef<{ pointerId: number; startX: number; startValue: number } | null>(null);
-  const label = side === 'library' ? 'Resize component library' : 'Resize inspector';
+  const label = side === 'library' ? 'Resize side panel' : 'Resize properties';
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -27,7 +27,7 @@ export function PanelResizeHandle({ side, value, onResize }: { side: PanelSide; 
     onResize(side, value + amount * direction);
   };
 
-  return <div className="panel-resizer" role="separator" aria-label={label} aria-orientation="vertical"
+  return <div className="split" style={style} role="separator" aria-label={label} aria-orientation="vertical"
     aria-valuemin={side === 'library' ? 180 : 240} aria-valuemax={side === 'library' ? 300 : 360}
     aria-valuenow={value} aria-valuetext={`${value} pixels`} tabIndex={0}
     onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd} onKeyDown={onKeyDown} />;

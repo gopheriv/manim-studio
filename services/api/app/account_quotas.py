@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import BigInteger, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from .account_context import account_id
@@ -128,17 +128,18 @@ def storage_limit() -> int:
     return _limit("STORAGE_BYTES", 2 * 1024 ** 3)
 
 
-RENDER_ARTIFACT_BYTES = RenderJobRecord.request_data["manifest"]["verification"]["sizeBytes"].as_integer()
+RENDER_ARTIFACT_BYTES = RenderJobRecord.request_data["manifest"]["verification"]["sizeBytes"].as_string().cast(BigInteger)
 
 
 def storage_usage(session: Session, owner: str | None) -> tuple[int, int]:
     """Return (uploaded asset bytes, published render bytes) that count against the owner's quota."""
-    projects = session.scalars(select(ProjectRecord.document).where(ProjectRecord.owner_id == owner))
-    asset_bytes = sum(asset.get("sizeBytes", 0) for project in projects for asset in project.get("assets", []))
-    renders = session.scalars(select(RENDER_ARTIFACT_BYTES).where(
+    asset_bytes = session.scalar(select(func.coalesce(func.sum(ProjectRecord.asset_bytes), 0)).where(
+        ProjectRecord.owner_id == owner,
+    )) or 0
+    render_bytes = session.scalar(select(func.coalesce(func.sum(RENDER_ARTIFACT_BYTES), 0)).where(
         RenderJobRecord.owner_id == owner, RenderJobRecord.artifact_path.is_not(None),
     ))
-    return asset_bytes, sum(size or 0 for size in renders)
+    return int(asset_bytes), int(render_bytes or 0)
 
 
 def _gigabytes(size_bytes: int) -> str:

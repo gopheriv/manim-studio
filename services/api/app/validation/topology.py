@@ -246,7 +246,7 @@ def validate_animation_groups(
                 if affected.intersection(objects):
                     issue(
                         "group.shared_object",
-                        "Overlapping actions in a group must animate different objects or trackers. Use Succession to play them in order.",
+                        "Overlapping actions in a group must animate different objects or trackers. Use One After Another to play them in order.",
                         node_id=group_id,
                     )
                     break

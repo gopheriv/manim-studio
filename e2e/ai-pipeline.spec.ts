@@ -1,12 +1,13 @@
 import { expect, test } from '@playwright/test';
+import { choose, chooseQuality, menuItems, openAsk, openCircleScene } from './catalog-helpers';
 
 test('creates an animation from one prompt: storyboard, twin, preview, vision, review, apply and final MP4', async ({ page, request }) => {
   test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
   test.setTimeout(480_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await page.locator('.dock-tab', { hasText: 'AI Search' }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw a circle twice to show repetition');
+  await choose(page, 'File', 'New project');
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Draw a circle twice to show repetition');
   await page.getByRole('button', { name: 'Create animation' }).click();
 
   const panel = page.getByRole('region', { name: 'AI animation pipeline' });
@@ -34,7 +35,7 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
 
   await review.getByRole('button', { name: 'Apply proposal' }).click();
   await expect(page.locator('.toast')).toContainText('Applied the proposed edits.');
-  await expect(page.locator('.canvas-location small')).toContainText('11 nodes');
+  await expect(page.locator('.status')).toContainText('8 blocks');
 
   const finalRender = panel.getByRole('button', { name: 'Render final MP4 · 1080p' });
   const submitted = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/api/renders'));
@@ -43,7 +44,7 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
   expect(response.status(), await response.text()).toBe(202);
   const approved = response.request().postDataJSON();
   expect(approved.approvedRunId).toBeTruthy();
-  await expect(page.getByLabel('Render quality')).toHaveValue('preview');
+  await expect(page.getByRole('button', { name: 'Render quality' })).toHaveText('480p');
   await expect(page.locator('.toast')).toContainText('Render finished. MP4 artifact verified.', { timeout: 300_000 });
   const href = await page.getByRole('link', { name: 'Download MP4' }).getAttribute('href');
   const artifact = await request.get(href!);
@@ -65,11 +66,11 @@ test('creates an animation from one prompt: storyboard, twin, preview, vision, r
     expect(stale.status()).toBe(409);
   }
 
-  await page.locator('.dock-tab', { hasText: 'AI Search' }).click();
+  await openAsk(page);
   await expect(finalRender).toBeVisible();
-  await page.getByLabel('Render quality').selectOption('production');
+  await chooseQuality(page, 'Production');
   await expect(finalRender).toHaveCount(0);
-  await page.getByLabel('Render quality').selectOption('preview');
+  await chooseQuality(page, 'Preview');
   await expect(finalRender).toHaveCount(0);
 });
 
@@ -77,33 +78,30 @@ test('switching scenes invalidates the previous lesson approval', async ({ page 
   test.skip(process.env.MANIM_STUDIO_E2E_PROPOSALS !== '1', 'Run with the local proposal provider fixture.');
   test.setTimeout(480_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await page.getByRole('button', { name: 'Create scene', exact: true }).click();
-  const scenes = page.getByLabel('Active scene');
-  await expect(scenes.locator('option')).toHaveCount(2);
-  const [mainScene] = await scenes.selectOption({ label: 'Main' });
-  const otherScene = await scenes.locator('option').evaluateAll(
-    (options, current) => options.map((option) => (option as HTMLOptionElement).value).find((value) => value !== current)!,
-    mainScene,
-  );
-  await page.locator('.dock-tab', { hasText: 'AI Search' }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw a circle twice to show repetition');
+  await choose(page, 'File', 'New project');
+  await choose(page, 'Scene', 'Create scene');
+  const scenes = await menuItems(page, 'Scene', /^(?!Create|Rename|Delete)/);
+  await expect(scenes).toHaveCount(2);
+  const otherScene = (await scenes.locator('.grow').allTextContents()).find((name) => name !== 'Main')!;
+  await scenes.filter({ hasText: 'Main' }).click();
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Draw a circle twice to show repetition');
   await page.getByRole('button', { name: 'Create animation' }).click();
   const review = page.getByRole('region', { name: 'AI proposal review' });
   await expect(review).toBeVisible({ timeout: 300_000 });
   await review.getByRole('button', { name: 'Apply proposal' }).click();
   const finalRender = page.getByRole('button', { name: 'Render final MP4 · 1080p' });
   await expect(finalRender).toBeVisible();
-  await scenes.selectOption(otherScene);
-  await expect(scenes).toHaveValue(otherScene);
+  await choose(page, 'Scene', otherScene);
+  await expect(await menuItems(page, 'Scene', otherScene)).toHaveAttribute('aria-checked', 'true');
   await expect(finalRender).toHaveCount(0);
-  await scenes.selectOption(mainScene);
+  await choose(page, 'Scene', 'Main');
   await expect(finalRender).toHaveCount(0);
 });
 
 test('checks the layout of the current scene without rendering', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'New project' }).click();
+  await openCircleScene(page);
   await page.getByRole('button', { name: 'Check layout' }).click();
   const summary = page.getByRole('status', { name: 'Layout check' });
   await expect(summary).toContainText('Layout check passed');

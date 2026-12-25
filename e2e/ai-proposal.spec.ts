@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ProjectDocument } from '../apps/web/src/types';
-import { node } from './catalog-helpers';
+import { choose, menuButton, node, openAsk, openExample } from './catalog-helpers';
+import { apiPython } from './python';
 
 // Substitute the model output while retaining the application's patch builder.
 // The browser still calls the real preview and apply endpoints.
@@ -31,10 +32,15 @@ print(json.dumps({**review.model_dump(mode='json',by_alias=True),'patch':patch.m
 
 const repairFixture = `
 import json, os, sys, tempfile
+from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
-with tempfile.TemporaryDirectory() as isolated:
+with tempfile.TemporaryDirectory() as isolated, ExitStack() as cleanup:
     os.environ['MANIM_STUDIO_DATA_DIR'] = isolated
+    from app.db import dispose_engines
+
+    # Close pooled Windows handles before TemporaryDirectory removes the SQLite file.
+    cleanup.callback(dispose_engines)
     from app.routers.ai import ai_proposal
     from app.graph_patches import AIProposalRequest
     from app.schemas import RepairEdits
@@ -53,12 +59,12 @@ with tempfile.TemporaryDirectory() as isolated:
 
 test('finds a typed input through local registry search and adds it to the canvas', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('physics.force_to_acceleration');
-  await page.getByRole('button', { name: 'Search registry' }).click();
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('physics.force_to_acceleration');
+  await page.getByRole('button', { name: 'Find blocks' }).click();
   const mass = page.locator('.search-results button').filter({ has: page.getByText('Mass', { exact: true }) });
-  await expect(mass).toContainText('Input');
-  await expect(mass).toContainText('Manim Studio component registry');
+  await expect(mass).toContainText('An input it needs');
+  await expect(mass).toHaveAttribute('title', /Manim Studio component registry/);
   await mass.click();
   await expect(node(page, 'Mass')).toBeVisible();
 });
@@ -77,9 +83,9 @@ for (const status of ['cancelled', 'superseded'] as const) {
     });
     try {
       await page.goto('/');
-      await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-      await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Draw a circle');
-      const generate = page.getByRole('button', { name: 'Generate graph' });
+      await openAsk(page);
+      await page.getByRole('textbox', { name: 'Describe a change' }).fill('Draw a circle');
+      const generate = page.getByRole('button', { name: 'Propose the change' });
       const started = page.waitForRequest((request) => request.url().endsWith('/api/ai/proposals') && request.method() === 'POST');
       await generate.click();
       const runId = (await started).headers()['x-proposal-run-id'];
@@ -107,11 +113,11 @@ for (const status of ['cancelled', 'superseded'] as const) {
 
 test('finds registered blocks from a Russian prompt without a model call', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…')
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' })
     .fill('Хочу построить параболу, сделать сдвиг вверх и показать формулу');
   const searched = page.waitForResponse((response) => response.url().endsWith('/api/ai/search-components'));
-  await page.getByRole('button', { name: 'Search registry' }).click();
+  await page.getByRole('button', { name: 'Find blocks' }).click();
   const response = await searched;
   expect(response.ok()).toBe(true);
   expect((await response.json()).every((result: { retrievalMode: string }) => result.retrievalMode === 'bm25')).toBe(true);
@@ -120,7 +126,7 @@ test('finds registered blocks from a Russian prompt without a model call', async
     await expect(results.getByText(name, { exact: true })).toBeVisible();
   }
   const formula = results.locator('button').filter({ has: page.getByText('Math Formula', { exact: true }) });
-  await expect(formula).toContainText('Manim Studio component registry');
+  await expect(formula).toHaveAttribute('title', /Manim Studio component registry/);
   await formula.click();
   await expect(node(page, 'Math Formula')).toBeVisible();
 });
@@ -131,7 +137,7 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
     await route.fulfill({ response, json: { ...await response.json(), llmConfigured: true } });
   });
   await page.route('**/api/ai/proposals', async (route) => {
-    const result = execFileSync('python', ['-c', repairFixture], {
+    const result = execFileSync(apiPython, ['-c', repairFixture], {
       cwd: resolve('services/api'), input: route.request().postData() ?? '{}', encoding: 'utf8',
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     });
@@ -157,7 +163,7 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
   const expression = page.getByRole('textbox', { name: /^expression/i });
   await expression.fill('x + unknown');
   await expression.press('Tab');
-  await page.getByRole('button', { name: 'Compile scene', exact: true }).first().click();
+  await choose(page, 'File', 'Compile Python');
   await page.getByRole('button', { name: 'Repair with AI' }).click();
 
   const review = page.getByRole('region', { name: 'AI proposal review' });
@@ -167,7 +173,7 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
   const graphDialog = page.getByRole('dialog', { name: 'Proposed graph' });
   const candidateCurve = graphDialog.locator('.react-flow__node[data-id="parabola"]');
   await expect(candidateCurve).toContainText('modified', { ignoreCase: true });
-  await expect(candidateCurve).toContainText('x**2', { useInnerText: true });
+  await expect(candidateCurve).toContainText('x^2', { useInnerText: true });
   await graphDialog.getByRole('button', { name: 'Original', exact: true }).click();
   await expect(graphDialog.locator('.react-flow__node[data-id="parabola"]')).toContainText('x + unknown');
   await graphDialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -178,7 +184,7 @@ test('uses a compiler diagnostic to propose and apply a local expression repair'
   await expect(review.getByRole('img', { name: 'Manim preview of the proposed scene' })).toBeVisible({ timeout: 90_000 });
   await review.getByRole('button', { name: 'Apply proposal' }).click();
   await page.locator('.react-flow__node[data-id="parabola"]').click();
-  await expect(expression).toHaveValue('x**2');
+  await expect(expression).toHaveValue('x^2');
 });
 
 test('reviews AI proposals before changing the canvas and rejects stale edits', async ({ page }, testInfo) => {
@@ -187,20 +193,19 @@ test('reviews AI proposals before changing the canvas and rejects stale edits', 
     await route.fulfill({ response, json: { ...await response.json(), llmConfigured: true } });
   });
   await page.route('**/api/ai/proposals', async (route) => {
-    const result = execFileSync('python', ['-c', proposalFixture], {
+    const result = execFileSync(apiPython, ['-c', proposalFixture], {
       cwd: resolve('services/api'), input: route.request().postData() ?? '{}', encoding: 'utf8',
     });
     await route.fulfill({ json: JSON.parse(result) });
   });
 
   await page.goto('/');
-  const example = page.getByLabel('Load example');
-  await expect(example).toBeEnabled();
-  await example.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   await expect(node(page, 'Circle')).toBeVisible();
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
-  await page.getByPlaceholder('e.g. graph a parabola, move a dot, gravity…').fill('Add a dot at the end');
-  const generate = page.getByRole('button', { name: 'Generate graph' });
+  await openAsk(page);
+  await page.getByRole('textbox', { name: 'Describe a change' }).fill('Add a dot at the end');
+  const generate = page.getByRole('button', { name: 'Propose the change' });
   const review = page.getByRole('region', { name: 'AI proposal review' });
   const proposedDot = page.locator('.react-flow__node[data-id="proposal-dot"]');
   await generate.click();
@@ -229,9 +234,9 @@ test('reviews AI proposals before changing the canvas and rejects stale edits', 
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(proposedDot).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'AI Search', exact: true }).click();
+  await openAsk(page);
   await generate.click();
   await review.getByRole('button', { name: 'Apply and save revision' }).click();
   await expect(proposedDot).toBeVisible();

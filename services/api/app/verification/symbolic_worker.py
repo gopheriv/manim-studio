@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import sys
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ class Unsupported(ValueError):
 
 
 _FUNCTIONS = {"sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "exp": sp.exp, "log": sp.log, "abs": sp.Abs}
+_EXACT = {math.pi: sp.pi, math.e: sp.E}
 _UNDEFINED = (sp.zoo, sp.nan, sp.oo, -sp.oo)
 
 
@@ -34,6 +36,9 @@ def _convert(source: str, x: sp.Symbol, *, evaluate: bool) -> sp.Expr:
         if isinstance(node, ast.Name):
             return x, 1
         if isinstance(node, ast.Constant):
+            if node.value in _EXACT:
+                # Written out in full, which is how read_formula spells pi and e.
+                return _EXACT[node.value], 1
             if isinstance(node.value, int):
                 value = sp.Integer(node.value)
             else:

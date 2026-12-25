@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { COOKIE, accountsFile, csrfHeaders, hostedAccounts, origin, required, sha256, signIn, waitOut429, type Account } from './hosted-helpers';
+import { choose, menuButton, menuItems, openExample, openProject } from './catalog-helpers';
 
 /*
  * Two-account release suite for an invite-only hosted deployment behind its real HTTPS ingress.
@@ -52,19 +53,16 @@ function watchEditor(page: Page, account: Account) {
   });
   return async (label: string) => {
     const toast = (await page.locator('.toast').allTextContents().catch(() => [])).map(redact).join(' | ');
-    const picker = await page.getByLabel('Load example')
-      .evaluate((element) => (element as HTMLSelectElement).selectedOptions[0]?.textContent ?? null).catch(() => null);
     await test.info().attach(`${label}-editor-diagnostics.json`, { contentType: 'application/json',
-      body: JSON.stringify({ toast, picker, events }, null, 2) });
+      body: JSON.stringify({ toast, events }, null, 2) });
     return toast;
   };
 }
 
 async function createAndRender(page: Page, account: Account, name: string, output: string): Promise<Owned> {
   const report = watchEditor(page, account);
-  const picker = page.getByLabel('Load example');
-  await expect(picker).toBeEnabled();
-  await picker.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   const projectName = page.getByLabel('Project name');
   try {
     await expect(projectName).toHaveValue('Geometry · Circle transformation (editable copy)');
@@ -72,12 +70,12 @@ async function createAndRender(page: Page, account: Account, name: string, outpu
     const toast = await report(name.replace(/\W+/g, '-'));
     throw new Error(`The example copy did not open in the editor (toast: ${toast || 'none'}). ${(error as Error).message}`);
   }
-  await expect(picker).toBeEnabled();
+  await expect(menuButton(page, 'Open')).toBeEnabled();
   await projectName.fill(name);
   await expect(projectName).toHaveValue(name);
   const saveResponse = page.waitForResponse((response) =>
     response.request().method() === 'PUT' && /\/api\/projects\/[^/]+$/.test(response.url()), { timeout: 60_000 });
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   const saved = await saveResponse;
   expect(saved.status()).toBe(200);
   const project = await saved.json();
@@ -87,8 +85,8 @@ async function createAndRender(page: Page, account: Account, name: string, outpu
 
   // Reopen from the server, not from the editor's memory.
   await page.reload();
-  await expect(page.getByLabel('Open project').locator('option').filter({ hasText: name })).toHaveCount(1);
-  await page.getByLabel('Open project').selectOption(project.id);
+  await expect(await menuItems(page, 'Open', name)).toHaveCount(1);
+  await openProject(page, project.id);
   await expect(page.getByLabel('Project name')).toHaveValue(name);
 
   const frame = page.waitForResponse((response) => response.url().endsWith('/api/graphs/preview-frame'), { timeout: 180_000 });
@@ -380,7 +378,7 @@ test('signing out revokes the session on the server and leaves the other account
 
   // Signing in again reopens the same saved work and its verified MP4.
   await signIn(page, accounts.a);
-  await page.getByLabel('Open project').selectOption(a.project.id);
+  await openProject(page, a.project.id);
   await expect(page.getByLabel('Project name')).toHaveValue(a.project.name);
   expect(sha256(Buffer.from(await (await page.request.get(a.artifact)).body()))).toBe(a.sha256);
   await info.attach('hosted-evidence.json', {

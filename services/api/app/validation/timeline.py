@@ -104,7 +104,7 @@ def _validate_controls(
             if source_definition is None or source_definition["executionBehavior"] != "animation":
                 issue("control.repeat_source", "Repeat can wrap a scheduled animation node only.", node_id=control_id)
             elif source_definition["kind"] not in REPEATABLE_ANIMATION_KINDS:
-                issue("control.repeat_unsupported", "Repeat supports transient emphasis animations: Indicate, Wiggle, Flash, and Circumscribe.", node_id=control_id)
+                issue("control.repeat_unsupported", "Repeat supports transient emphasis animations: Pulse, Wiggle, Flash, and Outline Briefly.", node_id=control_id)
             elif source_id in repeated_animations:
                 issue("control.repeat_duplicate", "An animation can be wrapped by only one Repeat block.", node_id=control_id)
             else:

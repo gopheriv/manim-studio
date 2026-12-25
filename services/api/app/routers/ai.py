@@ -12,9 +12,7 @@ from ..ai import ProviderUnavailable, configured_provider
 from ..ai.service import (
     build_ai_proposal,
     generate_graph_addition,
-    rekey_colliding_nodes,
     repair_graph_scene,
-    request_local_repair,
 )
 from ..api_support import animation_engine
 from ..compiler import compile_analysis
@@ -71,10 +69,6 @@ from ..telemetry import record, stage
 from ..visual.repair import VisualRepairRequest, propose_visual_repair
 
 router = APIRouter()
-
-# Keep compatibility aliases for tests or helpers referencing private helpers.
-_rekey_colliding_nodes = rekey_colliding_nodes
-_request_local_repair = request_local_repair
 
 
 def _require_render_manifest(job_id: str):

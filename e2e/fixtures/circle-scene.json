@@ -1,0 +1,87 @@
+{
+  "format": "manim-studio-project",
+  "formatVersion": 1,
+  "embeddedAssets": [],
+  "project": {
+    "schemaVersion": "1.0.0",
+    "id": "6f7f2c52-6a57-4e1b-9d55-3a8b8f2c1d01",
+    "name": "Untitled Scene",
+    "graph": {
+      "schemaVersion": "1.0.0",
+      "nodes": [
+        {
+          "id": "circle",
+          "componentId": "geometry.circle",
+          "parameters": {
+            "radius": 1.2,
+            "color": "#58a6ff"
+          },
+          "position": {
+            "x": 300,
+            "y": 160
+          }
+        },
+        {
+          "id": "draw",
+          "componentId": "animation.create",
+          "parameters": {},
+          "position": {
+            "x": 630,
+            "y": 125
+          }
+        },
+        {
+          "id": "move",
+          "componentId": "animation.shift",
+          "parameters": {
+            "x": 2.5,
+            "y": 0
+          },
+          "position": {
+            "x": 630,
+            "y": 290
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge-circle-draw",
+          "source": "circle",
+          "target": "draw",
+          "sourceHandle": "object",
+          "targetHandle": "object"
+        },
+        {
+          "id": "edge-circle-move",
+          "source": "circle",
+          "target": "move",
+          "sourceHandle": "object",
+          "targetHandle": "object"
+        }
+      ]
+    },
+    "timeline": [
+      {
+        "id": "event-draw",
+        "nodeId": "draw",
+        "start": 0,
+        "duration": 1.2
+      },
+      {
+        "id": "event-move",
+        "nodeId": "move",
+        "start": 1.2,
+        "duration": 1.5
+      }
+    ],
+    "scene": {
+      "background": "#101722",
+      "quality": "preview",
+      "frameRate": 30,
+      "frameWidth": 14.222,
+      "frameHeight": 8
+    },
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+}

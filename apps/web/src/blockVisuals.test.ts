@@ -30,11 +30,11 @@ describe('block visuals', () => {
     for (const category of BLOCK_CATEGORIES) {
       const name = accentClass(category);
       expect(name, category).toMatch(/^accent-[a-z-]+$/);
-      expect(styles.includes(`.${name} { --accent: ${accentColor(category)};`), `${category} -> .${name}`).toBe(true);
+      expect(styles.includes(`.${name} { --tint: ${accentColor(category)};`), `${category} -> .${name}`).toBe(true);
     }
     expect(accentClass('Plotting & Calculus')).toBe('accent-plotting');
     expect(accentClass('Something new')).toBe('accent-default');
-    expect(styles.includes(`.accent-default { --accent: ${accentColor('Something new')};`)).toBe(true);
+    expect(styles.includes(`.accent-default { --tint: ${accentColor('Something new')};`)).toBe(true);
     expect(new Set(BLOCK_CATEGORIES.map(accentColor)).size).toBe(13);
   });
 });

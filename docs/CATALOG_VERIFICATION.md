@@ -25,7 +25,7 @@ The catalog audit records stable IDs, authoring tasks, APIs, typed ports, fixtur
 - Category and subcategory filters, searchable teaching terms, and required-port labels help find blocks. Both the editor and API reject a Circle on the Function Graph's Axes port.
 - The inspector checks JSON array shape and declared limits for vectors, matrices, and lists before accepting edits. The API validates the saved parameter values and constraints between connected blocks.
 - Compiler behavior follows the registered operation, independently of its display category. Generated Python uses allowlisted emitters and bounded expressions. Every fixture is compiled twice and the emitted code is executed with the pinned Manim runtime. The alias has fixture coverage but does not count toward the release threshold.
-- Animation Group, Succession, and Lagged Start own one timeline event and take actions in wire order. Child actions are removed from the timeline until disconnected. A Calculated Tracker updates when its input tracker animates.
+- Animation Group, One After Another, and Staggered Start own one timeline event and take actions in wire order. Child actions are removed from the timeline until disconnected. A Calculated Tracker updates when its input tracker animates.
 - The audit checked 169 published signatures and 100 pinned source references against the installed package. Reference files include [animation composition](https://github.com/ManimCommunity/manim/blob/v0.21.0/manim/animation/composition.py), [camera behavior](https://github.com/ManimCommunity/manim/blob/v0.21.0/manim/scene/three_d_scene.py), and [TracedPath](https://github.com/ManimCommunity/manim/blob/v0.21.0/manim/animation/changing.py).
 
 ## Render and browser evidence

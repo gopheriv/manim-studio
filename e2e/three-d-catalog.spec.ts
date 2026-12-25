@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { connect, edges, node, previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
+import { addBlock, choose, connect, edges, fitGraph, menuButton, node, openExample, previewTimelineEnd, readVideoFrame, renderAndReadFrame } from './catalog-helpers';
 
 function pointCenter(frame: Buffer, width: number) {
   let x = 0, y = 0, count = 0;
@@ -18,36 +18,23 @@ function pointCenter(frame: Buffer, width: number) {
 test('adds 3D coordinate blocks and exports an orbit that visibly moves a stationary point', async ({ page }, testInfo) => {
   test.setTimeout(360_000);
   await page.goto('/');
-  const example = page.getByLabel('Load example');
-  await expect(example).toBeEnabled();
-  await example.selectOption({ label: 'Geometry · Circle transformation' });
+  await expect(menuButton(page, 'Open')).toBeEnabled();
+  await openExample(page, 'Geometry · Circle transformation');
   await expect(node(page, 'Circle')).toBeVisible();
-  const categories = page.getByRole('tablist', { name: 'Component categories' });
-  await categories.getByRole('tab', { name: '3D & Camera' }).click();
-  const search = page.getByPlaceholder('Find a block or lesson…');
-  await search.fill('point in space');
-  const pointItem = page.getByRole('button', { name: /^3D Point Place a sphere/ });
-  await expect(pointItem).toContainText('Needs 3D Axes');
-  await pointItem.click();
-  await search.fill('x y z axes');
-  await page.getByRole('button', { name: /^3D Axes Build an x/ }).click();
-  await categories.getByRole('tab', { name: 'Geometry', exact: true }).click();
-  await search.fill('axes');
-  await page.getByRole('button', { name: /^Axes Create a coordinate system/ }).click();
-  await page.locator('.react-flow__controls-fitview').click();
+  await addBlock(page, 'point in space', '3D Point', { in: ['3D & Camera'], needs: '3D Axes' });
+  await addBlock(page, 'x y z axes', '3D Axes', { in: ['3D & Camera'] });
+  await addBlock(page, 'axes', 'Axes', { in: ['Geometry'] });
+  await fitGraph(page);
   const target = node(page, '3D Point').locator('.react-flow__handle.target[data-handleid="axes"]');
   const baseline = await edges(page).count();
   await connect(page, node(page, 'Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(baseline);
   await connect(page, node(page, '3D Axes').locator('.react-flow__handle.source').first(), target);
   await expect(edges(page)).toHaveCount(baseline + 1);
-  await categories.getByRole('tab', { name: '3D & Camera' }).click();
-  await page.getByRole('tablist', { name: 'Component subcategories' }).getByRole('tab', { name: 'Camera' }).click();
-  await search.fill('camera orbit');
-  await page.getByRole('button', { name: /^Move 3D Camera Animate the camera/ }).click();
+  await addBlock(page, 'camera orbit', 'Move 3D Camera', { in: ['3D & Camera', 'Camera'] });
   await expect(page.getByLabel('Move 3D Camera duration')).toBeVisible();
 
-  await example.selectOption({ label: '3D · Orbit a vector in space' });
+  await openExample(page, '3D · Orbit a vector in space');
   await expect(page.getByLabel('Project name')).toHaveValue('3D · Orbit a vector in space (editable copy)');
   await node(page, '3D Point').click();
   const axis = (name: string) => page.getByRole('spinbutton', { name: `Position ${name}`, exact: true });
@@ -57,7 +44,7 @@ test('adds 3D coordinate blocks and exports an orbit that visibly moves a statio
   await axis('x').fill('2');
   await axis('z').fill('2.5');
   await axis('z').press('Tab');
-  await page.getByRole('button', { name: 'Save project' }).click();
+  await choose(page, 'File', 'Save project');
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   const name = await page.getByLabel('Project name').inputValue();
   await page.reload();

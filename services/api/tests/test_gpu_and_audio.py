@@ -40,6 +40,7 @@ from app.render_identity import (
 from app.rendering import RenderManager, _ActiveJob
 from app.routers.system import probe_renderer_connection, update_renderer_config
 from app.schemas import AudioClip, RendererConfigUpdateRequest, RendererConnectionTestRequest
+from app.services import audio
 from app.services.audio import (
     AudioServiceError,
     build_subtitles,
@@ -248,6 +249,8 @@ def test_audio_probe_and_real_ffmpeg_mux_passes_verify_video(tmp_path: Path) -> 
     assert 1.0 <= probe["duration"] <= 1.4
     assert len(probe["peaks"]) == 48
     assert all(0.0 <= peak <= 1.0 for peak in probe["peaks"])
+    assert len(probe_audio_file(wav_path, bars=600)["peaks"]) == 600
+    assert len(probe_audio_file(wav_path, bars=9000)["peaks"]) == 600
 
     video_in = tmp_path / "input.mp4"
     subprocess.run(
@@ -301,6 +304,35 @@ def test_audio_probe_and_real_ffmpeg_mux_passes_verify_video(tmp_path: Path) -> 
     assert verification.height == 180
     assert verification.decoded is True
     assert verification.duration >= 1.9
+
+    # A final render must use FFprobe's source duration minus each clip's trim,
+    # not the standalone 3-second fallback or the duration of the whole video.
+    from app.rendering.finalizer import RenderFinalizer
+
+    inferred = clip.model_copy(update={"duration": None, "trim_start": 0.4, "caption_text": "One"})
+    repeated = inferred.model_copy(update={"id": "tone-2", "start": 1.1, "trim_start": 0.7, "caption_text": "Two"})
+    from app.services import audio as audio_service
+
+    with patch.object(audio_service, "_probe_duration", wraps=audio_service._probe_duration) as probe_duration:
+        result = RenderFinalizer(api_support.render_manager).finalize(
+            job_dir=tmp_path, output_path=video_in, clips=[inferred, repeated],
+            materialized=[(inferred, wav_path), (repeated, wav_path)], timeout=30, verify_timeout=30)
+    assert sum(call.kwargs.get("label") == "audio" for call in probe_duration.call_args_list) == 1
+    assert result.mux is not None and result.mux.audio_end == pytest.approx(1.6)
+    for fmt, sep in [("srt", ","), ("vtt", ".")]:
+        output = result.subtitles[fmt].read_text(encoding="utf-8")
+        assert f"00:00:00{sep}200 --> 00:00:01{sep}000" in output
+        assert f"00:00:01{sep}100 --> 00:00:01{sep}600" in output
+
+
+def test_caption_duration_fallback_explicit_short_and_trimmed_away():
+    inferred = AudioClip(label="Narration", assetId="source", id="a", start=1, trimStart=4, captionText="Measured")
+    explicit = inferred.model_copy(update={"id": "b", "start": 2, "duration": 0.5, "caption_text": "Explicit"})
+    assert "00:00:01,000 --> 00:00:04,000" in build_subtitles([inferred], "srt")
+    result = build_subtitles([inferred, explicit], "srt", source_seconds={"source": 4.1})
+    assert "00:00:01,000 --> 00:00:01,100" in result and "00:00:02,000 --> 00:00:02,500" in result
+    empty = build_subtitles([inferred, explicit], "srt", source_seconds={"source": 4})
+    assert "Measured" not in empty and empty.startswith("1\n00:00:02,000")
 
 
 def test_audio_tts_endpoint_probe_and_render_asset_ownership(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -367,6 +399,10 @@ def test_audio_tts_endpoint_probe_and_render_asset_ownership(monkeypatch: pytest
             probe_res = client.get(f"/api/projects/{project_id}/assets/{asset_id}/probe")
             assert probe_res.status_code == 200
             assert probe_res.json()["duration"] > 0.2
+            assert len(probe_res.json()["peaks"]) == 48
+            probe_url = f"/api/projects/{project_id}/assets/{asset_id}/probe"
+            assert len(client.get(probe_url, params={"bars": 600}).json()["peaks"]) == 600
+            assert client.get(probe_url, params={"bars": 601}).status_code == 422
 
             # Verify runner._materialize_audio_clips reads ProjectRecord.document and hashes the asset
             clip_obj = AudioClip.model_validate(tts_body["clip"])
@@ -542,6 +578,16 @@ def test_mux_audio_longer_than_video_holds_last_frame_without_truncation(tmp_pat
     assert verified_ext.decoded is True
     assert verified_ext.width == 320 and verified_ext.height == 180
     assert verified_ext.duration >= 2.3
+
+    assert mux_ext.encoder == "libx264"
+
+    # The graphics card encodes when it can. When it refuses the video, libx264 finishes the same job.
+    if renderer_capabilities()["nvenc"]:
+        mux_card = mux_audio_tracks(video_in, [(long_clip, wav_long)], tmp_path / "card.mp4", encoder="h264_nvenc")
+        assert mux_card.encoder == "h264_nvenc" and verify_video(tmp_path / "card.mp4", 30).duration >= 2.3
+    with patch.dict(audio._ENCODERS, {"h264_nvenc": ["-preset", "not-a-preset"]}):
+        refused = mux_audio_tracks(video_in, [(long_clip, wav_long)], tmp_path / "refused.mp4", encoder="h264_nvenc")
+    assert refused.encoder == "libx264" and verify_video(tmp_path / "refused.mp4", 30).duration >= 2.3
 
     # Shorter audio keeps fast video stream copy without extending duration.
     wav_short = tmp_path / "short-narration.wav"
@@ -836,7 +882,9 @@ def test_preview_frame_honors_renderer_backend_and_rejects_opengl_in_sandbox(
         return b"\x89PNG\r\n\x1a\n" + b"\x00" * 16, 12
 
     with TestClient(app) as client:
-        with patch.object(api_support.render_manager, "preview_frame", side_effect=fake_preview):
+        # The test computer may have no graphics card at all.
+        with (patch.object(api_support.render_manager, "preview_frame", side_effect=fake_preview),
+              patch("app.rendering.preflight.target_capabilities", return_value={"opengl": True, "tex": True})):
             res = client.post(
                 "/api/graphs/preview-frame",
                 json={

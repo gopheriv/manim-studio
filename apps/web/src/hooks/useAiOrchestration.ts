@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { api, ApiError } from '../api';
 import { isPipelineActive } from '../workspace/pipelineStatus';
 import { forgetProposalRun, readProposalRun, rememberProposalRun } from '../proposalRecovery';
-import { proposalRecoveryRevision, sameSceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
+import { proposalBaseIdentity, proposalRecoveryRevision, sameSceneRevision, type SceneRevisionIdentity } from '../sceneRevision';
 import { useStudio } from '../store';
 import type {
   GraphProposalReview,
@@ -16,7 +16,7 @@ import type {
   ValidationIssue,
   VisualFinding,
 } from '../types';
-import { captureSceneIdentity, proposalScene, sceneIdForDraft } from '../workspace/projectDocuments';
+import { captureProposalIdentity, captureSceneIdentity, proposalScene, sceneIdForDraft } from '../workspace/projectDocuments';
 import type { DockTab, WorkspaceMessage } from '../workspace/types';
 import type { PipelineApproval } from './useRenderAndPreview';
 
@@ -36,10 +36,12 @@ export function useAiOrchestration({
   latestDraftProjectRef,
   compileIssues,
   job,
+  renderIdentity,
   renderStale,
   persistCurrentDraft,
   setMessage,
   setDockTab,
+  openAsk,
 }: {
   booted: boolean;
   currentGraph: ProjectGraph;
@@ -49,14 +51,15 @@ export function useAiOrchestration({
   latestDraftProjectRef: RefObject<ProjectDocument | null>;
   compileIssues: ValidationIssue[];
   job: RenderJob | null;
+  renderIdentity?: SceneRevisionIdentity;
   renderStale: boolean;
   persistCurrentDraft: () => void;
   setMessage: (message: WorkspaceMessage | null) => void;
   setDockTab: (tab: DockTab) => void;
+  /** Shows the assistant, where proposals and runs are reviewed. */
+  openAsk: () => void;
 }) {
   const nodes = useStudio((state) => state.nodes);
-  const timeline = useStudio((state) => state.timeline);
-  const scene = useStudio((state) => state.scene);
   const markSaved = useStudio((state) => state.markSaved);
 
   const [assistantQuery, setAssistantQuery] = useState('');
@@ -81,9 +84,14 @@ export function useAiOrchestration({
   const [watchedRun, setWatchedRun] = useState<WatchedRun | null>(null);
   const [pipelineApproval, setPipelineApproval] = useState<PipelineApproval | null>(null);
 
+  // A patch can write the editor layout. Rendered media does not depend on it.
+  const trackProposalBase = Boolean(proposal || watchedRun || pipelineApproval || assistantGenerating || assistantRepairing);
+  const proposalIdentity = useMemo(() => trackProposalBase
+    ? proposalBaseIdentity(currentIdentity, currentGraph) : currentIdentity, [trackProposalBase, currentIdentity, currentGraph]);
+
   const approvedPipeline = pipelineApproval
     && pipelineApproval.runId === pipelineRun?.id
-    && sameSceneRevision(pipelineApproval.identity, currentIdentity)
+    && sameSceneRevision(pipelineApproval.identity, proposalIdentity)
     ? pipelineApproval
     : null;
 
@@ -92,7 +100,7 @@ export function useAiOrchestration({
     if (!pipelineApproval) return;
     return useStudio.subscribe((state) => {
       const latestSceneId = sceneIdForDraft(latestDraftProjectRef.current, activeDraftKeyRef.current);
-      const latestIdentity = captureSceneIdentity(state, activeDraftKeyRef.current, latestSceneId);
+      const latestIdentity = captureProposalIdentity(state, activeDraftKeyRef.current, latestSceneId);
       if (!sameSceneRevision(pipelineApproval.identity, latestIdentity)) {
         setPipelineApproval(null);
       }
@@ -118,8 +126,8 @@ export function useAiOrchestration({
 
   useEffect(() => {
     const run = pendingProposal.current;
-    if (run && !sameSceneRevision(run.identity, currentIdentity)) stopPendingProposal('superseded');
-  }, [currentIdentity, stopPendingProposal]);
+    if (run && !sameSceneRevision(run.identity, proposalIdentity)) stopPendingProposal('superseded');
+  }, [proposalIdentity, stopPendingProposal]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,22 +141,25 @@ export function useAiOrchestration({
   }, []);
 
   const { projectId: recoveryProjectId, sceneId: recoverySceneId, revision: editorRevision } = currentIdentity;
-  const recoveryRevision = useMemo(
-    () => proposalRecoveryRevision(recoveryProjectId, recoverySceneId, currentGraph, timeline, scene),
-    [recoveryProjectId, recoverySceneId, currentGraph, timeline, scene],
-  );
 
   // Reconnect to any in-flight or ready proposal run persisted in sessionStorage across reloads.
   useEffect(() => {
     if (!booted || pendingProposal.current) return;
-    const identity = { projectId: recoveryProjectId, sceneId: recoverySceneId, revision: editorRevision };
-    const recovery = { ...identity, revision: recoveryRevision };
-    const id = readProposalRun(recovery);
+    const content = { projectId: recoveryProjectId, sceneId: recoverySceneId, revision: editorRevision };
+    let identity = content;
+    let recovery = content;
+    const id = readProposalRun(content, () => {
+      // A refreshed tab only needs the full legacy digest if a run actually exists for this scene.
+      const snapshot = proposalScene(useStudio.getState(), content);
+      identity = proposalBaseIdentity(content, snapshot.graph);
+      recovery = { ...content, revision: proposalRecoveryRevision(recoveryProjectId, recoverySceneId, snapshot.graph, snapshot.timeline, snapshot.scene) };
+      return recovery.revision;
+    });
     if (!id) return;
     setAssistantGenerating(true);
-    setDockTab('AI Search');
+    openAsk();
     setWatchedRun({ id, identity, recovery, mode: 'recovery' });
-  }, [booted, editorRevision, recoveryProjectId, recoveryRevision, recoverySceneId, setDockTab]);
+  }, [booted, editorRevision, openAsk, recoveryProjectId, recoverySceneId]);
 
   // Unified polling lifecycle for both reconnected proposal runs and active AI animation pipelines.
   useEffect(() => {
@@ -246,8 +257,7 @@ export function useAiOrchestration({
     };
   }, [setMessage, watchedRun]);
 
-  const runSearch = useCallback(async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const runSearch = useCallback(async () => {
     if (!assistantQuery.trim()) return;
     setAssistantLoading(true);
     try {
@@ -311,7 +321,7 @@ export function useAiOrchestration({
     if (pendingProposal.current || startingPipelineRef.current || assistantGenerating || assistantRepairing || proposalDecision) return;
     persistCurrentDraft();
     const state = useStudio.getState();
-    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    const identity = captureProposalIdentity(state, activeDraftKeyRef.current, currentSceneId);
     const run = { id: crypto.randomUUID(), identity, controller: new AbortController() };
     pendingProposal.current = run;
     setHasDirectProposalInFlight(true);
@@ -323,12 +333,12 @@ export function useAiOrchestration({
     const setPending = mode === 'generate' ? setAssistantGenerating : setAssistantRepairing;
     setPending(true);
     setMessage(null);
-    setDockTab('AI Search');
+    openAsk();
     try {
       const result = await api.proposeGraph(snapshot, mode, prompt, issues, run.id, run.controller.signal);
       if (pendingProposal.current !== run) return;
       const latestSceneId = sceneIdForDraft(latestDraftProjectRef.current, activeDraftKeyRef.current);
-      const latest = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
+      const latest = captureProposalIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
       if (!sameSceneRevision(identity, latest)) {
         stopPendingProposal('superseded');
         return;
@@ -356,7 +366,7 @@ export function useAiOrchestration({
     latestDraftProjectRef,
     persistCurrentDraft,
     proposalDecision,
-    setDockTab,
+    openAsk,
     setMessage,
     stopPendingProposal,
   ]);
@@ -369,7 +379,7 @@ export function useAiOrchestration({
     startingPipelineRef.current = true;
     persistCurrentDraft();
     const state = useStudio.getState();
-    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    const identity = captureProposalIdentity(state, activeDraftKeyRef.current, currentSceneId);
     const snapshot = proposalScene(state, identity);
     const recovery = {
       ...identity,
@@ -379,7 +389,7 @@ export function useAiOrchestration({
     setMessage(null);
     setProposal(null);
     setPipelineApproval(null);
-    setDockTab('AI Search');
+    openAsk();
     try {
       // One ID for every attempt: a retry after a dropped connection or a server hiccup finds the same run.
       const runId = crypto.randomUUID();
@@ -398,7 +408,7 @@ export function useAiOrchestration({
         return;
       }
       const latestSceneId = sceneIdForDraft(latestDraftProjectRef.current, activeDraftKeyRef.current);
-      const latest = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
+      const latest = captureProposalIdentity(useStudio.getState(), activeDraftKeyRef.current, latestSceneId);
       if (!sameSceneRevision(identity, latest)) {
         setAssistantGenerating(false);
         setMessage({ kind: 'success', text: 'The scene changed. The pending proposal was discarded.' });
@@ -423,9 +433,9 @@ export function useAiOrchestration({
     assistantRepairing,
     currentSceneId,
     latestDraftProjectRef,
+    openAsk,
     persistCurrentDraft,
     proposalDecision,
-    setDockTab,
     setMessage,
   ]);
 
@@ -451,7 +461,7 @@ export function useAiOrchestration({
 
   const canRepairVisualFinding = useCallback((finding: VisualFinding) => {
     // A repair edits the scene that was rendered, so an export at the other render quality cannot be repaired.
-    if (renderStale || !job?.revision || job.revision !== currentIdentity.revision || !finding.boundsPx) return false;
+    if (renderStale || !job?.revision || !sameSceneRevision(renderIdentity, currentIdentity) || !finding.boundsPx) return false;
     if (finding.code === 'visual.object_framing') return finding.evidence === 'native_layout';
     if (finding.evidence !== 'native_bounds' && finding.evidence !== 'pixels_and_native_label') return false;
     if (finding.code === 'visual.label_low_contrast' && !finding.backdropColor) return false;
@@ -459,30 +469,32 @@ export function useAiOrchestration({
       node.id === finding.nodeId
       && ['typography.text', 'typography.formula', 'typography.math_terms'].includes(node.data.componentId)
     ));
-  }, [currentIdentity.revision, job?.revision, nodes, renderStale]);
+  }, [currentIdentity, job?.revision, nodes, renderIdentity, renderStale]);
 
   const repairVisualFinding = useCallback(async (index: number) => {
     if (!job?.revision || renderStale || assistantRepairing || pendingProposal.current || proposalDecision) return;
     const state = useStudio.getState();
-    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
-    if (identity.revision !== job.revision) return;
+    const rendered = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    if (!sameSceneRevision(rendered, renderIdentity)) return;
+    const snapshot = proposalScene(state, rendered);
+    const identity = proposalBaseIdentity(rendered, snapshot.graph);
     setAssistantRepairing(true);
     setMessage(null);
     try {
-      const result = await api.proposeVisualRepair(job.id, proposalScene(state, identity), identity.revision, index);
+      const result = await api.proposeVisualRepair(job.id, snapshot, job.revision, index);
       setProposal({ review: result, identity });
-      setDockTab('AI Search');
+      openAsk();
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not propose a visual repair.' });
     } finally {
       setAssistantRepairing(false);
     }
-  }, [activeDraftKeyRef, assistantRepairing, currentSceneId, job, proposalDecision, renderStale, setDockTab, setMessage]);
+  }, [activeDraftKeyRef, assistantRepairing, currentSceneId, job, proposalDecision, renderIdentity, renderStale, openAsk, setMessage]);
 
   const applyProposal = useCallback(async (commit = false, candidateJobId?: string) => {
     if (!proposal || proposalDecision || pendingProposal.current || assistantRepairing) return;
     const state = useStudio.getState();
-    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    const identity = captureProposalIdentity(state, activeDraftKeyRef.current, currentSceneId);
     if (!sameSceneRevision(proposal.identity, identity)) return;
     if (commit && (!state.project || state.dirty)) return;
     setProposalDecision('apply');
@@ -495,7 +507,7 @@ export function useAiOrchestration({
       const result = saved ?? await api.applyGraphPatch(proposalScene(state, identity), patch, runId);
       if (runId) forgetProposalRun(proposal.identity, runId);
       setProposal(null);
-      const current = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
+      const current = captureProposalIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
       if (!sameSceneRevision(identity, current)) {
         setMessage({
           kind: saved ? 'success' : 'error',
@@ -509,7 +521,7 @@ export function useAiOrchestration({
       if (saved) markSaved(saved.project);
       setMessage({ kind: 'success', text: saved ? 'Applied and saved the revision.' : 'Applied the proposed edits.' });
       if (pipelineRun && proposal.review.runId === pipelineRun.id) {
-        const applied = captureSceneIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
+        const applied = captureProposalIdentity(useStudio.getState(), activeDraftKeyRef.current, currentSceneId);
         setPipelineApproval({ runId: pipelineRun.id, identity: applied });
         setPipelineRun({ ...pipelineRun, status: saved ? 'committed' : 'applied' });
       } else {
@@ -536,20 +548,23 @@ export function useAiOrchestration({
     const runId = proposal?.review.runId;
     if (!proposal || !runId || assistantRepairing || proposalDecision || pendingProposal.current) return;
     const state = useStudio.getState();
-    const identity = captureSceneIdentity(state, activeDraftKeyRef.current, currentSceneId);
+    const identity = captureProposalIdentity(state, activeDraftKeyRef.current, currentSceneId);
     if (!sameSceneRevision(proposal.identity, identity)) return;
     setAssistantRepairing(true);
     setMessage(null);
     try {
-      const review = await api.repairProposalCandidate(runId, proposalScene(state, identity), proposal.review.ir_digest, index);
-      if (review.runId) rememberProposalRun({ ...identity, revision: recoveryRevision }, review.runId);
+      const snapshot = proposalScene(state, identity);
+      const review = await api.repairProposalCandidate(runId, snapshot, proposal.review.ir_digest, index);
+      if (review.runId) rememberProposalRun({
+        ...identity, revision: proposalRecoveryRevision(identity.projectId, identity.sceneId, snapshot.graph, snapshot.timeline, snapshot.scene),
+      }, review.runId);
       setProposal((current) => current === proposal ? { review, identity } : current);
     } catch (error) {
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : 'Could not repair the candidate.' });
     } finally {
       setAssistantRepairing(false);
     }
-  }, [activeDraftKeyRef, assistantRepairing, currentSceneId, proposal, proposalDecision, recoveryRevision, setMessage]);
+  }, [activeDraftKeyRef, assistantRepairing, currentSceneId, proposal, proposalDecision, setMessage]);
 
   const rejectProposal = useCallback(async () => {
     if (!proposal || proposalDecision) return;
@@ -579,6 +594,7 @@ export function useAiOrchestration({
     nodeExplanation,
     proposal,
     proposalDecision,
+    proposalIdentity,
     pipelineRun,
     approvedPipeline,
     canCancelDirectProposal: hasDirectProposalInFlight || Boolean(watchedRun?.mode === 'recovery' && pipelineRun?.id !== watchedRun.id),

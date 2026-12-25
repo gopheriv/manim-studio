@@ -31,6 +31,28 @@ def _extract_nginx_block(text: str, header_pattern: str) -> str:
     raise AssertionError(f"Unclosed block for {header_pattern!r}")
 
 
+def test_compose_passes_the_documented_render_limits_on() -> None:
+    services = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]
+    template = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    for name in ("RENDER_TIMEOUT_SECONDS", "RENDER_STALL_SECONDS", "RENDER_MAX_SECONDS"):
+        setting = f"MANIM_STUDIO_{name}"
+        documented = re.search(rf"^{setting}=(.*)$", template, re.MULTILINE)
+        assert documented is not None, setting
+        for service in ("api", "render-worker"):  # Both work out the ceiling, so both must see the same values.
+            assert services[service]["environment"][setting] == f"${{{setting}:-{documented.group(1)}}}"
+    # The containers have no graphics card. The template says that this one stays on the computer itself.
+    assert all("MANIM_STUDIO_VIDEO_ENCODER" not in service.get("environment", {}) for service in services.values())
+    assert "Only for a computer that renders by itself" in template
+
+
+def test_the_colab_tunnel_is_described_in_one_way() -> None:
+    command = 'ssh -N -L 127.0.0.1:18000:127.0.0.1:8000 -o "ProxyCommand=colab ssh --proxy-mode -s m2m-render" root@colab'
+    for place in ("docs/COLAB_GUIDE.md", "notebooks/01_colab_remote_renderer.ipynb",
+                  "apps/web/src/components/renderer/RendererSettingsDialog.tsx"):
+        text = (REPO_ROOT / place).read_text(encoding="utf-8").replace('\\"', '"')
+        assert command in text and text.count("colab ssh --proxy-mode -- ") == 0, place
+
+
 def test_compose_pids_limits_and_security_invariants() -> None:
     compose = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
     services = compose["services"]

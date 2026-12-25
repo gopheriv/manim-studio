@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 from .db import session_scope
 from .models import SavedComponentRecord
-from .schemas import SavedComponentCreate, SavedComponentDocument
+from .registry import COMPONENT_BY_ID
+from .schemas import SavedComponentCreate, SavedComponentDocument, ValidationIssue
 
 
 def _component_ids(document: SavedComponentDocument | SavedComponentCreate) -> list[str]:
@@ -53,6 +54,24 @@ def save_component(component: SavedComponentCreate) -> SavedComponentDocument:
     with session_scope() as session:
         session.add(record)
     return SavedComponentDocument.model_validate(payload)
+
+
+def unknown_macro_parts(component: SavedComponentCreate) -> list[ValidationIssue]:
+    """Parameters and ports that a reusable block shows although its inner blocks do not have them."""
+    if component.macro is None:
+        return []
+    definitions = {node.id: COMPONENT_BY_ID.get(node.component_id) for node in component.graph.nodes}
+    issues = []
+    for part, items in (("parameters", component.macro.parameters), ("inputs", component.macro.inputs), ("outputs", component.macro.outputs)):
+        for item in items:
+            definition = definitions[item.node_id]
+            if definition is None:
+                continue  # Reported by the graph's own check.
+            key = item.name if part == "parameters" else item.handle
+            known = definition["parameters"] if part == "parameters" else {port["id"] for port in definition[part]}
+            if key not in known:
+                issues.append(ValidationIssue(code="macro.unknown_part", nodeId=item.node_id, message=f"{definition['name']} has no '{key}' to show as '{item.label}'."))
+    return issues
 
 
 def get_component(component_id: str) -> SavedComponentDocument | None:
