@@ -6,7 +6,8 @@ import SessionGate from './SessionGate';
 import './styles.css';
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, retry: 1 } },
+  // The studio usually runs on this computer, so requests must not wait for an internet connection.
+  defaultOptions: { queries: { staleTime: 30_000, retry: 1, networkMode: 'always' }, mutations: { networkMode: 'always' } },
 });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

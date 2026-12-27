@@ -211,6 +211,11 @@ export class StudioTransport {
     for (const listener of this.timeListeners) listener();
   }
 
+  /** The end of the scene, or of the timeline from a moment after the scene. */
+  private endFrom(time: number): number {
+    return time < this.sceneEnd - TIME_EPSILON ? this.sceneEnd : this.snapshot.duration;
+  }
+
   private loopUntil(): number | null {
     return activeLoop(this.snapshot.loop) && this.time < this.snapshot.loop.out ? this.snapshot.loop.out : null;
   }
@@ -241,7 +246,7 @@ export class StudioTransport {
       time: this.time,
       elapsed,
       rate: this.snapshot.playbackRate,
-      duration: this.snapshot.duration,
+      duration: this.endFrom(this.time),
       loop: this.snapshot.loop,
     });
     this.emitTime(result.time);
@@ -321,7 +326,7 @@ export class StudioTransport {
     this.restartAudio();
   }
 
-  /** `end`: when the scene is over, if the timeline shows more than that. Play starts again from there on. */
+  /** `end`: when the scene is over, if the timeline shows more than that. Play stops there, and starts again from there on. */
   setDuration(duration: number, end = duration): void {
     this.sceneEnd = end > 0 ? Math.min(end, duration) : duration;
     const next = Math.max(0, Number.isFinite(duration) ? duration : 0);
@@ -336,7 +341,7 @@ export class StudioTransport {
 
   setLoopIn(time = this.time): void {
     const start = round(clampTime(time, this.snapshot.duration));
-    const out = this.snapshot.loop.out > start + TIME_EPSILON ? this.snapshot.loop.out : this.snapshot.duration;
+    const out = this.snapshot.loop.out > start + TIME_EPSILON ? this.snapshot.loop.out : this.endFrom(start);
     this.update({ loop: { in: start, out, enabled: out > start } });
     this.restartAudio();
   }

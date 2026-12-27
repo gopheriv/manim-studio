@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type ConsoleMessage } from '@playwright/test';
+import { expect, test, type ConsoleMessage, type Page } from '@playwright/test';
 import type { ProjectDocument } from '../apps/web/src/types';
 import { choose, menuButton, openProject } from './catalog-helpers';
 
@@ -179,4 +179,94 @@ test('opens a panel although the first request for its code is lost', async ({ p
   await choose(page, 'File', /^Renderer and GPU settings/);
   await expect(page.getByRole('dialog', { name: /renderer/i })).toBeVisible();
   expect(lost).toBeGreaterThan(1);
+});
+
+test('an older window does not overwrite a newer save unless the user says so', async ({ page, context, request }) => {
+  const examples = await (await request.get('/api/examples')).json() as ProjectDocument[];
+  const id = randomUUID();
+  expect((await request.post('/api/projects', { data: { ...examples[0], id, name: 'Open twice' } })).status()).toBe(201);
+  const stored = async () => (await (await request.get(`/api/projects/${id}`)).json() as ProjectDocument).name;
+  const open = async (window: Page) => {
+    await window.goto('/');
+    if (await window.getByLabel('Project name').inputValue() !== 'Open twice') await openProject(window, id);
+    await expect(window.getByLabel('Project name')).toHaveValue('Open twice');
+  };
+  const save = async (window: Page, name: string) => {
+    await window.getByLabel('Project name').fill(name);
+    await window.keyboard.press('Control+s');
+  };
+  const older = await context.newPage();
+  await open(page);
+  await open(older);
+  await save(page, 'Newer work');
+  await expect.poll(stored).toBe('Newer work');
+  await save(older, 'Older window');
+  const warning = older.getByRole('alert');
+  await expect(warning).toContainText('saved in another window. Nothing was overwritten');
+  expect(await stored()).toBe('Newer work');
+  await expect(older.getByLabel('Project name')).toHaveValue('Older window');
+  await warning.getByRole('button', { name: 'Replace it with mine' }).click();
+  await expect.poll(stored).toBe('Older window');
+  await save(older, 'And on');
+  await expect.poll(stored).toBe('And on');
+  expect((await request.delete(`/api/projects/${id}`)).status()).toBe(204);
+});
+
+test('keeps what is changed while a slow save is still on its way', async ({ page, request }) => {
+  const examples = await (await request.get('/api/examples')).json() as ProjectDocument[];
+  const circle = examples.find((example) => example.name === 'Geometry · Circle transformation')!;
+  const id = randomUUID();
+  expect((await request.post('/api/projects', { data: { ...circle, id, name: 'Slow save' } })).status()).toBe(201);
+  const stored = async () => await (await request.get(`/api/projects/${id}`)).json() as ProjectDocument;
+  await page.goto('/');
+  await openProject(page, id);
+  await expect(page.getByText('Opened Slow save.')).toBeVisible();
+  let arrived = 0;
+  await page.route(`**/api/projects/${id}?*`, async (route) => {
+    arrived += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await route.continue();
+  });
+  const name = page.getByLabel('Project name');
+  const radius = page.getByRole('spinbutton', { name: /^Radius/ });
+  await page.locator('.react-flow__node[data-id="circle"]').click();
+  await name.fill('First');
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => arrived).toBe(1);
+  await radius.fill('2.2');
+  await radius.press('Tab');
+  await name.fill('Second');
+  await expect.poll(async () => (await stored()).name).toBe('First');
+  await expect(page.locator('.bar')).toContainText('Unsaved');
+  await expect(name).toHaveValue('Second');
+  await expect(radius).toHaveValue('2.2');
+
+  // Two saves in a row are stored in order and are no conflict.
+  await page.keyboard.press('Control+s');
+  await name.fill('Third');
+  await page.keyboard.press('Control+s');
+  await expect.poll(async () => (await stored()).name, { timeout: 15_000 }).toBe('Third');
+  expect((await stored()).graph.nodes.find((node) => node.id === 'circle')!.parameters.radius).toBe(2.2);
+  await expect(page.locator('.bar')).not.toContainText('Unsaved');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect((await request.delete(`/api/projects/${id}`)).status()).toBe(204);
+});
+
+test('keeps working with a studio on this computer when the internet connection drops', async ({ page, request }) => {
+  const examples = await (await request.get('/api/examples')).json() as ProjectDocument[];
+  const circle = examples.find((example) => example.name === 'Geometry · Circle transformation')!;
+  const id = randomUUID();
+  expect((await request.post('/api/projects', { data: { ...circle, id, name: 'No internet' } })).status()).toBe(201);
+  await page.goto('/');
+  await openProject(page, id);
+  await expect(page.getByText('Opened No internet.')).toBeVisible();
+  const check = page.getByRole('region', { name: 'Scene check' });
+  await expect(check).toContainText('No problems');
+  // What the browser reports when the Wi-Fi goes away. The studio itself can still be reached.
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await page.locator('.react-flow__node[data-id="circle"]').click();
+  await page.getByRole('spinbutton', { name: /^Radius/ }).fill('-3');
+  await page.keyboard.press('Tab');
+  await expect(check).toContainText(/radius/i);
+  expect((await request.delete(`/api/projects/${id}`)).status()).toBe(204);
 });

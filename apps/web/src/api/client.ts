@@ -38,18 +38,29 @@ function structuredIssues(detail: unknown): ValidationIssue[] {
   ));
 }
 
-export function fetchApi(path: string, init?: RequestInit) {
+const NO_ANSWER = 'The studio server does not answer. Check that it is running, then try again.';
+
+export async function fetchApi(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   if (init?.body instanceof FormData) headers.delete('Content-Type');
   else if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (browserSession?.csrfToken && init?.method && !['GET', 'HEAD'].includes(init.method)) {
     headers.set('X-CSRF-Token', browserSession.csrfToken);
   }
-  return fetch(path, { ...init, headers, credentials: 'same-origin' });
+  try {
+    return await fetch(path, { ...init, headers, credentials: 'same-origin' });
+  } catch (error) {
+    // The browser's own words for this are "Failed to fetch". It stays a TypeError: that is how callers know it.
+    throw error instanceof TypeError ? new TypeError(NO_ANSWER, { cause: error }) : error;
+  }
 }
 
 export async function parseApiError(response: Response): Promise<ApiError> {
-  const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+  const text = await response.text().catch(() => '');
+  // A web server in front of the studio answers with an empty 5xx when the studio itself is not running.
+  if (!text && response.status >= 500) return new ApiError(NO_ANSWER, [], response.status);
+  let body: { detail?: unknown } | null = null;
+  try { body = JSON.parse(text) as { detail?: unknown } | null; } catch { /* Not JSON: the status has to do. */ }
   const detail = Array.isArray(body?.detail)
     ? [...new Set(body.detail.map((entry) => (entry as { message?: string; msg?: string }).message ?? (entry as { msg?: string }).msg ?? String(entry)))].join('\n')
     : typeof body?.detail === 'string' && body.detail

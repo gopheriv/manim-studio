@@ -150,6 +150,13 @@ export function sameGraph(left: Graph, right: Graph): boolean {
     });
 }
 
+type Work = Graph & Record<'timeline' | 'audioTracks' | 'chapters' | 'scene', unknown>;
+/** Whether nothing that is saved with a scene differs between two states. */
+export function sameWork(left: Work, right: Work): boolean {
+  return sameGraph(left, right) && left.timeline === right.timeline && left.audioTracks === right.audioTracks
+    && left.chapters === right.chapters && left.scene === right.scene;
+}
+
 export async function openProjectWithRecovery(
   id: string,
   options: ProjectReader & {

@@ -32,7 +32,7 @@ export async function exportPortableProject(
   const portable: PortableProjectFile = {
     format: 'manim-studio-project',
     formatVersion: 1,
-    project: projectDocument,
+    project: { ...projectDocument, savedAt: undefined },
     embeddedAssets,
   };
   triggerDownload(

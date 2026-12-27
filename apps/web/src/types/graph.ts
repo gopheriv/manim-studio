@@ -234,6 +234,8 @@ export type ProjectDocument = {
   sourceVersion?: string;
   createdAt: string;
   updatedAt: string;
+  /** When the server stored the version this one is based on. Only known here, not sent as part of the project. */
+  savedAt?: string;
 };
 
 export type SavedGraphComponent = {

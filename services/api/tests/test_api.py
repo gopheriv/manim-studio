@@ -695,6 +695,34 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(fetched.json()["name"], "Saved project")
         self.assertEqual(self.client.get("/api/projects").json()[0]["id"], project_id)
 
+    def test_an_older_window_cannot_overwrite_a_newer_save_unnoticed(self) -> None:
+        project_id = str(uuid4())
+        opened = self.client.post("/api/projects", json={"id": project_id, "name": "Opened twice", "graph": {"nodes": [], "edges": []}}).json()
+        path, version = f"/api/projects/{project_id}", {"expectedUpdatedAt": opened["updatedAt"]}
+        first = self.client.put(path, params=version, json={**opened, "name": "From the first window"})
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.client.put(path, params=version, json={**opened, "name": "From the second window"})
+        self.assertEqual(second.status_code, 409, second.text)
+        self.assertIn("another window", second.json()["detail"])
+        self.assertEqual(self.client.get(path).json()["name"], "From the first window")
+        # The next save of the first window follows its own last one, and adding a file in between is no conflict.
+        self.client.post(f"{path}/assets", files={"file": ("note.txt", b"note", "text/plain")})
+        again = self.client.put(path, params={"expectedUpdatedAt": first.json()["updatedAt"]}, json={**first.json(), "name": "Again"})
+        self.assertEqual(again.status_code, 200, again.text)
+        # Without a version the save is meant to overwrite.
+        self.assertEqual(self.client.put(path, json={**opened, "name": "On purpose"}).status_code, 200)
+
+    def test_other_websites_cannot_write_to_a_local_studio(self) -> None:
+        payload = {"id": str(uuid4()), "name": "Mine", "graph": {"nodes": [], "edges": []}}
+        project = f"/api/projects/{self.client.post('/api/projects', json=payload).json()['id']}"
+        file = {"file": ("note.txt", b"note", "text/plain")}
+        foreign = {"Origin": "https://example.org", "Sec-Fetch-Site": "cross-site"}
+        self.assertEqual(self.client.post(f"{project}/assets", files=file, headers=foreign).status_code, 403)
+        self.assertEqual(self.client.get(project).json()["assets"], [])
+        for allowed in ({}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "same-site", "Origin": "http://localhost:5173"},
+                        {"Sec-Fetch-Site": "cross-site", "Origin": "http://localhost:5173"}):
+            self.assertEqual(self.client.post(f"{project}/assets", files=file, headers=allowed).status_code, 201, allowed)
+
     def test_project_scenes_are_crud_persisted_and_keep_one_active_scene(self) -> None:
         project_id = str(uuid4())
         created = self.client.post("/api/projects", json={

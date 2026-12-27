@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, browserAccountId, browserWorkspace } from '../api';
+import { api, ApiError, browserAccountId, browserWorkspace } from '../api';
 import {
   activeDraftKey as getActiveDraftKey,
   deleteWorkspaceDraft,
@@ -39,7 +39,7 @@ import {
   bootWorkspaceWithRecovery,
   openProjectWithRecovery,
   restoreWorkspaceDraftWithDeps,
-  sameGraph,
+  sameWork,
   type RestoredDraftResult,
 } from '../workspace/recovery';
 import type { BusyAction, DockTab, WorkspaceMessage } from '../workspace/types';
@@ -270,7 +270,8 @@ export function useWorkspaceLifecycle({
 
   const currentSceneId = activeSceneId || sceneIdForDraft(latestDraftProject, activeDraftKey);
 
-  const save = useCallback(async (): Promise<boolean> => {
+  const saveAgain = useRef<(overwrite: boolean) => void>(() => undefined);
+  const write = useCallback(async (overwrite: boolean): Promise<boolean> => {
     navigation.current?.abort();
     setBusy('save');
     setMessage(null);
@@ -278,14 +279,25 @@ export function useWorkspaceLifecycle({
     const importingAssetCount = pendingImportAssets.length;
     try {
       const state = useStudio.getState();
-      const document = toProjectDocument(state, projectNameRef.current, state.project ?? latestDraftProjectRef.current);
+      const name = projectNameRef.current;
+      const document = toProjectDocument(state, name, state.project ?? latestDraftProjectRef.current);
+      // Work goes on while a save is on its way. What changed since is kept and still counts as unsaved.
+      const settle = (stored: ProjectDocument) => {
+        const current = useStudio.getState();
+        if (current.project && current.project.activeSceneId !== state.project?.activeSceneId) {
+          useStudio.setState({ project: { ...current.project, savedAt: stored.savedAt } });
+        } else {
+          markSaved(stored);
+          if (!sameWork(current, state)) useStudio.setState({ dirty: true });
+        }
+        if (projectNameRef.current === name) setProjectName(stored.name);
+      };
       let saved = state.project
-        ? await api.updateProject(document)
+        ? await api.updateProject(document, overwrite)
         : await api.createProject(document);
       projectPersisted = true;
-      markSaved(saved);
+      settle(saved);
       queryClient.setQueryData(queryKeys.projectAssets(saved.id), saved.assets ?? []);
-      setProjectName(saved.name);
       if (pendingImportAssets.length) {
         setAssetUploading(true);
         for (const staged of pendingImportAssets) {
@@ -295,9 +307,8 @@ export function useWorkspaceLifecycle({
         saved = await api.project(saved.id);
         setAssetUploading(false);
       }
-      markSaved(saved);
+      settle(saved);
       queryClient.setQueryData(queryKeys.projectAssets(saved.id), saved.assets ?? []);
-      setProjectName(saved.name);
       const savedDraftKey = projectDraftKey(saved.id);
       if (activeDraftKeyRef.current && activeDraftKeyRef.current !== savedDraftKey) {
         deleteWorkspaceDraft(activeDraftKeyRef.current);
@@ -312,6 +323,14 @@ export function useWorkspaceLifecycle({
       return true;
     } catch (error) {
       if (projectPersisted) void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
+      if (!projectPersisted && error instanceof ApiError && error.status === 409) {
+        setMessage({
+          kind: 'error',
+          text: 'This project was saved in another window. Nothing was overwritten. Export yours to keep both.',
+          action: { label: 'Replace it with mine', run: () => saveAgain.current(true) },
+        });
+        return false;
+      }
       setMessage({
         kind: 'error',
         text: projectPersisted
@@ -334,6 +353,17 @@ export function useWorkspaceLifecycle({
     setMessage,
     setProjectName,
   ]);
+  // One save at a time: the next one builds on the version the last one stored.
+  const lastSave = useRef<Promise<unknown>>(Promise.resolve());
+  const store = useCallback((overwrite: boolean): Promise<boolean> => {
+    const next = lastSave.current.then(() => write(overwrite));
+    lastSave.current = next;
+    return next;
+  }, [write]);
+  const save = useCallback(() => store(false), [store]);
+  useLayoutEffect(() => {
+    saveAgain.current = (overwrite) => void store(overwrite);
+  }, [store]);
 
   const saveTemplate = useCallback(async (payload: SaveTemplatePayload): Promise<boolean> => {
     setSavingTemplate(true);
@@ -624,8 +654,7 @@ export function useWorkspaceLifecycle({
         request.assertCurrent();
         const state = useStudio.getState();
         if (name !== projectNameRef.current || state.project?.id !== original.project?.id ||
-            !sameGraph(state, original) || state.timeline !== original.timeline ||
-            state.audioTracks !== original.audioTracks || state.chapters !== original.chapters || state.scene !== original.scene) {
+            !sameWork(state, original)) {
           throw new Error('The current project changed while loading. Your changes have been kept');
         }
       },

@@ -502,7 +502,7 @@ export function useAiOrchestration({
       const patch = candidateJobId ? { ...proposal.review.patch, visualCandidateJobId: candidateJobId } : proposal.review.patch;
       const runId = proposal.review.runId;
       const saved = commit && state.project
-        ? await api.commitGraphPatch(state.project.id, identity.sceneId, state.project.updatedAt, patch, runId)
+        ? await api.commitGraphPatch(state.project.id, identity.sceneId, state.project.savedAt ?? state.project.updatedAt, patch, runId)
         : null;
       const result = saved ?? await api.applyGraphPatch(proposalScene(state, identity), patch, runId);
       if (runId) forgetProposalRun(proposal.identity, runId);

@@ -102,8 +102,13 @@ class BrowserSessions:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not hosted_mode() or not path.startswith("/api/"):
+        if scope["type"] != "http" or not path.startswith("/api/"):
             await self.app(scope, receive, send)
+            return
+        if not hosted_mode():
+            # There is no sign-in here, so a form on any other website could otherwise add files or start work.
+            rejection = self._other_website(scope["method"], Headers(scope=scope))
+            await (rejection or self.app)(scope, receive, send)
             return
         path = path.rstrip("/")
         method = scope["method"]
@@ -128,6 +133,13 @@ class BrowserSessions:
             await self.app(scope, receive, private_send)
         finally:
             account_id.reset(context)
+
+    @staticmethod
+    def _other_website(method: str, headers: Headers) -> JSONResponse | None:
+        """Browsers say where a request comes from. Programs do not send this header and are not affected."""
+        if method in SAFE_METHODS or headers.get("sec-fetch-site") != "cross-site" or headers.get("origin") in get_settings().cors_origins:
+            return None
+        return JSONResponse({"detail": "Open Manim Studio at its own address and retry."}, status_code=403)
 
     @staticmethod
     def _reject(method: str, path: str, headers: Headers, account: AccountRecord | None,

@@ -378,7 +378,7 @@ test('F26 F27 F28 F29 F30 F31 F32 F33: wire, refuse, delete, select, undo, copy 
   await node(page, 'Circle').click();
   await page.keyboard.press('Delete');
   await expectGraph(page, 4, 0);
-  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.bar').getByRole('button', { name: 'Undo' }).click();
   await expectGraph(page, 5, 3);
   await page.keyboard.press('Control+Shift+z');
   await expectGraph(page, 4, 0);
@@ -469,7 +469,7 @@ test('F41 F42 F43 F44: timeline events, limits, removal, playhead, zoom and rese
   // F43: clear the timeline, then undo.
   await page.getByTitle('Clear timeline').click();
   await expect.soft(rowTimes(page, 'start')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.bar').getByRole('button', { name: 'Undo' }).click();
   await expect.soft(rowTimes(page, 'start')).toHaveCount(2);
   // F44
   const playhead = page.getByLabel('Timeline playhead');

@@ -907,5 +907,6 @@ export function toProjectDocument(state: StudioState, name?: string, project = s
     sourceVersion: project?.sourceVersion ?? '1.0.0',
     createdAt: project?.createdAt ?? now,
     updatedAt: now,
+    ...(project?.savedAt ? { savedAt: project.savedAt } : {}),
   };
 }

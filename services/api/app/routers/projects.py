@@ -9,8 +9,9 @@ from typing import Annotated
 from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import AwareDatetime
 
 from .. import api_support
 from ..account_context import account_id
@@ -70,7 +71,8 @@ def read_project(project_id: str) -> ProjectDocument:
 
 
 @router.put("/api/projects/{project_id}", response_model=ProjectDocument)
-def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument:
+def update_project(project_id: str, project: ProjectDocument,
+                   expected_updated_at: Annotated[AwareDatetime | None, Query(alias="expectedUpdatedAt")] = None) -> ProjectDocument:
     canonical_id = parse_project_id(project_id)
     _validate_project_ids(project)
     if project.id != canonical_id:
@@ -87,7 +89,10 @@ def update_project(project_id: str, project: ProjectDocument) -> ProjectDocument
         "assets": [asset.model_dump(by_alias=True) for asset in existing.assets],
         "updatedAt": datetime.now(UTC),
     })
-    return save_project(updated)
+    try:
+        return save_project(updated, expected_updated_at)
+    except PatchConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @router.delete("/api/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

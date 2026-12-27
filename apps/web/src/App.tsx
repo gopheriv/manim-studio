@@ -273,10 +273,10 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     focusValidationIssue(issue);
   }, [change, focusValidationIssue, mode]);
 
-  const deleteBlocks = useCallback((ids: string[]) => {
+  const deleteBlocks = useCallback((ids: string[], wires: string[] = []) => {
     const gone = useStudio.getState().nodes.filter((node) => ids.includes(node.id));
+    if (gone.length || wires.length) removeNodes(ids, wires);
     if (!gone.length) return;
-    removeNodes(ids);
     setMessage({ kind: 'success', text: gone.length === 1 ? `Deleted ${gone[0].data.name}` : `Deleted ${gone.length} blocks`, action: { label: 'Undo', run: undo } });
   }, [removeNodes]);
 
@@ -343,6 +343,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
     onCompile: rendering.compile,
     onWorkspace: onWorkspaceKey,
     transport,
+    sceneEnd: sceneDuration,
   });
 
   const addTimelineEvent = useCallback((nodeId: string) => {
@@ -647,7 +648,7 @@ function StudioWorkspace({ sessionControl }: { sessionControl?: ReactNode }) {
                   components={lifecycle.componentsQuery.data ?? EMPTY_COMPONENTS}
                   showMinimap={workbench.minimap && mode !== 'stage'}
                   onSelect={setSelectedNodeId}
-                  onRemove={removeNodes}
+                  onRemove={deleteBlocks}
                   onRenderPart={renderBlocked ? null : renderPart}
                   onTidy={tidy}
                   canvasRef={flowCanvasRef}

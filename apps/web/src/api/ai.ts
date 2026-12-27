@@ -16,6 +16,7 @@ import type {
   ValidationIssue,
 } from '../types';
 import { request } from './client';
+import { fromServer } from './projects';
 
 export const aiApi = {
   search: (query: string) => request<SearchResult[]>('/api/ai/search-components', {
@@ -70,11 +71,13 @@ export const aiApi = {
       method: 'POST',
       body: JSON.stringify({ ...scene, patch, proposalRunId }),
     }),
-  commitGraphPatch: (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch, proposalRunId?: string) =>
-    request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, {
+  commitGraphPatch: async (projectId: string, sceneId: string, expectedUpdatedAt: string, patch: GraphPatch, proposalRunId?: string) => {
+    const committed = await request<CommittedScenePatch>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`, {
       method: 'POST',
       body: JSON.stringify({ expectedUpdatedAt, patch, proposalRunId }),
-    }),
+    });
+    return { ...committed, project: fromServer(committed.project) };
+  },
   sceneRevisions: (projectId: string, sceneId: string) =>
     request<ScenePatchRevision[]>(`/api/projects/${projectId}/scenes/${sceneId}/revisions`),
   // runId makes the start idempotent: retrying with the same ID returns the same run instead of starting another.

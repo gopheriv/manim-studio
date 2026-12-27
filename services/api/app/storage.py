@@ -132,7 +132,8 @@ def _canonical_project(project: ProjectDocument) -> ProjectDocument:
     })
 
 
-def save_project(project: ProjectDocument) -> ProjectDocument:
+def save_project(project: ProjectDocument, expected_updated_at: datetime | None = None) -> ProjectDocument:
+    """Stores the project. With `expected_updated_at`, only when nobody saved it since that version was read."""
     import_legacy_projects()
     with _sqlite_write_guard(), session_scope() as session:
         owner = account_id.get()
@@ -148,6 +149,8 @@ def save_project(project: ProjectDocument) -> ProjectDocument:
                 raise PatchConflict("That project ID cannot be used. Create a new project and retry.") from error
         else:
             stored = ProjectDocument.model_validate(record.document)
+            if expected_updated_at is not None and stored.updated_at != expected_updated_at:
+                raise PatchConflict("This project was saved in another window after you opened it.")
             inherited: dict[str, object] = {}
             for field_name in ("scenes", "active_scene_id", "assets", "source_version"):
                 if field_name not in project.model_fields_set or field_name == "assets":
@@ -183,7 +186,8 @@ def edit_project_assets(project_id: str, additional_bytes: int = 0):
         record.asset_bytes = totals["asset_bytes"]
         record.scene_count = totals["scene_count"]
         record.updated_at = datetime.now(UTC)
-        record.document = project.model_copy(update={"updated_at": record.updated_at}).model_dump(mode="json", by_alias=True)
+        # The document keeps its own time: a save never replaces the files, so adding one is no conflict for an open editor.
+        record.document = project.model_dump(mode="json", by_alias=True)
 
 
 def project_exists(project_id: str) -> bool:

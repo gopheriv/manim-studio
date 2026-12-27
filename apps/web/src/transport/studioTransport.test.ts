@@ -257,6 +257,23 @@ describe('StudioTransport', () => {
     transport.dispose();
   });
 
+  it('stops at the end of the scene, although the timeline shows more', () => {
+    const manual = createManualClock();
+    const transport = new StudioTransport({ clock: manual.clock });
+    transport.setDuration(4, 2.7);
+    transport.seek(2.5);
+    transport.play();
+    for (let i = 0; i < 30 && transport.getSnapshot().playing; i++) manual.step(16);
+    expect(transport.getTime()).toBe(2.7);
+    expect(transport.getSnapshot().playing).toBe(false);
+    // The rest of the timeline can still be looked at, and a loop without an end closes with the scene.
+    transport.seek(3.5);
+    expect(transport.getTime()).toBe(3.5);
+    transport.setLoopIn(1);
+    expect(transport.getSnapshot().loop.out).toBe(2.7);
+    transport.dispose();
+  });
+
   it('hands off a playing still to rendered media at the current time and speed without a live clock left running', () => {
     const manual = createManualClock();
     const transport = new StudioTransport({ clock: manual.clock });

@@ -9,6 +9,7 @@ export function useWorkspaceShortcuts({
   onCompile,
   onWorkspace,
   transport,
+  sceneEnd = 0,
 }: {
   openingExample: boolean;
   onSave: () => Promise<boolean>;
@@ -16,10 +17,12 @@ export function useWorkspaceShortcuts({
   /** Returns false when there was nothing to do, so the key keeps its usual meaning. */
   onWorkspace: (action: WorkspaceShortcut) => boolean;
   transport?: Pick<StudioTransportControls, 'seek' | 'state' | 'toggle' | 'stepFrames' | 'setLoopIn' | 'setLoopOut' | 'addMarker'>;
+  sceneEnd?: number;
 }) {
   const toggleTransport = transport?.toggle;
   const seek = transport?.seek;
-  const duration = transport?.state.duration ?? 0;
+  // The timeline can show more than the scene has.
+  const end = sceneEnd || (transport?.state.duration ?? 0);
   const stepFrames = transport?.stepFrames;
   const setLoopIn = transport?.setLoopIn;
   const setLoopOut = transport?.setLoopOut;
@@ -80,7 +83,7 @@ export function useWorkspaceShortcuts({
           toggleTransport();
         } else if (playback === 'start' || playback === 'end') {
           event.preventDefault();
-          seek(playback === 'start' ? 0 : duration);
+          seek(playback === 'start' ? 0 : end);
         } else if (playback === 'step-back') {
           event.preventDefault();
           stepFrames(-1);
@@ -117,5 +120,5 @@ export function useWorkspaceShortcuts({
       window.removeEventListener('keydown', compileFromBlock, true);
       window.removeEventListener('keydown', listener);
     };
-  }, [addMarker, duration, onCompile, onSave, onWorkspace, openingExample, seek, setLoopIn, setLoopOut, stepFrames, toggleTransport]);
+  }, [addMarker, end, onCompile, onSave, onWorkspace, openingExample, seek, setLoopIn, setLoopOut, stepFrames, toggleTransport]);
 }
